@@ -1,0 +1,328 @@
+name: ${TEST_PROJECT:-meiertobler-ui-test}
+
+x-hardening: &hardening
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  labels:
+    claude.machine-run: "${PACTA_LOCK_HOLDER_MACHINE:-}"
+
+x-app: &app
+  <<: *hardening
+  image: mwaeckerlin/meiertobler-ui
+  restart: on-failure
+  depends_on:
+    fake:
+      condition: service_started
+  volumes:
+    - trust:/trust:ro
+
+x-ca: &ca
+  SMARTGUARD_URL: https://fake:8443
+  SMARTGUARD_CA_FILE: /trust/ca.pem
+  SMARTGUARD_TLS_NAME: "6151"
+  SMARTGUARD_TIMEOUT: 3s
+  SMARTGUARD_MIN_GAP: 20ms
+
+x-pin: &pin
+  SMARTGUARD_URL: https://fake:8443
+  SMARTGUARD_CERT_SHA256: "${TEST_PIN:-}"
+  SMARTGUARD_TIMEOUT: 3s
+  SMARTGUARD_MIN_GAP: 20ms
+
+x-recorder: &recorder
+  SMARTGUARD_USERNAME_FILE: /run/secrets/recorder_username
+  SMARTGUARD_PASSWORD_FILE: /run/secrets/recorder_password
+  RECORDER_INTERVAL: 3s
+
+services:
+  fake:
+    <<: *hardening
+    image: meiertobler-ui-fake:test
+    build:
+      context: ..
+      target: fake
+    read_only: true
+    environment:
+      FAKE_USERNAME: "${TEST_USERNAME:-installer}"
+      FAKE_PASSWORD: "${TEST_PASSWORD:-}"
+      FAKE_SLOW_SECONDS: "20"
+    volumes:
+      - trust:/trust
+    ports:
+      - "127.0.0.1:${TEST_FAKE_PORT:-18081}:8081"
+
+  postgres:
+    <<: *hardening
+    image: postgres:latest
+    user: postgres:postgres
+    environment:
+      POSTGRES_USER: recorder
+      POSTGRES_PASSWORD: local-test-database
+      POSTGRES_DB: history
+      PGDATA: /var/lib/postgresql/data
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U recorder -d history"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  mariadb:
+    <<: *hardening
+    image: mariadb:latest
+    user: mysql:mysql
+    environment:
+      MARIADB_USER: recorder
+      MARIADB_PASSWORD: local-test-database
+      MARIADB_DATABASE: history
+      MARIADB_RANDOM_ROOT_PASSWORD: "1"
+    volumes:
+      - mariadb:/var/lib/mysql
+    healthcheck:
+      test: [CMD, healthcheck.sh, --connect, --innodb_initialized]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  mysql:
+    <<: *hardening
+    image: mysql:latest
+    user: mysql:mysql
+    environment:
+      MYSQL_USER: recorder
+      MYSQL_PASSWORD: local-test-database
+      MYSQL_DATABASE: history
+      MYSQL_RANDOM_ROOT_PASSWORD: "1"
+    volumes:
+      - mysql:/var/lib/mysql
+    healthcheck:
+      test: [CMD-SHELL, "mysqladmin ping -h 127.0.0.1 -u recorder -plocal-test-database --silent"]
+      interval: 2s
+      timeout: 3s
+      retries: 90
+
+  store-tests-mysql:
+    <<: *hardening
+    image: meiertobler-ui-store-tests:test
+    profiles: [store]
+    environment:
+      TEST_DATABASE_URL: mysql://recorder:local-test-database@mysql/history
+
+  store-tests-postgres:
+    <<: *hardening
+    image: meiertobler-ui-store-tests:test
+    build:
+      context: ..
+      target: store-tests
+    profiles: [store]
+    environment:
+      TEST_DATABASE_URL: postgres://recorder:local-test-database@postgres/history
+
+  store-tests-mariadb:
+    <<: *hardening
+    image: meiertobler-ui-store-tests:test
+    profiles: [store]
+    environment:
+      TEST_DATABASE_URL: mysql://recorder:local-test-database@mariadb/history
+
+  app-postgres:
+    <<: *app
+    depends_on:
+      fake:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    secrets: [recorder_username, recorder_password, database_url_postgres]
+    environment:
+      <<: [*ca, *recorder]
+      DATABASE_URL_FILE: /run/secrets/database_url_postgres
+    ports:
+      - "127.0.0.1:${TEST_PORT_POSTGRES:-18082}:8080"
+
+  app-mariadb:
+    <<: *app
+    depends_on:
+      fake:
+        condition: service_started
+      mariadb:
+        condition: service_healthy
+    secrets: [recorder_username, recorder_password, database_password]
+    environment:
+      <<: [*ca, *recorder]
+      DATABASE_URL: mysql://recorder@mariadb/history
+      DATABASE_PASSWORD_FILE: /run/secrets/database_password
+    ports:
+      - "127.0.0.1:${TEST_PORT_MARIADB:-18083}:8080"
+
+  app-mysql:
+    <<: *app
+    depends_on:
+      fake:
+        condition: service_started
+      mysql:
+        condition: service_healthy
+    secrets: [recorder_username, recorder_password, database_password]
+    environment:
+      <<: [*ca, *recorder]
+      DATABASE_URL: mysql://recorder@mysql/history
+      DATABASE_PASSWORD_FILE: /run/secrets/database_password
+    ports:
+      - "127.0.0.1:${TEST_PORT_MYSQL:-18091}:8080"
+
+  app-live:
+    <<: *app
+    read_only: true
+    environment:
+      <<: *pin
+      RECORDER_INTERVAL: 3s
+    ports:
+      - "127.0.0.1:${TEST_PORT_LIVE:-18084}:8080"
+
+  app-expiry:
+    <<: *app
+    read_only: true
+    environment:
+      <<: *pin
+      SESSION_IDLE_TIMEOUT: 4s
+    ports:
+      - "127.0.0.1:${TEST_PORT_EXPIRY:-18085}:8080"
+
+  app-badtrust:
+    <<: *app
+    read_only: true
+    environment:
+      SMARTGUARD_URL: https://fake:8443
+      SMARTGUARD_CERT_SHA256: "0000000000000000000000000000000000000000000000000000000000000000"
+    ports:
+      - "127.0.0.1:${TEST_PORT_BADTRUST:-18086}:8080"
+
+  app-down:
+    <<: *app
+    read_only: true
+    environment:
+      SMARTGUARD_URL: https://fake:9
+      SMARTGUARD_CERT_SHA256: "${TEST_PIN:-}"
+      SMARTGUARD_TIMEOUT: 3s
+      LOGIN_RATE_LIMIT: "3"
+    ports:
+      - "127.0.0.1:${TEST_PORT_DOWN:-18087}:8080"
+
+  identity-database:
+    <<: *hardening
+    image: postgres:latest
+    user: postgres:postgres
+    profiles: [oidc]
+    environment:
+      POSTGRES_USER: authentik
+      POSTGRES_PASSWORD: local-test-identity-database
+      POSTGRES_DB: authentik
+      PGDATA: /var/lib/postgresql/data
+    volumes:
+      - identity-database:/var/lib/postgresql
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U authentik -d authentik"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  authentik:
+    <<: *hardening
+    image: meiertobler-ui-authentik:test
+    build: authentik
+    user: "1000:1000"
+    profiles: [oidc]
+    command: server
+    environment: &identity
+      AUTHENTIK_SECRET_KEY: local-test-identity-key-do-not-use-in-production
+      AUTHENTIK_POSTGRESQL__HOST: identity-database
+      AUTHENTIK_POSTGRESQL__USER: authentik
+      AUTHENTIK_POSTGRESQL__NAME: authentik
+      AUTHENTIK_POSTGRESQL__PASSWORD: local-test-identity-database
+      AUTHENTIK_ERROR_REPORTING__ENABLED: "false"
+      AUTHENTIK_DISABLE_UPDATE_CHECK: "true"
+      AUTHENTIK_LISTEN__HTTP: "0.0.0.0:${TEST_PORT_AUTHENTIK:-18090}"
+      MT_SECRET: "${TEST_OIDC_SECRET:-}"
+      MT_PASSWORD: "${TEST_PASSWORD:-}"
+      MT_REDIRECT_URI: "http://127.0.0.1:${TEST_PORT_OIDC:-18088}/meiertobler/auth/callback"
+      MT_OPEN_REDIRECT_URI: "http://127.0.0.1:${TEST_PORT_OIDC_GROUP:-18089}/auth/callback"
+    depends_on:
+      identity-database:
+        condition: service_healthy
+    volumes:
+      - identity-media:/media
+    ports:
+      - "127.0.0.1:${TEST_PORT_AUTHENTIK:-18090}:${TEST_PORT_AUTHENTIK:-18090}"
+
+  authentik-worker:
+    <<: *hardening
+    image: meiertobler-ui-authentik:test
+    user: "1000:1000"
+    profiles: [oidc]
+    command: worker
+    environment: *identity
+    depends_on:
+      identity-database:
+        condition: service_healthy
+    volumes:
+      - identity-media:/media
+
+  # below the base path /meiertobler/ with a cookie without Secure, as in the cluster
+  app-oidc:
+    <<: *app
+    profiles: [oidc]
+    secrets: [recorder_username, recorder_password, oidc_client_secret]
+    environment:
+      <<: [*ca, *recorder]
+      BASE_PATH: /meiertobler/
+      SESSION_COOKIE_SECURE: "false"
+      PUBLIC_URL: "http://127.0.0.1:${TEST_PORT_OIDC:-18088}"
+      OIDC_ISSUER_URL: "http://authentik:${TEST_PORT_AUTHENTIK:-18090}/application/o/meiertobler/"
+      OIDC_CLIENT_ID: meiertobler
+      OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_client_secret
+    ports:
+      - "127.0.0.1:${TEST_PORT_OIDC:-18088}:8080"
+
+  # without a binding at the provider; the service checks the group itself
+  app-oidc-group:
+    <<: *app
+    profiles: [oidc]
+    secrets: [recorder_username, recorder_password, oidc_client_secret]
+    environment:
+      <<: [*ca, *recorder]
+      SESSION_IDLE_TIMEOUT: 5s
+      PUBLIC_URL: "http://127.0.0.1:${TEST_PORT_OIDC_GROUP:-18089}"
+      OIDC_ISSUER_URL: "http://authentik:${TEST_PORT_AUTHENTIK:-18090}/application/o/meiertobler-open/"
+      OIDC_CLIENT_ID: meiertobler-open
+      OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_client_secret
+      OIDC_REQUIRED_GROUP: Home
+    ports:
+      - "127.0.0.1:${TEST_PORT_OIDC_GROUP:-18089}:8080"
+
+  app-notrust:
+    <<: *app
+    read_only: true
+    restart: "no"
+    profiles: [contract]
+    environment:
+      SMARTGUARD_URL: https://fake:8443
+
+secrets:
+  recorder_username:
+    environment: TEST_USERNAME
+  recorder_password:
+    environment: TEST_PASSWORD
+  oidc_client_secret:
+    environment: TEST_OIDC_SECRET
+  database_url_postgres:
+    environment: TEST_DATABASE_URL_POSTGRES
+  database_password:
+    environment: TEST_DATABASE_PASSWORD
+
+volumes:
+  trust:
+  postgres:
+  mariadb:
+  mysql:
+  identity-database:
+  identity-media:

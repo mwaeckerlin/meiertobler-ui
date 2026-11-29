@@ -1,0 +1,404 @@
+//! The login, the page of one unit with all its datapoints, and the system page.
+
+use crate::format::{heat_pump_model, unit_href, unit_name};
+use crate::state::{
+    Failure, SessionInfo, UnitConfig, auth_mode, get, load_units, login_reason, post, set_login_reason, set_session, t, tf, unit_path,
+    units, url,
+};
+use crate::widgets::{DatapointRow, ErrorBox};
+use catalogue::{Catalogue, DataType, Datapoint, Unit};
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use leptos_router::hooks::use_params_map;
+use serde_json::{Value, json};
+
+fn oidc() -> bool {
+    auth_mode().as_deref() == Some("oidc")
+}
+
+/// The reason a login page names: its own text, or the message of the failure behind it.
+fn reason_text(code: &str) -> String {
+    let key = format!("reason.{code}");
+    if i18n::table(crate::state::lang()).contains_key(&key) {
+        t(&key)
+    } else {
+        crate::format::failure_text(&Failure::from(crate::state::ErrorBody { code: code.to_owned(), message: String::new(), params: Value::Null }))
+    }
+}
+
+#[component]
+pub fn Login() -> impl IntoView {
+    let username = RwSignal::new(String::new());
+    let password = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    let failure = RwSignal::new(None::<Failure>);
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        busy.set(true);
+        failure.set(None);
+        let body = json!({ "username": username.get_untracked(), "password": password.get_untracked() });
+        spawn_local(async move {
+            let result = post::<SessionInfo>("/api/login", &body).await;
+            let _ = password.try_set(String::new());
+            let _ = busy.try_set(false);
+            match result {
+                Ok(info) => {
+                    set_login_reason(None);
+                    set_session(Some(info));
+                    load_units(true);
+                }
+                Err(error) => {
+                    let _ = failure.try_set(Some(error));
+                }
+            }
+        });
+    };
+    view! {
+        <main class="login" id="main">
+            <h1>{move || t("app.title")}</h1>
+            <p>{move || t(if oidc() { "login.oidc_intro" } else { "login.intro" })}</p>
+            {move || login_reason().map(|code| view! { <p class="message warning" role="alert" data-reason=code.clone()>{reason_text(&code)}</p> })}
+            <Show
+                when=move || !oidc()
+                fallback=move || {
+                    view! {
+                        <p>
+                            <a class="button primary" href=url("auth/login")>{move || t("login.oidc")}</a>
+                        </p>
+                    }
+                }
+            >
+            <form on:submit=submit>
+                <label>
+                    <span>{move || t("login.username")}</span>
+                    <input
+                        name="username"
+                        autocomplete="username"
+                        required
+                        prop:value=move || username.get()
+                        on:input=move |ev| username.set(event_target_value(&ev))
+                    />
+                </label>
+                <label>
+                    <span>{move || t("login.password")}</span>
+                    <input
+                        name="password"
+                        type="password"
+                        autocomplete="current-password"
+                        required
+                        prop:value=move || password.get()
+                        on:input=move |ev| password.set(event_target_value(&ev))
+                    />
+                </label>
+                <button type="submit" class="primary" disabled=move || busy.get()>
+                    {move || t(if busy.get() { "login.checking" } else { "login.submit" })}
+                </button>
+            </form>
+            <p class="hint">{move || t("login.hint")}</p>
+            </Show>
+            {move || failure.get().map(|f| view! { <ErrorBox failure=f /> })}
+            <crate::widgets::LanguageSwitch />
+        </main>
+    }
+}
+
+/// Which group of the unit page a datapoint belongs to.
+fn group_of(dp: &Datapoint) -> &'static str {
+    if dp.writable() {
+        "group.settings"
+    } else if dp.labels.is_some() || dp.data_type == DataType::Boolean {
+        "group.states"
+    } else {
+        "group.readings"
+    }
+}
+
+#[component]
+pub fn UnitView(unit: Unit) -> impl IntoView {
+    let catalogue = Catalogue::embedded();
+    let refresh = RwSignal::new(0u32);
+    let config = RwSignal::new(None::<Result<UnitConfig, Failure>>);
+    spawn_local(async move {
+        let result = get::<UnitConfig>(&format!("{}/config", unit_path(unit))).await;
+        let _ = config.try_set(Some(result));
+    });
+    let groups = ["group.readings", "group.states", "group.settings"];
+    let tables = groups
+        .into_iter()
+        .filter_map(|group| {
+            let datapoints: Vec<&'static Datapoint> = catalogue.datapoints_of(unit).filter(|dp| group_of(dp) == group).collect();
+            if datapoints.is_empty() {
+                return None;
+            }
+            let heading = format!("{}-{}", unit.key().replace('/', "-"), group.replace('.', "-"));
+            let labelled_by = heading.clone();
+            Some(view! {
+                <section class="datapoints" aria-labelledby=labelled_by>
+                    <h2 id=heading>{move || t(group)}</h2>
+                    <div class="scroll">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th scope="col">{move || t("table.datapoint")}</th>
+                                    <th scope="col">{move || t("table.value")}</th>
+                                    <th scope="col">{move || t("table.range")}</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {datapoints
+                                    .into_iter()
+                                    .map(|dp| view! { <DatapointRow unit=unit dp=dp refresh=refresh.read_only() /> })
+                                    .collect_view()}
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
+            })
+        })
+        .collect_view();
+    let status = move || match config.get() {
+        None => view! { <p class="message info" role="status">{t("unit.config_loading")}</p> }.into_any(),
+        Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
+        Some(Ok(c)) => {
+            let label = c.label.clone().filter(|l| !l.is_empty()).unwrap_or_else(|| t("unit.no_label"));
+            let (state, text) = if c.enabled { ("success", t("unit.enabled")) } else { ("warning", t("unit.disabled")) };
+            view! {
+                <p class="message config" data-state=state data-enabled=c.enabled.to_string()>
+                    {tf("unit.config", &[("label", label), ("state", text)])}
+                </p>
+            }
+            .into_any()
+        }
+    };
+    view! {
+        <section class="unit" data-unit=unit.key()>
+            <h1>{move || unit_name(unit)}</h1>
+            {status}
+            <button type="button" class="refresh" on:click=move |_| refresh.update(|n| *n += 1)>{move || t("unit.refresh")}</button>
+            {tables}
+        </section>
+    }
+}
+
+#[component]
+pub fn UnitPage() -> impl IntoView {
+    let params = use_params_map();
+    move || {
+        let map = params.read();
+        let unit = match (map.get("subsystem"), map.get("instance")) {
+            (Some(s), Some(i)) => s.parse().ok().zip(i.parse().ok()).map(|(s, i)| Unit::sub(s, i)),
+            _ => Some(Unit::Controller),
+        };
+        match unit.filter(|u| *u == Unit::Controller || Catalogue::embedded().knows(*u)) {
+            Some(unit) => view! { <UnitView unit=unit /> }.into_any(),
+            None => view! { <NotFound /> }.into_any(),
+        }
+    }
+}
+
+#[component]
+pub fn ControllerPage() -> impl IntoView {
+    view! { <UnitView unit=Unit::Controller /> }
+}
+
+#[component]
+pub fn NotFound() -> impl IntoView {
+    view! {
+        <section>
+            <h1>{move || t("notfound.title")}</h1>
+            <p><a href=url("")>{move || t("nav.overview")}</a></p>
+        </section>
+    }
+}
+
+fn document_rows(value: &Value) -> Vec<(String, String)> {
+    match value.as_object() {
+        Some(map) => map.iter().map(|(k, v)| (k.clone(), v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string()))).collect(),
+        None => vec![(String::new(), value.to_string())],
+    }
+}
+
+#[component]
+fn Document(title: &'static str, url: &'static str) -> impl IntoView {
+    let answer = RwSignal::new(None::<Result<Value, Failure>>);
+    spawn_local(async move {
+        let result = get::<Value>(url).await;
+        let _ = answer.try_set(Some(result));
+    });
+    view! {
+        <section class="document" data-document=title>
+            <h2>{move || t(title)}</h2>
+            {move || match answer.get() {
+                None => view! { <p class="message info" role="status">{t("value.loading")}</p> }.into_any(),
+                Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
+                Some(Ok(value)) => view! {
+                    <dl>
+                        {document_rows(&value)
+                            .into_iter()
+                            .map(|(k, v)| {
+                                let label = t(&format!("field.{k}"));
+                                view! { <dt>{label}</dt><dd data-field=k>{v}</dd> }
+                            })
+                            .collect_view()}
+                    </dl>
+                }
+                .into_any(),
+            }}
+        </section>
+    }
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+struct RecorderStatus {
+    last_round: Option<f64>,
+    last_maintenance: Option<f64>,
+    last_error: Option<Value>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+struct RecorderInfo {
+    active: bool,
+    interval_seconds: f64,
+    status: RecorderStatus,
+}
+
+/// Whether the history is recorded, when the last sample was taken, and the last failure.
+#[component]
+fn RecorderPanel() -> impl IntoView {
+    let info = RwSignal::new(None::<Result<RecorderInfo, Failure>>);
+    spawn_local(async move {
+        let result = get::<RecorderInfo>("/api/recorder").await;
+        let _ = info.try_set(Some(result));
+    });
+    let when = |at: Option<f64>| at.map(crate::format::date_time).unwrap_or_else(|| t("system.recorder_never"));
+    view! {
+        <section class="recorder">
+            <h2>{move || t("system.recorder")}</h2>
+            {move || match info.get() {
+                None => view! { <p class="message info" role="status">{t("value.loading")}</p> }.into_any(),
+                Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
+                Some(Ok(info)) if !info.active => {
+                    view! { <p class="message info" data-recorder="inactive">{t("system.recorder_inactive")}</p> }.into_any()
+                }
+                Some(Ok(info)) => {
+                    let problem = info.status.last_error.clone().map(|e| {
+                        let detail = e.get("message").or_else(|| e.get("error").and_then(|d| d.get("kind"))).map(|v| v.to_string()).unwrap_or_default();
+                        tf("system.recorder_error", &[("detail", detail.trim_matches('"').to_owned())])
+                    });
+                    let state = if problem.is_some() { "warning" } else { "success" };
+                    view! {
+                        <dl data-recorder="active">
+                            <dt>{t("system.recorder_state")}</dt>
+                            <dd data-state=state>{problem.unwrap_or_else(|| t("system.recorder_ok"))}</dd>
+                            <dt>{t("system.recorder_interval")}</dt>
+                            <dd>{tf("system.recorder_seconds", &[("seconds", crate::format::number(info.interval_seconds, 0))])}</dd>
+                            <dt>{t("system.recorder_last_round")}</dt>
+                            <dd data-field="last_round">{when(info.status.last_round)}</dd>
+                            <dt>{t("system.recorder_last_maintenance")}</dt>
+                            <dd>{when(info.status.last_maintenance)}</dd>
+                        </dl>
+                    }
+                    .into_any()
+                }
+            }}
+        </section>
+    }
+}
+
+#[component]
+pub fn SystemPage() -> impl IntoView {
+    let catalogue = Catalogue::embedded();
+    let unit_list = move || match units() {
+        None => view! { <p class="message info" role="status">{t("system.units_loading")}</p> }.into_any(),
+        Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
+        Some(Ok(discovery)) => {
+            let row = |state: &crate::state::UnitState| {
+                let unit = state.unit()?;
+                let (label, enabled_text, state_name) = match (&state.config, &state.error) {
+                    (Some(c), _) => (
+                        c.label.clone().unwrap_or_default(),
+                        t(if c.enabled { "unit.enabled" } else { "unit.disabled" }),
+                        if c.enabled { "success" } else { "warning" },
+                    ),
+                    (None, Some(e)) => (String::new(), crate::format::failure_text(&Failure::from(e.clone())), "error"),
+                    (None, None) => (String::new(), String::new(), "info"),
+                };
+                Some(view! {
+                    <tr data-unit=state.key.clone() data-enabled=state.enabled().to_string()>
+                        <th scope="row"><a href=unit_href(unit)>{unit_name(unit)}</a></th>
+                        <td>{unit.key()}</td>
+                        <td>{label}</td>
+                        <td data-state=state_name>{enabled_text}</td>
+                    </tr>
+                })
+            };
+            let enabled: Vec<_> = discovery.units.iter().filter(|u| u.enabled()).filter_map(&row).collect();
+            let disabled: Vec<_> = discovery.units.iter().filter(|u| !u.enabled()).filter_map(&row).collect();
+            let heat_pump = match (&discovery.heat_pump, &discovery.heat_pump_error) {
+                (Some(s), _) => tf("system.heat_pump", &[("subsystem", s.to_string()), ("model", heat_pump_model(*s))]),
+                (None, Some(e)) => tf("system.heat_pump_failed", &[("reason", crate::format::failure_text(&Failure::from(e.clone())))]),
+                (None, None) => t("system.heat_pump_unknown"),
+            };
+            let header = move || {
+                view! {
+                    <thead>
+                        <tr>
+                            <th scope="col">{t("table.unit")}</th>
+                            <th scope="col">{t("table.address")}</th>
+                            <th scope="col">{t("table.label")}</th>
+                            <th scope="col">{t("table.state")}</th>
+                        </tr>
+                    </thead>
+                }
+            };
+            view! {
+                <p data-heat-pump=discovery.heat_pump.map(|s| s.to_string()).unwrap_or_default()>{heat_pump}</p>
+                <h3>{t("system.enabled_units")}</h3>
+                <div class="scroll"><table class="units enabled">{header()}<tbody>{enabled}</tbody></table></div>
+                <h3>{t("system.disabled_units")}</h3>
+                <p>{t("system.disabled_hint")}</p>
+                <div class="scroll"><table class="units disabled">{header()}<tbody>{disabled}</tbody></table></div>
+            }
+            .into_any()
+        }
+    };
+    let models = catalogue
+        .heat_pump_subsystems()
+        .into_iter()
+        .map(|s| {
+            let instances = catalogue::HEAT_PUMP_INSTANCES
+                .map(|i| view! { <li><a href=unit_href(Unit::sub(s, i))>{tf("system.instance", &[("number", i.to_string())])}</a></li> })
+                .collect_view();
+            view! {
+                <li>
+                    <span>{format!("{s} · {}", heat_pump_model(s))}</span>
+                    <ul class="instances">{instances}</ul>
+                </li>
+            }
+        })
+        .collect_view();
+    view! {
+        <section class="system">
+            <h1>{move || t("system.title")}</h1>
+            <div class="grid">
+                <Document title="system.identity" url="/api/device/identity" />
+                <Document title="system.versions" url="/api/device/versions" />
+            </div>
+            <RecorderPanel />
+            <section>
+                <h2>{move || t("system.units")}</h2>
+                <button type="button" class="refresh" on:click=move |_| load_units(true)>{move || t("system.units_reload")}</button>
+                {unit_list}
+            </section>
+            <section>
+                <h2>{move || t("system.models")}</h2>
+                <p>{move || t("system.models_hint")}</p>
+                <ul class="models">{models}</ul>
+            </section>
+            <section>
+                <h2>{move || t("system.catalogue")}</h2>
+                <p>{move || tf("system.catalogue_text", &[("count", catalogue.datapoints.len().to_string()), ("writable", catalogue.datapoints.iter().filter(|d| d.writable()).count().to_string())])}</p>
+            </section>
+        </section>
+    }
+}

@@ -1,0 +1,17 @@
+name: meiertobler-ui
+services:
+  meiertobler-ui:
+    image: mwaeckerlin/meiertobler-ui
+    build: .
+    user: somebody:somebody
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8080}:8080"
+    environment:
+      SMARTGUARD_URL: "${SMARTGUARD_URL:-https://meier-tobler}"
+      SMARTGUARD_CA_FILE: "${SMARTGUARD_CA_FILE:-}"
+      SMARTGUARD_CERT_SHA256: "${SMARTGUARD_CERT_SHA256:-}"
+      SMARTGUARD_TLS_NAME: "${SMARTGUARD_TLS_NAME:-}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped

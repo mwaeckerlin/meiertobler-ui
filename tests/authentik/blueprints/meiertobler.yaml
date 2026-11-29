@@ -1,0 +1,105 @@
+version: 1
+metadata:
+  name: meiertobler-ui test
+entries:
+  - model: authentik_core.user
+    id: home-user
+    identifiers:
+      username: home-user
+    attrs:
+      name: Home User
+      path: users
+      password: !Env MT_PASSWORD
+  - model: authentik_core.user
+    id: guest-user
+    identifiers:
+      username: guest-user
+    attrs:
+      name: Guest User
+      path: users
+      password: !Env MT_PASSWORD
+  - model: authentik_core.group
+    id: home
+    identifiers:
+      name: Home
+    attrs:
+      users:
+        - !KeyOf home-user
+  - model: authentik_providers_oauth2.scopemapping
+    id: groups
+    identifiers:
+      name: meiertobler-ui groups
+    attrs:
+      scope_name: profile
+      expression: |
+        return {
+            "preferred_username": request.user.username,
+            "groups": list(request.user.ak_groups.values_list("name", flat=True)),
+        }
+  # the application of the cluster: only the group Home may enter
+  - model: authentik_providers_oauth2.oauth2provider
+    id: provider
+    identifiers:
+      name: meiertobler-ui
+    attrs:
+      client_id: meiertobler
+      client_type: confidential
+      grant_types: [authorization_code]
+      client_secret: !Env MT_SECRET
+      redirect_uris:
+        - matching_mode: strict
+          url: !Env MT_REDIRECT_URI
+      authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      signing_key: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]
+      property_mappings:
+        - !Find [authentik_providers_oauth2.scopemapping, [scope_name, openid]]
+        - !Find [authentik_providers_oauth2.scopemapping, [scope_name, email]]
+        - !KeyOf groups
+      sub_mode: hashed_user_id
+      issuer_mode: per_provider
+      include_claims_in_id_token: true
+  - model: authentik_core.application
+    id: application
+    identifiers:
+      slug: meiertobler
+    attrs:
+      name: Heizung
+      provider: !KeyOf provider
+      policy_engine_mode: any
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf application
+      order: 0
+    attrs:
+      group: !KeyOf home
+      enabled: true
+  # an application without a binding, so the group check of the service is the only one
+  - model: authentik_providers_oauth2.oauth2provider
+    id: open-provider
+    identifiers:
+      name: meiertobler-ui open
+    attrs:
+      client_id: meiertobler-open
+      client_type: confidential
+      grant_types: [authorization_code]
+      client_secret: !Env MT_SECRET
+      redirect_uris:
+        - matching_mode: strict
+          url: !Env MT_OPEN_REDIRECT_URI
+      authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      signing_key: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]
+      property_mappings:
+        - !Find [authentik_providers_oauth2.scopemapping, [scope_name, openid]]
+        - !Find [authentik_providers_oauth2.scopemapping, [scope_name, email]]
+        - !KeyOf groups
+      sub_mode: hashed_user_id
+      issuer_mode: per_provider
+      include_claims_in_id_token: true
+  - model: authentik_core.application
+    identifiers:
+      slug: meiertobler-open
+    attrs:
+      name: Heizung ohne Bindung
+      provider: !KeyOf open-provider

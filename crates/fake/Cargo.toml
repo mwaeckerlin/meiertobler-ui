@@ -1,0 +1,27 @@
+[package]
+name = "smartguard-fake"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "smartguard_fake"
+path = "src/lib.rs"
+
+[[bin]]
+name = "smartguard-fake"
+path = "src/main.rs"
+
+[dependencies]
+catalogue.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+rustls.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
+hyper-util = { version = "0.1", features = ["server", "server-auto", "service", "tokio", "http1", "http2"] }
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring", "pem"] }
+sha2 = "0.10"
+base64 = "0.22"

@@ -1,0 +1,12 @@
+- 2026-11-29 **1.0.0**
+    - log in with the SmartGuard login; sessions end on logout, after the idle and absolute timeouts, and when the SmartGuard refuses the login
+    - read every datapoint of the manufacturer document on one page per part of the installation, with unit, range and a clear state for every unusual answer
+    - write every writable datapoint with a field that fits its type, after validation and confirmation, with read-back
+    - system page with identity, versions and the configuration of every part, parts not in use listed apart, every heat pump model reachable
+    - overview with current faults, live tiles and graphs of temperatures, power and coefficient of performance, compressor running hours and cycles per day, heating curve and operating states
+    - history in PostgreSQL, MariaDB or MySQL with every sample for 30 days and 15-minute averages for 10 years; without a database the graphs show the values since the page opened
+    - messages that tell an unreachable device, a timeout, a certificate that does not match, a refused login and a refused value apart
+    - German and English
+    - sign-in through OpenID Connect (Authentik) as an alternative to the SmartGuard login, with an optional group check and logout at the identity provider
+    - runs below a path prefix such as `/meiertobler/`, and over plain HTTP with a session cookie without `Secure` where the operator chooses it
+    - the database password can come from a secret of its own
