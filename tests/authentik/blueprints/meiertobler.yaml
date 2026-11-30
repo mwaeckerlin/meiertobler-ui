@@ -18,6 +18,14 @@ entries:
       name: Guest User
       path: users
       password: !Env MT_PASSWORD
+  - model: authentik_core.user
+    id: admin-user
+    identifiers:
+      username: admin-user
+    attrs:
+      name: Admin User
+      path: users
+      password: !Env MT_PASSWORD
   - model: authentik_core.group
     id: home
     identifiers:
@@ -25,6 +33,15 @@ entries:
     attrs:
       users:
         - !KeyOf home-user
+        - !KeyOf admin-user
+  # OIDC_ADMIN_GROUP of the variant below the base path; admin-user is its only member
+  - model: authentik_core.group
+    id: admins
+    identifiers:
+      name: Admins
+    attrs:
+      users:
+        - !KeyOf admin-user
   - model: authentik_providers_oauth2.scopemapping
     id: groups
     identifiers:

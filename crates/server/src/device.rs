@@ -41,8 +41,10 @@ pub enum DeviceError {
 pub struct Device {
     url: String,
     client: reqwest::Client,
-    timeout: Duration,
-    gap: Duration,
+    /// Timeout of one request and the minimum gap between two; the settings dialog changes both.
+    timing: std::sync::Mutex<(Duration, Duration)>,
+    /// Wakes the requests that wait out the gap, so a changed gap applies at once.
+    timing_changed: tokio::sync::Notify,
     last: Mutex<Option<Instant>>,
 }
 
@@ -86,31 +88,59 @@ impl Device {
         let client = reqwest::Client::builder()
             .use_preconfigured_tls(tls)
             .https_only(true)
-            .timeout(timeout)
-            .connect_timeout(timeout)
             .pool_max_idle_per_host(0)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| format!("the HTTPS client cannot be built: {e}"))?;
-        Ok(Device { url: url.to_owned(), client, timeout, gap, last: Mutex::new(None) })
+        Ok(Device {
+            url: url.to_owned(),
+            client,
+            timing: std::sync::Mutex::new((timeout, gap)),
+            timing_changed: tokio::sync::Notify::new(),
+            last: Mutex::new(None),
+        })
     }
 
-    fn classify(&self, error: reqwest::Error) -> DeviceError {
+    /// Changes the timeout and the minimum gap for the following requests, also for those that
+    /// wait out the gap right now.
+    pub fn set_timing(&self, timeout: Duration, gap: Duration) {
+        *self.timing.lock().expect("timing lock") = (timeout, gap);
+        self.timing_changed.notify_waiters();
+    }
+
+    pub fn timing(&self) -> (Duration, Duration) {
+        *self.timing.lock().expect("timing lock")
+    }
+
+    fn classify(&self, error: reqwest::Error, timeout: Duration) -> DeviceError {
         if let Some(detail) = trust_detail(&error) {
             return DeviceError::Trust { detail };
         }
         if error.is_timeout() {
-            return DeviceError::Timeout { seconds: self.timeout.as_secs_f64() };
+            return DeviceError::Timeout { seconds: timeout.as_secs_f64() };
         }
         DeviceError::Unreachable { detail: chain(&error) }
     }
 
     /// Sends one request; waits for the previous one and the minimum gap.
     async fn send(&self, credentials: &Credentials, path: &str, body: Option<&Value>) -> Result<(u16, String), DeviceError> {
+        // the requests queue on the lock in the order they come, one at a time to the device; the
+        // one in front waits out the gap in effect, and a change of the gap wakes it to check again,
+        // so it never waits longer than the current gap
         let mut last = self.last.lock().await;
-        if let Some(previous) = *last {
-            tokio::time::sleep_until(previous + self.gap).await;
-        }
+        let timeout = loop {
+            let changed = self.timing_changed.notified();
+            let (timeout, gap) = self.timing();
+            match *last {
+                Some(previous) if Instant::now() < previous + gap => {
+                    tokio::select! {
+                        _ = tokio::time::sleep_until(previous + gap) => {}
+                        _ = changed => {}
+                    }
+                }
+                _ => break timeout,
+            }
+        };
         let url = format!("{}{}", self.url, path);
         let request = match body {
             None => self.client.get(&url),
@@ -120,11 +150,12 @@ impl Device {
                 .header(reqwest::header::CONTENT_TYPE, "text/plain")
                 .body(serde_json::json!({ "value": value }).to_string()),
         }
-        .basic_auth(&credentials.username, Some(&credentials.password));
+        .basic_auth(&credentials.username, Some(&credentials.password))
+        .timeout(timeout);
         let result = async {
-            let response = request.send().await.map_err(|e| self.classify(e))?;
+            let response = request.send().await.map_err(|e| self.classify(e, timeout))?;
             let status = response.status().as_u16();
-            let text = response.text().await.map_err(|e| self.classify(e))?;
+            let text = response.text().await.map_err(|e| self.classify(e, timeout))?;
             Ok((status, text))
         }
         .await;

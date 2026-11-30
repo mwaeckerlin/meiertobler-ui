@@ -5,9 +5,12 @@ test.beforeEach(async () => { await reset() })
 
 const chart = (page: Page, title: string) => page.locator('figure.chart').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
 
-/** A line with at least two points has an `L` command in its path. */
+/**
+ * A line with at least two points has an `L` command in its path. A line of equal values is
+ * flat and has no height, which Playwright counts as invisible, so the test asks for the path.
+ */
 async function hasLine (page: Page, title: string): Promise<void> {
-  await expect(chart(page, title).locator('svg path.series[d*="L"]').first()).toBeVisible({ timeout: 60_000 })
+  await expect(chart(page, title).locator('svg path.series[d*="L"]').first()).toBeAttached({ timeout: 60_000 })
 }
 
 async function commonCharts (page: Page): Promise<void> {
@@ -28,11 +31,20 @@ async function commonCharts (page: Page): Promise<void> {
   await expect(page.getByRole('heading', { name: 'Heiz-/Kühlkreis 70: Vorlauf, Rücklauf, Sollwerte und Grenzen' })).toHaveCount(0)
   await expect(chart(page, 'Speicher').locator('.legend')).toHaveCount(0)
   // the crosshair names every line at the hovered time
-  const svg = chart(page, 'Aussen und Wärmepumpe').locator('svg')
+  // the chart itself, beside the small keys of its legend
+  const svg = chart(page, 'Aussen und Wärmepumpe').locator('svg[role="img"]')
   const box = await svg.boundingBox()
   if (!box) throw new Error('the chart has no box')
-  await page.mouse.move(box.x + box.width * 0.9, box.y + box.height / 2)
-  await expect(svg.locator('.tooltip-text').filter({ hasText: 'Aussentemperatur' })).toBeVisible()
+  // hover() scrolls the chart into view; the position is relative to the chart
+  await svg.hover({ position: { x: box.width * 0.9, y: box.height / 2 } })
+  const tooltip = svg.locator('.tooltip-text').filter({ hasText: 'Aussentemperatur' })
+  await expect(tooltip).toBeVisible()
+  // the overview draws its charts anew in place with every new reading, which changes the path of
+  // the line; the crosshair stays while the pointer stays
+  const line = svg.locator('path.series').first()
+  const before = await line.getAttribute('d')
+  await expect(line).not.toHaveAttribute('d', before ?? '', { timeout: 30_000 })
+  await expect(tooltip).toBeVisible({ timeout: 1000 })
   await chart(page, 'Aussen und Wärmepumpe').getByText('Tabelle').click()
   await expect(chart(page, 'Aussen und Wärmepumpe').locator('details table tbody tr').first()).toBeVisible()
 }
@@ -57,5 +69,9 @@ test('F7 F9 graphs without recorder show the values since the page opened', asyn
   const outdoor = page.locator('.tile').filter({ hasText: 'Aussentemperatur IST' })
   await expect(outdoor.locator('.figure')).toContainText('°C')
   await expect(page.locator('.tile').filter({ hasText: 'Leistungszahl' }).locator('.figure')).toHaveText(/^\d+\.\d$/)
+  // the note of an unusual answer stands below the value, the figure stays the value
+  const lock = page.locator('.tile').filter({ hasText: 'EVU-Sperre Status' })
+  await expect(lock.locator('.figure')).toHaveText('Deaktiviert')
+  await expect(lock.locator('.note')).toHaveText('das Gerät sendet Ja/Nein statt einer Zahl')
   await expect(page.locator('section.alarm')).toContainText('Keine Störung gemeldet.')
 })

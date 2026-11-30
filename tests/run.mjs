@@ -1,12 +1,13 @@
 // The test runner: every test has a stable ID, declares its prerequisites and its inputs, and
 // keeps its result in artifacts/journal.json until one of its inputs changes.
-//   node tests/run.mjs [--list] [--only <prefix>] [--from <id|n>] [--to <id|n>] [--force]
+//   node tests/run.mjs [--list] [--only <prefix>]… [--from <id|n>] [--to <id|n>] [--force]
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { run, compose, upBase, upApps, down, stackState } from './stack.mjs'
+import { failureCause } from './cause.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const journalFile = path.join(root, 'artifacts', 'journal.json')
@@ -68,7 +69,7 @@ async function storeTests (variant) {
   const result = await compose(state, ['--profile', 'store', 'run', '--rm', `store-tests-${variant}`], { quiet: true })
   console.log(result.output.split('\n').filter((l) => /^test |test result/.test(l)).join('\n'))
   const summary = result.output.match(/test result: ok\. (\d+) passed; 0 failed/)
-  if (result.code !== 0 || !summary || Number(summary[1]) === 0) throw new Error(`store tests against ${variant} failed:\n${result.output.slice(-3000)}`)
+  if (result.code !== 0 || !summary || Number(summary[1]) === 0) throw new Error(`store tests against ${variant} failed: ${failureCause(result)}\n${result.output.slice(-3000)}`)
   return { evidence: summary[0] }
 }
 
@@ -93,7 +94,8 @@ function browserCases () {
 }
 
 const cases = [
-  { id: 'docs', always: true, inputs: ['README.md', 'FEATURES.md', 'TESTS.md', 'ARCHITECTURE.md', 'CHANGELOG.md', 'SECURITY-WORKAROUNDS.md', 'crates/server/src/settings.rs', 'crates/server/src/lib.rs', 'crates/fake/src/main.rs', 'tests/docs.mjs'], run: async () => ok('node', ['tests/docs.mjs']) },
+  { id: 'docs', always: true, inputs: ['README.md', 'FEATURES.md', 'TESTS.md', 'ARCHITECTURE.md', 'CHANGELOG.md', 'SECURITY-WORKAROUNDS.md', 'crates/server/src/settings.rs', 'crates/server/src/operating.rs', 'crates/server/src/lib.rs', 'crates/fake/src/main.rs', 'tests/docs.mjs'], run: async () => ok('node', ['tests/docs.mjs']) },
+  { id: 'runner', inputs: ['tests/cause.mjs', 'tests/cause.test.mjs'], run: async () => ok('node', ['--test', 'tests/cause.test.mjs']) },
   { id: 'i18n', inputs: ['crates/i18n/', 'crates/frontend/', 'tests/i18n.mjs'], run: async () => ok('node', ['tests/i18n.mjs']) },
   { id: 'compose', inputs: ['docker-compose.yml', 'tests/compose.yml'], run: async () => (await ok('docker', ['compose', 'config', '--quiet'])) && ok('docker', ['compose', '-f', 'tests/compose.yml', 'config', '--quiet']) },
   { id: 'audit:npm', inputs: ['package.json', 'package-lock.json'], run: async () => ok('npm', ['audit']), always: true },
@@ -116,10 +118,11 @@ const position = (value, fallback) => {
   if (index < 0) throw new Error(`unknown test ${value}`)
   return index
 }
-const only = option('--only')
 const from = position(option('--from'), 0)
 const to = position(option('--to'), cases.length - 1)
-const selected = cases.filter((c, i) => i >= from && i <= to && (!only || c.id === only || c.id.startsWith(`${only}:`) || c.id.startsWith(only)))
+// --only takes an ID prefix and may be given several times
+const prefixes = args.flatMap((a, i) => (a === '--only' && args[i + 1] !== undefined ? [args[i + 1]] : []))
+const selected = cases.filter((c, i) => i >= from && i <= to && (!prefixes.length || prefixes.some((p) => c.id.startsWith(p))))
 if (!selected.length) throw new Error('the selection is empty')
 const passed = (c) => !flag('--force') && !c.always && journal.results[c.id]?.outcome === 'passed' && journal.results[c.id]?.source === c.source
 

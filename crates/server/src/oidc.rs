@@ -89,6 +89,8 @@ struct Pending {
 pub struct Identity {
     pub name: String,
     pub id_token: String,
+    /// Member of `OIDC_ADMIN_GROUP`, or every user when that group is not set.
+    pub may_configure: bool,
 }
 
 #[derive(Deserialize)]
@@ -112,6 +114,15 @@ pub struct Oidc {
 
 fn same_issuer(a: &str, b: &str) -> bool {
     a.trim_end_matches('/') == b.trim_end_matches('/')
+}
+
+/// Whether a user may change the operating settings: a member of `OIDC_ADMIN_GROUP`, or every
+/// signed-in user when that group is not set. The name of the group must match exactly.
+pub fn may_configure(admin_group: Option<&str>, groups: Option<&[String]>) -> bool {
+    match admin_group {
+        None => true,
+        Some(group) => groups.unwrap_or_default().iter().any(|g| g == group),
+    }
 }
 
 /// The PKCE code challenge of a verifier (S256).
@@ -242,8 +253,9 @@ impl Oidc {
                 return Err(OidcError::Group);
             }
         }
+        let may_configure = may_configure(self.settings.admin_group.as_deref(), claims.groups.as_deref());
         let name = claims.preferred_username.or(claims.email).unwrap_or(claims.sub);
-        Ok(Identity { name, id_token: id_token.to_owned() })
+        Ok(Identity { name, id_token: id_token.to_owned(), may_configure })
     }
 
     async fn verify(&self, token: &str, provider: &Provider) -> Result<Claims, OidcError> {
@@ -288,6 +300,16 @@ mod tests {
     }
 
     #[test]
+    fn the_admin_group_decides_who_may_change_the_settings() {
+        let groups = vec!["Home".to_owned(), "Admins".to_owned()];
+        assert!(may_configure(Some("Admins"), Some(&groups)), "a member may");
+        assert!(!may_configure(Some("Admins"), Some(&groups[..1])), "a user outside the group may not");
+        assert!(!may_configure(Some("Admins"), None), "a token without groups may not");
+        assert!(!may_configure(Some("admins"), Some(&groups)), "the name matches exactly");
+        assert!(may_configure(None, None), "without OIDC_ADMIN_GROUP every signed-in user may");
+    }
+
+    #[test]
     fn issuers_compare_without_trailing_slash() {
         assert!(same_issuer("http://swarm-01/auth/application/o/meiertobler/", "http://swarm-01/auth/application/o/meiertobler"));
         assert!(!same_issuer("http://a/o/x/", "http://b/o/x/"));
@@ -313,6 +335,7 @@ mod tests {
             client_secret_file: secret,
             scopes: "openid".into(),
             required_group: None,
+            admin_group: None,
             jwks_file: Some(jwks),
         };
         let oidc = Oidc::new(settings, "http://127.0.0.1:2", "/").unwrap();

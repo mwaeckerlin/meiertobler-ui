@@ -16,23 +16,27 @@ x-app: &app
   volumes:
     - trust:/trust:ro
 
+# every test logs in from the same address; the limit itself is tested on app-down
 x-ca: &ca
   SMARTGUARD_URL: https://fake:8443
   SMARTGUARD_CA_FILE: /trust/ca.pem
   SMARTGUARD_TLS_NAME: "6151"
   SMARTGUARD_TIMEOUT: 3s
   SMARTGUARD_MIN_GAP: 20ms
+  LOGIN_RATE_LIMIT: "1000"
 
 x-pin: &pin
   SMARTGUARD_URL: https://fake:8443
   SMARTGUARD_CERT_SHA256: "${TEST_PIN:-}"
   SMARTGUARD_TIMEOUT: 3s
   SMARTGUARD_MIN_GAP: 20ms
+  LOGIN_RATE_LIMIT: "1000"
 
 x-recorder: &recorder
   SMARTGUARD_USERNAME_FILE: /run/secrets/recorder_username
   SMARTGUARD_PASSWORD_FILE: /run/secrets/recorder_password
   RECORDER_INTERVAL: 3s
+  SETTINGS_INTERVAL: 4s
 
 services:
   fake:
@@ -62,6 +66,10 @@ services:
       PGDATA: /var/lib/postgresql/data
     volumes:
       - postgres:/var/lib/postgresql
+    # a second database for the recorder of the OIDC variant
+    configs:
+      - source: oidc_database
+        target: /docker-entrypoint-initdb.d/oidc.sql
     healthcheck:
       test: [CMD-SHELL, "pg_isready -U recorder -d history"]
       interval: 2s
@@ -106,6 +114,8 @@ services:
     <<: *hardening
     image: meiertobler-ui-store-tests:test
     profiles: [store]
+    # the password test writes its secret file below /tmp; the image has no writable directory
+    tmpfs: [/tmp]
     environment:
       TEST_DATABASE_URL: mysql://recorder:local-test-database@mysql/history
 
@@ -116,6 +126,8 @@ services:
       context: ..
       target: store-tests
     profiles: [store]
+    # the password test writes its secret file below /tmp; the image has no writable directory
+    tmpfs: [/tmp]
     environment:
       TEST_DATABASE_URL: postgres://recorder:local-test-database@postgres/history
 
@@ -123,6 +135,8 @@ services:
     <<: *hardening
     image: meiertobler-ui-store-tests:test
     profiles: [store]
+    # the password test writes its secret file below /tmp; the image has no writable directory
+    tmpfs: [/tmp]
     environment:
       TEST_DATABASE_URL: mysql://recorder:local-test-database@mariadb/history
 
@@ -167,6 +181,8 @@ services:
       <<: [*ca, *recorder]
       DATABASE_URL: mysql://recorder@mysql/history
       DATABASE_PASSWORD_FILE: /run/secrets/database_password
+      # the variant with the settings dialog switched off
+      SETTINGS_DIALOG: "false"
     ports:
       - "127.0.0.1:${TEST_PORT_MYSQL:-18091}:8080"
 
@@ -184,7 +200,7 @@ services:
     read_only: true
     environment:
       <<: *pin
-      SESSION_IDLE_TIMEOUT: 4s
+      SESSION_IDLE_TIMEOUT: 1m
     ports:
       - "127.0.0.1:${TEST_PORT_EXPIRY:-18085}:8080"
 
@@ -192,6 +208,7 @@ services:
     <<: *app
     read_only: true
     environment:
+      LOGIN_RATE_LIMIT: "1000"
       SMARTGUARD_URL: https://fake:8443
       SMARTGUARD_CERT_SHA256: "0000000000000000000000000000000000000000000000000000000000000000"
     ports:
@@ -205,6 +222,8 @@ services:
       SMARTGUARD_CERT_SHA256: "${TEST_PIN:-}"
       SMARTGUARD_TIMEOUT: 3s
       LOGIN_RATE_LIMIT: "3"
+      # each test run counts under an address of its own, so the browsers do not share the limit
+      CLIENT_ADDRESS_HEADER: X-Forwarded-For
     ports:
       - "127.0.0.1:${TEST_PORT_DOWN:-18087}:8080"
 
@@ -271,9 +290,18 @@ services:
   app-oidc:
     <<: *app
     profiles: [oidc]
-    secrets: [recorder_username, recorder_password, oidc_client_secret]
+    depends_on:
+      fake:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    secrets: [recorder_username, recorder_password, oidc_client_secret, database_password]
     environment:
       <<: [*ca, *recorder]
+      DATABASE_URL: postgres://recorder@postgres/history_oidc
+      DATABASE_PASSWORD_FILE: /run/secrets/database_password
+      # no test user is in this group, so the settings stay unchangeable for them
+      OIDC_ADMIN_GROUP: Admins
       BASE_PATH: /meiertobler/
       SESSION_COOKIE_SECURE: "false"
       PUBLIC_URL: "http://127.0.0.1:${TEST_PORT_OIDC:-18088}"
@@ -290,7 +318,7 @@ services:
     secrets: [recorder_username, recorder_password, oidc_client_secret]
     environment:
       <<: [*ca, *recorder]
-      SESSION_IDLE_TIMEOUT: 5s
+      SESSION_IDLE_TIMEOUT: 1m
       PUBLIC_URL: "http://127.0.0.1:${TEST_PORT_OIDC_GROUP:-18089}"
       OIDC_ISSUER_URL: "http://authentik:${TEST_PORT_AUTHENTIK:-18090}/application/o/meiertobler-open/"
       OIDC_CLIENT_ID: meiertobler-open
@@ -318,6 +346,11 @@ secrets:
     environment: TEST_DATABASE_URL_POSTGRES
   database_password:
     environment: TEST_DATABASE_PASSWORD
+
+configs:
+  oidc_database:
+    content: |
+      CREATE DATABASE history_oidc OWNER recorder;
 
 volumes:
   trust:

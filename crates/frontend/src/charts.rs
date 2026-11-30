@@ -25,6 +25,23 @@ pub struct Line {
     pub points: Vec<(f64, f64)>,
 }
 
+thread_local! {
+    /// The pointer position over each line chart, in viewBox units, by chart title. A chart drawn
+    /// anew with new data takes it over, so the crosshair stays while the pointer stays.
+    static POINTERS: std::cell::RefCell<std::collections::HashMap<String, f64>> = Default::default();
+}
+
+/// Forgets every pointer position, when the page of the charts closes.
+pub fn forget_pointers() {
+    POINTERS.with(|p| p.borrow_mut().clear());
+}
+
+/// The time of the data nearest to a pointer position, in viewBox units.
+fn nearest_time(times: &[f64], x: f64, x0: f64, x1: f64) -> Option<f64> {
+    let t = x0 + (x - ML) / (W - ML - MR) * (x1 - x0);
+    times.iter().copied().min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))
+}
+
 /// An SVG coordinate as attribute text.
 fn at(v: f64) -> String {
     format!("{v:.1}")
@@ -180,24 +197,31 @@ pub fn LineChart(title: String, unit: String, lines: Vec<Line>, #[prop(optional)
     let scale = Scale { x0, x1, y0, y1 };
     let x_ticks = time_ticks(x0, x1);
     let thinned: Vec<(Line, Vec<(f64, f64)>)> = lines.iter().map(|l| (l.clone(), thin(&l.points))).collect();
-    let hover = RwSignal::new(None::<f64>);
     let all_times: Vec<f64> = {
         let mut ts: Vec<f64> = thinned.iter().flat_map(|(_, p)| p.iter().map(|q| q.0)).collect();
         ts.sort_by(|a, b| a.total_cmp(b));
         ts.dedup();
         ts
     };
+    // a chart drawn anew keeps the crosshair where the pointer still is
+    let pointer_key = title.clone();
+    let kept = POINTERS.with(|p| p.borrow().get(&pointer_key).copied());
+    let hover = RwSignal::new(kept.and_then(|x| nearest_time(&all_times, x, x0, x1)));
     let legend: Vec<(usize, String, bool)> = lines.iter().map(|l| (l.slot, l.label.clone(), l.dashed)).collect();
     let show_legend = lines.len() >= 2;
     let rows: Vec<f64> = all_times.iter().rev().take(MAX_ROWS).copied().collect();
     let table_lines = thinned.clone();
     let hover_lines = thinned.clone();
+    let move_key = pointer_key.clone();
     let move_pointer = move |ev: web_sys::PointerEvent| {
         if let Some(x) = pointer_x(&ev) {
-            let t = x0 + (x - ML) / (W - ML - MR) * (x1 - x0);
-            let nearest = all_times.iter().copied().min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()));
-            hover.set(nearest);
+            POINTERS.with(|p| p.borrow_mut().insert(move_key.clone(), x));
+            hover.set(nearest_time(&all_times, x, x0, x1));
         }
+    };
+    let leave_pointer = move |_| {
+        POINTERS.with(|p| p.borrow_mut().remove(&pointer_key));
+        hover.set(None);
     };
     let hover_unit = unit.clone();
     let crosshair = move || {
@@ -245,7 +269,7 @@ pub fn LineChart(title: String, unit: String, lines: Vec<Line>, #[prop(optional)
                 {note.map(|n| view! { <p class="note">{n}</p> })}
             </figcaption>
             {show_legend.then(|| view! { <Legend items=legend /> })}
-            <svg viewBox=format!("0 0 {W} {H}") role="img" aria-label=title.clone() on:pointermove=move_pointer on:pointerleave=move |_| hover.set(None)>
+            <svg viewBox=format!("0 0 {W} {H}") role="img" aria-label=title.clone() on:pointermove=move_pointer on:pointerleave=leave_pointer>
                 <g class="gridlines">
                     {y_ticks
                         .iter()
@@ -557,11 +581,12 @@ pub fn Timeline(title: String, rows: Vec<TimelineRow>, from: f64, to: f64) -> im
 
 /// A current value with its label; the state colours its marker, never the text.
 #[component]
-pub fn Tile(label: String, value: String, state: &'static str) -> impl IntoView {
+pub fn Tile(label: String, value: String, state: &'static str, #[prop(optional_no_strip)] note: Option<String>) -> impl IntoView {
     view! {
         <article class="tile" data-state=state>
             <h3>{label}</h3>
             <p class="figure">{value}</p>
+            {note.map(|n| view! { <p class="note">{n}</p> })}
         </article>
     }
 }

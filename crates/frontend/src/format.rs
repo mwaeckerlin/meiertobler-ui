@@ -8,21 +8,7 @@ use wasm_bindgen::JsValue;
 
 /// A number with a thousands separator (’ in Swiss German) and a decimal point.
 pub fn number(value: f64, decimals: usize) -> String {
-    let text = format!("{:.*}", decimals, value.abs());
-    let (whole, fraction) = text.split_once('.').map_or((text.as_str(), None), |(w, f)| (w, Some(f)));
-    let separator = if lang() == Lang::De { '’' } else { ',' };
-    let mut grouped = String::new();
-    for (i, c) in whole.chars().enumerate() {
-        if i > 0 && (whole.len() - i) % 3 == 0 {
-            grouped.push(separator);
-        }
-        grouped.push(c);
-    }
-    let sign = if value < 0.0 && value.abs() >= 0.5 * 10f64.powi(-(decimals as i32)) { "−" } else { "" };
-    match fraction {
-        Some(f) => format!("{sign}{grouped}.{f}"),
-        None => format!("{sign}{grouped}"),
-    }
+    i18n::number(lang(), value, decimals)
 }
 
 /// Decimals shown for a unit of the catalogue.
@@ -132,19 +118,32 @@ pub fn reading_text(dp: &Datapoint, reading: &Reading) -> (String, &'static str)
 /// The sentence for the user about a failed call.
 pub fn failure_text(failure: &Failure) -> String {
     let params = failure.params();
-    let param = |name: &str| params.get(name).map(|v| v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string())).unwrap_or_default();
+    let param = |name: &str| {
+        params
+            .get(name)
+            .map(|v| match (v.as_str(), v.as_f64()) {
+                (Some(text), _) => text.to_owned(),
+                (None, Some(n)) => number(n, if n.fract() == 0.0 { 0 } else { 1 }),
+                (None, None) => v.to_string(),
+            })
+            .unwrap_or_default()
+    };
     let code = failure.code();
     let key = format!("error.{code}");
     let known = i18n::table(lang()).contains_key(&key);
     if !known {
         return tf("error.unknown", &[("code", code)]);
     }
+    let setting = param("setting");
     let mut args = vec![
         ("status", param("status")),
         ("seconds", param("seconds")),
         ("detail", param("detail")),
         ("min", param("min")),
         ("max", param("max")),
+        ("value", param("value")),
+        // an operating setting is named by its label in the settings dialog
+        ("setting", if setting.is_empty() { setting } else { t(&format!("operating.{setting}")) }),
     ];
     if code == "validation" {
         let reason = param("reason");

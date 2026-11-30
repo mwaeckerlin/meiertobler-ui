@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { base, fake, login, loggedIn, reset } from './stack'
+import { base, fake, login, loggedIn, reset, settled } from './stack'
 
 test.beforeEach(async () => { await reset() })
 
@@ -33,12 +33,15 @@ test('F2 logout ends the session', async ({ page }) => {
 })
 
 test('F2 an idle session expires and the login says so', async ({ page }) => {
+  // the idle timeout is at least a minute, so the test runs longer than the default bound
+  test.setTimeout(240_000)
   await loggedIn(page, 'expiry')
   await page.getByRole('navigation').getByRole('link', { name: 'System' }).click()
   await expect(page.locator('[data-field="serialNumber"]')).toHaveText('10614918')
   await expect(page.locator('table.units.enabled tbody tr').first()).toBeVisible()
-  // the session idles for longer than SESSION_IDLE_TIMEOUT=4s of this variant; only time produces this state
-  await page.waitForTimeout(6000)
+  // the session idles for longer than SESSION_IDLE_TIMEOUT=1m of this variant plus the 30s of the
+  // sweep, so the server has taken it out of memory; only time produces this state
+  await page.waitForTimeout(95_000)
   await page.getByRole('button', { name: 'Konfiguration neu lesen' }).click()
   await expect(page.locator('[data-reason="session_expired"]')).toContainText('Ihre Sitzung ist abgelaufen')
   await expect(page.getByRole('button', { name: 'Anmelden' })).toBeVisible()
@@ -47,6 +50,9 @@ test('F2 an idle session expires and the login says so', async ({ page }) => {
 test('F2 a login the device no longer accepts ends the session with the reason', async ({ page }) => {
   await loggedIn(page, 'live')
   await page.goto(`${base('live')}/controller`)
+  // every row and the discovery of the parts have their answer, so only the reads after the click meet the refused login
+  await settled(page)
+  await expect(page.getByRole('navigation').getByRole('link', { name: 'Heiz-/Kühlkreis 50' })).toBeVisible()
   await expect(page.locator('tr[data-datapoint="1101"] .reading')).toBeVisible()
   await fake('faults', 'POST', { kind: 'unauthorized' })
   await page.getByRole('button', { name: 'Alle Werte neu lesen' }).click()
@@ -54,6 +60,7 @@ test('F2 a login the device no longer accepts ends the session with the reason',
 })
 
 test('F10 an unreachable device is named, and login attempts are rate limited', async ({ page }) => {
+  await page.setExtraHTTPHeaders({ 'X-Forwarded-For': `192.0.2.${Math.floor(Math.random() * 250) + 1}, test-${Date.now()}` })
   for (let attempt = 1; attempt <= 3; attempt++) {
     await login(page, 'down')
     await expect(page.getByRole('alert')).toContainText('Der SmartGuard ist nicht erreichbar')

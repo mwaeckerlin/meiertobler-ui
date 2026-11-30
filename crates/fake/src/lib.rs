@@ -68,6 +68,10 @@ struct Inner {
     requests: Vec<Received>,
     faults: Vec<Fault>,
     drops: u32,
+    /// Only connections whose request path contains this are dropped; all when `None`.
+    drop_path: Option<String>,
+    /// Method and path of every device request when it arrives, before any slow answer.
+    arrivals: Vec<(String, String)>,
 }
 
 pub struct FakeState {
@@ -137,7 +141,7 @@ fn initial() -> Inner {
     let mut forced = HashMap::new();
     forced.insert((Unit::Controller, 2053), json!(false));
     forced.insert((Unit::sub(1, 2), 1002), json!(-273.15));
-    Inner { values, forced, configs, requests: Vec::new(), faults: Vec::new(), drops: 0 }
+    Inner { values, forced, configs, requests: Vec::new(), faults: Vec::new(), drops: 0, drop_path: None, arrivals: Vec::new() }
 }
 
 fn round1(v: f64) -> f64 {
@@ -181,9 +185,11 @@ impl FakeState {
         Some(self.simulated(unit, id).unwrap_or(stored))
     }
 
-    fn take_drop(&self) -> bool {
+    /// Whether the connection of a request for `path` is to be dropped; counts the drop.
+    fn take_drop(&self, path: &str) -> bool {
         let mut inner = self.inner.lock().expect("fake lock");
-        if inner.drops > 0 {
+        let matches = inner.drop_path.as_deref().is_none_or(|p| path.contains(p));
+        if inner.drops > 0 && matches {
             inner.drops -= 1;
             true
         } else {
@@ -320,6 +326,8 @@ async fn device(State(state): State<Arc<FakeState>>, method: Method, uri: Uri, h
     let fault = state.fault(&method, &path);
     let authorized =
         user.as_ref().is_some_and(|(u, p)| *u == state.config.username && *p == state.config.password);
+    // a request counts as arrived before a slow answer, so a test can act while it waits
+    state.inner.lock().expect("fake lock").arrivals.push((method.to_string(), path.clone()));
     if fault == Some(FaultKind::Slow) {
         tokio::time::sleep(state.config.slow).await;
     }
@@ -353,6 +361,8 @@ struct Forced {
 #[derive(Deserialize)]
 struct Drops {
     count: u32,
+    #[serde(default)]
+    path: Option<String>,
 }
 
 async fn control_trust(State(state): State<Arc<FakeState>>) -> Json<Value> {
@@ -387,13 +397,22 @@ async fn control_faults(State(state): State<Arc<FakeState>>, method: Method, bod
 }
 
 async fn control_drop(State(state): State<Arc<FakeState>>, Json(drops): Json<Drops>) -> StatusCode {
-    state.inner.lock().expect("fake lock").drops = drops.count;
+    let mut inner = state.inner.lock().expect("fake lock");
+    inner.drops = drops.count;
+    inner.drop_path = drops.path;
     StatusCode::NO_CONTENT
 }
 
 async fn control_value(State(state): State<Arc<FakeState>>, Json(forced): Json<Forced>) -> Response {
     let Some(unit) = Unit::parse(&forced.unit) else { return (StatusCode::BAD_REQUEST, "unknown unit").into_response() };
     state.inner.lock().expect("fake lock").forced.insert((unit, forced.id), forced.value);
+    empty(StatusCode::NO_CONTENT)
+}
+
+/// A setting changed on the panel of the device: the stored value, which a later write replaces.
+async fn control_panel(State(state): State<Arc<FakeState>>, Json(change): Json<Forced>) -> Response {
+    let Some(unit) = Unit::parse(&change.unit) else { return (StatusCode::BAD_REQUEST, "unknown unit").into_response() };
+    state.inner.lock().expect("fake lock").values.insert((unit, change.id), change.value);
     empty(StatusCode::NO_CONTENT)
 }
 
@@ -418,6 +437,7 @@ pub fn control_router(state: Arc<FakeState>) -> axum::Router {
         .route("/_fake/faults", any(control_faults))
         .route("/_fake/drop", post(control_drop))
         .route("/_fake/values", post(control_value))
+        .route("/_fake/panel", post(control_panel))
         .route("/_fake/values/{unit}/{id}", get(control_value_read))
         .route("/_fake/reset", post(control_reset))
         .with_state(state)
@@ -449,6 +469,48 @@ fn certificates(tls_name: &str) -> Result<(String, Vec<u8>, Vec<u8>), String> {
     let leaf_key = KeyPair::generate().map_err(error)?;
     let leaf = leaf_params.signed_by(&leaf_key, &ca, &ca_key).map_err(error)?;
     Ok((ca.pem(), leaf.der().to_vec(), leaf_key.serialize_der()))
+}
+
+/// A stream that first hands out the bytes already read from it.
+struct Prefixed<S> {
+    prefix: Vec<u8>,
+    position: usize,
+    inner: S,
+}
+
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Prefixed<S> {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        if this.position < this.prefix.len() {
+            let n = buf.remaining().min(this.prefix.len() - this.position);
+            buf.put_slice(&this.prefix[this.position..this.position + n]);
+            this.position += n;
+            return std::task::Poll::Ready(Ok(()));
+        }
+        std::pin::Pin::new(&mut this.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Prefixed<S> {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
 }
 
 pub struct Fake {
@@ -485,15 +547,24 @@ pub async fn start(config: FakeConfig, device: TcpListener, control: TcpListener
             let state = accepting.clone();
             tokio::spawn(async move {
                 let Ok(mut tls) = acceptor.accept(tcp).await else { return };
-                if state.take_drop() {
-                    // read the request, then close the connection without an answer
-                    let mut buffer = [0u8; 4096];
-                    let _ = tls.read(&mut buffer).await;
+                // read the request line first, so a drop can apply to one path only
+                let mut head = Vec::new();
+                let mut buffer = [0u8; 4096];
+                while !head.windows(2).any(|w| w == b"\r\n") && head.len() < 16384 {
+                    match tls.read(&mut buffer).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => head.extend_from_slice(&buffer[..n]),
+                    }
+                }
+                let line = String::from_utf8_lossy(&head);
+                let path = line.split_whitespace().nth(1).unwrap_or_default().to_owned();
+                if state.take_drop(&path) {
+                    // close the connection without an answer
                     return;
                 }
                 let service = hyper_util::service::TowerToHyperService::new(router);
                 let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
-                    .serve_connection(TokioIo::new(tls), service)
+                    .serve_connection(TokioIo::new(Prefixed { prefix: head, position: 0, inner: tls }), service)
                     .await;
             });
         }
@@ -518,7 +589,15 @@ impl Fake {
     }
 
     pub fn clear_requests(&self) {
-        self.state.inner.lock().expect("fake lock").requests.clear();
+        let mut inner = self.state.inner.lock().expect("fake lock");
+        inner.requests.clear();
+        inner.arrivals.clear();
+    }
+
+    /// Method and path of every device request in the order of arrival, also of those still waiting
+    /// for a slow answer.
+    pub fn arrivals(&self) -> Vec<(String, String)> {
+        self.state.inner.lock().expect("fake lock").arrivals.clone()
     }
 
     pub fn add_fault(&self, fault: Fault) {
@@ -529,12 +608,19 @@ impl Fake {
         self.state.inner.lock().expect("fake lock").faults.clear();
     }
 
-    pub fn drop_connections(&self, count: u32) {
-        self.state.inner.lock().expect("fake lock").drops = count;
+    pub fn drop_connections(&self, count: u32, path: Option<&str>) {
+        let mut inner = self.state.inner.lock().expect("fake lock");
+        inner.drops = count;
+        inner.drop_path = path.map(str::to_owned);
     }
 
     pub fn force(&self, unit: Unit, id: u32, value: Value) {
         self.state.inner.lock().expect("fake lock").forced.insert((unit, id), value);
+    }
+
+    /// Changes a setting as the panel of the device does; a later write replaces it.
+    pub fn panel(&self, unit: Unit, id: u32, value: Value) {
+        self.state.inner.lock().expect("fake lock").values.insert((unit, id), value);
     }
 
     pub fn value(&self, unit: Unit, id: u32) -> Option<Value> {

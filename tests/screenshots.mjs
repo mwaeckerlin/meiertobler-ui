@@ -64,6 +64,7 @@ function seedSql (now) {
     'CREATE TABLE IF NOT EXISTS history_raw (series VARCHAR(64) NOT NULL, t BIGINT NOT NULL, v DOUBLE PRECISION, PRIMARY KEY (series, t));',
     'CREATE TABLE IF NOT EXISTS history_aggregate (series VARCHAR(64) NOT NULL, bucket BIGINT NOT NULL, vmin DOUBLE PRECISION, vavg DOUBLE PRECISION, vmax DOUBLE PRECISION, n BIGINT NOT NULL, PRIMARY KEY (series, bucket));',
     'CREATE TABLE IF NOT EXISTS history_meta (name VARCHAR(64) NOT NULL PRIMARY KEY, amount BIGINT NOT NULL);',
+    // version 1 has these three tables; the service adds the tables of version 2 when it starts
     "INSERT INTO history_meta (name, amount) VALUES ('schema_version', 1), ('aggregated_until', 0) ON CONFLICT (name) DO NOTHING;",
     'DELETE FROM history_raw; DELETE FROM history_aggregate;',
     ...Array.from({ length: Math.ceil(values.length / 1000) }, (_, i) =>
@@ -138,6 +139,31 @@ try {
     await row.getByRole('button', { name: 'Speichern' }).click()
     await row.getByRole('alertdialog').waitFor()
     await shoot(page, 'write', row)
+    // the change log: this write, and a change on the panel of the device that the next settings round sees
+    await row.getByRole('button', { name: 'Bestätigen' }).click()
+    await row.locator('.message.success').waitFor()
+    const panel = await fetch(`http://127.0.0.1:${state.ports.fake}/_fake/panel`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ unit: '1/1', id: 5202, value: 23 })
+    })
+    if (!panel.ok) throw new Error(`the panel change of the fake failed: ${panel.status}`)
+    await page.goto(`${app}/changes`)
+    await waitFor('the change on the panel', async () => {
+      if ((await page.locator('table.changes tr[data-origin="outside"]').count()) > 0) return true
+      await page.reload()
+      await page.locator('table.changes, [data-changes]').first().waitFor()
+      return false
+    }, 120)
+    // the navigation lists the parts once the discovery of the newly loaded page has answered
+    const navigation = () => page.getByRole('navigation').getByRole('link', { name: 'Heiz-/Kühlkreis 50' }).waitFor({ timeout: 60_000 })
+    await navigation()
+    await shoot(page, 'changes')
+    await page.goto(`${app}/settings`)
+    await page.locator('form[data-setting]').first().waitFor()
+    await navigation()
+    await page.evaluate(() => document.fonts.ready)
+    await shoot(page, 'settings')
     await desktop.close()
 
     const dark = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'de-CH', colorScheme: 'dark' })

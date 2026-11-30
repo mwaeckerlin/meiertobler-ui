@@ -2,6 +2,7 @@ pub mod app;
 pub mod device;
 pub mod error;
 pub mod oidc;
+pub mod operating;
 pub mod recorder;
 pub mod session;
 pub mod settings;
@@ -13,7 +14,7 @@ use std::sync::Arc;
 /// OpenID Connect and, where both a database and that login are configured, the history store.
 pub async fn build(settings: settings::Settings) -> Result<(Arc<app::AppState>, Option<device::Credentials>), String> {
     let trust = trust::DeviceTrust::from_files(settings.ca_file.as_deref(), settings.cert_sha256, &settings.tls_name)?;
-    let device = device::Device::new(&settings.device_url, trust, settings.device_timeout, settings.min_gap)?;
+    let device = device::Device::new(&settings.device_url, trust, settings.operating.device_timeout, settings.operating.min_gap)?;
     let login = match (&settings.recorder_username_file, &settings.recorder_password_file) {
         (Some(user), Some(password)) => Some(device::Credentials {
             username: recorder::read_secret(user)?,
@@ -46,6 +47,19 @@ pub async fn build(settings: settings::Settings) -> Result<(Arc<app::AppState>, 
     let mut state = app::AppState::new(settings, device, store);
     state.oidc = oidc;
     state.device_login = login;
+    // the stored values of the settings dialog take precedence over the variables
+    if let (true, Some(store)) = (state.dialog_enabled(), &state.store) {
+        let stored = store.dialog_values().await.map_err(|e| e.to_string())?;
+        // a stored value that no longer fits the variables is left out, so the service still starts
+        let (dialog, dropped) = operating::usable_dialog(&state.settings.variables, stored);
+        for (setting, value, reason) in dropped {
+            tracing::warn!(%setting, %value, %reason, "a stored value of the settings dialog is ignored");
+        }
+        let operating = state.apply_dialog(dialog).map_err(|e| e.0)?;
+        tracing::info!(?operating, "operating settings with the values of the settings dialog");
+    } else if !state.settings.settings_dialog {
+        tracing::info!("SETTINGS_DIALOG is off: only the variables apply");
+    }
     Ok((Arc::new(state), recorder))
 }
 

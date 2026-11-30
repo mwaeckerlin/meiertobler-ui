@@ -10,6 +10,8 @@ const problems = []
 
 const settings = read('crates/server/src/settings.rs')
 const names = new Set([...settings.matchAll(/\b(?:get|duration)\("([A-Z][A-Z0-9_]+)"/g)].map((m) => m[1]))
+// the operating settings of the settings dialog have their variables in operating.rs
+for (const m of read('crates/server/src/operating.rs').matchAll(/Field \{ name: "([A-Z][A-Z0-9_]+)"/g)) names.add(m[1])
 if (names.size < 15) problems.push(`only ${names.size} settings found in settings.rs`)
 const readme = read('README.md')
 const table = readme.split('\n').filter((line) => line.startsWith('| `'))

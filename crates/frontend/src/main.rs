@@ -1,7 +1,9 @@
 //! The browser application: Leptos, rendered on the client, served by the backend.
 
+mod changes;
 mod charts;
 mod format;
+mod operating;
 mod overview;
 mod pages;
 mod state;
@@ -58,6 +60,7 @@ fn Navigation() -> impl IntoView {
                 <ul>
                     <li><a href=url("")>{move || t("nav.overview")}</a></li>
                     {unit_links}
+                    <li><a href=url("changes")>{move || t("nav.changes")}</a></li>
                     <li><a href=url("system")>{move || t("nav.system")}</a></li>
                 </ul>
             </nav>
@@ -124,7 +127,9 @@ fn App() -> impl IntoView {
                             <Route path=path!("/") view=overview::Overview />
                             <Route path=path!("/controller") view=pages::ControllerPage />
                             <Route path=path!("/unit/:subsystem/:instance") view=pages::UnitPage />
+                            <Route path=path!("/changes") view=changes::ChangesPage />
                             <Route path=path!("/system") view=pages::SystemPage />
+                            <Route path=path!("/settings") view=operating::OperatingPage />
                         </Routes>
                     </main>
                 }

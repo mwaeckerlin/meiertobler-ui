@@ -1,5 +1,7 @@
 //! Configuration from the environment; every value has its default except the trust of the device.
 
+use crate::operating::{FIELDS, Operating};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -9,18 +11,17 @@ pub struct Settings {
     pub ca_file: Option<PathBuf>,
     pub cert_sha256: Option<[u8; 32]>,
     pub tls_name: String,
-    pub device_timeout: Duration,
-    pub min_gap: Duration,
-    pub session_idle: Duration,
-    pub session_max_age: Duration,
+    /// The operating settings from their variables or defaults, before the settings dialog.
+    pub operating: Operating,
+    /// The text of every operating variable that is set, for the sources the dialog shows.
+    pub variables: BTreeMap<String, String>,
+    /// Whether the settings dialog is on (`SETTINGS_DIALOG`); off, only the variables apply.
+    pub settings_dialog: bool,
     pub login_limit: u32,
     pub login_window: Duration,
     pub client_address_header: Option<String>,
     pub recorder_username_file: Option<PathBuf>,
     pub recorder_password_file: Option<PathBuf>,
-    pub recorder_interval: Duration,
-    pub raw_retention: Duration,
-    pub aggregate_retention: Duration,
     pub database_url: Option<Secret>,
     pub database_url_file: Option<PathBuf>,
     pub database_password_file: Option<PathBuf>,
@@ -42,6 +43,8 @@ pub struct OidcSettings {
     pub client_secret_file: PathBuf,
     pub scopes: String,
     pub required_group: Option<String>,
+    /// Members of this group may change the operating settings; `None` lets every signed-in user.
+    pub admin_group: Option<String>,
     /// The signing keys of the provider from a file, instead of its `jwks_uri`.
     pub jwks_file: Option<PathBuf>,
 }
@@ -183,23 +186,23 @@ impl Settings {
                 "the recorder needs both SMARTGUARD_USERNAME_FILE and SMARTGUARD_PASSWORD_FILE, or neither".into(),
             ));
         }
+        let variables: BTreeMap<String, String> = FIELDS.iter().filter_map(|f| get(f.name).map(|v| (f.name.to_owned(), v))).collect();
         let mut settings = Settings {
             device_url,
             ca_file,
             cert_sha256,
             tls_name,
-            device_timeout: duration("SMARTGUARD_TIMEOUT", "10s")?,
-            min_gap: duration("SMARTGUARD_MIN_GAP", "250ms")?,
-            session_idle: duration("SESSION_IDLE_TIMEOUT", "30m")?,
-            session_max_age: duration("SESSION_MAX_AGE", "12h")?,
+            operating: crate::operating::resolve(&variables, &BTreeMap::new())?,
+            variables,
+            settings_dialog: match get("SETTINGS_DIALOG") {
+                None => true,
+                Some(text) => parse_bool(&text).ok_or_else(|| SettingsError(format!("SETTINGS_DIALOG={text} is neither true nor false")))?,
+            },
             login_limit,
             login_window: duration("LOGIN_RATE_WINDOW", "15m")?,
             client_address_header: get("CLIENT_ADDRESS_HEADER").map(|h| h.trim().to_ascii_lowercase()),
             recorder_username_file,
             recorder_password_file,
-            recorder_interval: duration("RECORDER_INTERVAL", "60s")?,
-            raw_retention: duration("RECORDER_RAW_RETENTION", "30d")?,
-            aggregate_retention: duration("RECORDER_AGGREGATE_RETENTION", "10y")?,
             database_url: get("DATABASE_URL").map(Secret),
             trusted_proxies: match get("TRUSTED_PROXIES") {
                 None => 1,
@@ -265,14 +268,9 @@ impl Settings {
                 client_secret_file: PathBuf::from(get("OIDC_CLIENT_SECRET_FILE").unwrap_or_default()),
                 scopes: get("OIDC_SCOPES").unwrap_or_else(|| "openid profile email".into()),
                 required_group: get("OIDC_REQUIRED_GROUP").map(|g| g.trim().to_owned()),
+                admin_group: get("OIDC_ADMIN_GROUP").map(|g| g.trim().to_owned()),
                 jwks_file: get("OIDC_JWKS_FILE").map(PathBuf::from),
             });
-        }
-        if settings.device_timeout.is_zero() {
-            return Err(SettingsError("SMARTGUARD_TIMEOUT must be longer than 0s".into()));
-        }
-        if settings.recorder_interval < Duration::from_secs(1) {
-            return Err(SettingsError("RECORDER_INTERVAL must be at least 1s".into()));
         }
         Ok(settings)
     }
@@ -309,7 +307,16 @@ mod tests {
         let s = settings(&[("SMARTGUARD_CERT_SHA256", &pin), ("DATABASE_URL", "postgres://r:topsecret@db/h")]).unwrap();
         assert!(!format!("{s:?}").contains("topsecret"));
         assert_eq!(s.trusted_proxies, 1);
-        assert_eq!(s.history_max_points, 1000);
+        assert_eq!(s.operating.history_max_points, 1000);
+        assert_eq!(s.operating.settings_interval, Duration::from_secs(900));
+        assert_eq!(s.operating.changes_retention, None, "the change log is kept without limit by default");
+        assert!(s.settings_dialog, "the settings dialog is on by default");
+        let s = settings(&[("SMARTGUARD_CERT_SHA256", &pin), ("CHANGES_RETENTION", "5y"), ("SETTINGS_DIALOG", "false")]).unwrap();
+        assert_eq!(s.operating.changes_retention, Some(Duration::from_secs(5 * 365 * 86400)));
+        assert_eq!(s.variables.get("CHANGES_RETENTION").map(String::as_str), Some("5y"));
+        assert!(!s.settings_dialog);
+        assert!(settings(&[("SMARTGUARD_CERT_SHA256", &pin), ("SETTINGS_INTERVAL", "0s")]).is_err());
+        assert!(settings(&[("SMARTGUARD_CERT_SHA256", &pin), ("SETTINGS_DIALOG", "maybe")]).is_err());
         assert!(settings(&[("SMARTGUARD_CERT_SHA256", &pin), ("TRUSTED_PROXIES", "0")]).is_err());
     }
 
@@ -322,8 +329,8 @@ mod tests {
         assert_eq!(s.cert_sha256, Some([0xab; 32]));
         assert_eq!(s.device_url, "https://meier-tobler");
         assert_eq!(s.tls_name, "meier-tobler");
-        assert_eq!(s.min_gap, Duration::from_millis(250));
-        assert_eq!(s.device_timeout, Duration::from_secs(10));
+        assert_eq!(s.operating.min_gap, Duration::from_millis(250));
+        assert_eq!(s.operating.device_timeout, Duration::from_secs(10));
         assert!(settings(&[("SMARTGUARD_CERT_SHA256", "abc")]).is_err());
     }
 

@@ -51,6 +51,22 @@ export async function settled (page: Page): Promise<void> {
   await expect(page.locator('tr[data-datapoint] [data-state="loading"]')).toHaveCount(0)
 }
 
+/** Writes a value through the editor of a datapoint and waits for the confirmed read-back. */
+export async function writeValue (page: Page, unitPath: string, datapoint: number, value: string, shown: string, prefix = ''): Promise<void> {
+  await page.goto(`${prefix}${unitPath}`)
+  await settled(page)
+  const row = page.locator(`tr[data-datapoint="${datapoint}"]`)
+  await row.locator('input[type="number"]').fill(value)
+  await row.getByRole('button', { name: 'Speichern' }).click()
+  await row.getByRole('button', { name: 'Bestätigen' }).click()
+  await expect(row.locator('.message.success')).toHaveText(`Gespeichert. Der SmartGuard meldet jetzt: ${shown}`)
+}
+
+/** The CSRF token of the session the page holds at the service below `service`. */
+export async function csrf (page: Page, service: string): Promise<string> {
+  return (await (await page.request.get(`${service}/api/session`)).json()).csrf
+}
+
 type Entry = { kind: string, subsystem: number | null, instances: string, id: number, access: string }
 
 export function datapointsOf (unit: string): number {

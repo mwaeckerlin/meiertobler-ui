@@ -49,7 +49,7 @@ fn settings(fake: &Fake, extra: &[(&str, &str)]) -> Settings {
 
 fn state_with(settings: Settings, ca: Option<&str>, store: Option<Store>) -> Arc<AppState> {
     let trust = DeviceTrust::new(ca.map(str::as_bytes), settings.cert_sha256, &settings.tls_name).expect("trust");
-    let device = Device::new(&settings.device_url, trust, settings.device_timeout, settings.min_gap).expect("device");
+    let device = Device::new(&settings.device_url, trust, settings.operating.device_timeout, settings.operating.min_gap).expect("device");
     Arc::new(AppState::new(settings, device, store))
 }
 
@@ -194,7 +194,9 @@ async fn forged_forwarded_addresses_share_the_limit() {
 #[tokio::test]
 async fn session_expires_when_idle() {
     let fake = start_fake().await;
-    let state = state_with(settings(&fake, &[("SESSION_IDLE_TIMEOUT", "200ms")]), None, None);
+    let state = state_with(settings(&fake, &[]), None, None);
+    // shorter than the minute a setting allows, so the test need not wait a minute
+    state.sessions.set_timeouts(Duration::from_millis(200), Duration::from_secs(3600));
     let mut client = Client::new(state);
     client.login(PASSWORD).await;
     assert_eq!(client.call("GET", "/api/session", None, false).await.0, StatusCode::OK);
@@ -337,7 +339,9 @@ async fn device_failures_are_told_apart() {
     assert!(started.elapsed() < Duration::from_secs(4));
     fake.clear_faults();
 
-    fake.drop_connections(1);
+    fake.drop_connections(1, Some("/datapoints/1115"));
+    let other = "/api/units/controller/datapoints/1101";
+    assert_eq!(client.call("GET", other, None, false).await.0, StatusCode::OK, "a drop for one path leaves the others");
     let (status, body, _) = client.call("GET", read, None, false).await;
     assert_eq!((status, code(&body)), (StatusCode::BAD_GATEWAY, "device_unreachable"), "{body}");
     assert_eq!(client.call("GET", read, None, false).await.0, StatusCode::OK);
@@ -370,6 +374,30 @@ async fn requests_are_paced_one_at_a_time() {
     assert!(started.elapsed() >= Duration::from_millis(4 * 150), "{:?}", started.elapsed());
 }
 
+#[tokio::test]
+async fn a_shorter_gap_applies_to_a_waiting_request() {
+    let fake = start_fake().await;
+    let state = state_with(settings(&fake, &[]), None, None);
+    let credentials = meiertobler_ui::device::Credentials { username: USER.into(), password: PASSWORD.into() };
+    let identity = meiertobler_ui::app::IDENTITY_PATH;
+    state.device.get(&credentials, identity).await.expect("first request");
+    // a gap of a day: the next request waits in front of the device
+    let timeout = state.device.timing().0;
+    state.device.set_timing(timeout, Duration::from_secs(86_400));
+    let waiting = {
+        let state = state.clone();
+        let credentials = credentials.clone();
+        tokio::spawn(async move { state.device.get(&credentials, identity).await })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!waiting.is_finished(), "the request waits out the gap");
+    let changed = Instant::now();
+    state.device.set_timing(timeout, Duration::ZERO);
+    let answer = tokio::time::timeout(Duration::from_secs(3), waiting).await.expect("the shorter gap applies at once").unwrap();
+    assert!(answer.is_ok(), "{answer:?}");
+    assert!(changed.elapsed() < Duration::from_secs(3));
+}
+
 async fn futures_join<F: std::future::Future>(futures: impl Iterator<Item = F>) -> Vec<F::Output> {
     let handles: Vec<_> = futures.collect();
     let mut out = Vec::new();
@@ -399,10 +427,14 @@ async fn base_path_and_cookie_flags() {
     assert_eq!(client.call("GET", "/meiertobler/api/session", None, false).await.0, StatusCode::OK);
     assert_eq!(client.call("GET", "/api/session", None, false).await.0, StatusCode::NOT_FOUND);
     assert_eq!(client.call("GET", "/meiertobler/api/auth", None, false).await.1["mode"], "device");
-    let request = Request::builder().uri("/meiertobler/unit/1/1").body(Body::empty()).unwrap();
-    let response = router(client.state.clone()).oneshot(request).await.unwrap();
-    let html = String::from_utf8(response.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
-    assert!(html.contains("<base href=\"/meiertobler/\">"), "{html}");
+    // the page at the prefix itself, where the browser lands after a sign-in, and below it
+    for uri in ["/meiertobler/", "/meiertobler/?login_error=oidc_state", "/meiertobler", "/meiertobler/unit/1/1"] {
+        let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        let response = router(client.state.clone()).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        let html = String::from_utf8(response.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert!(html.contains("<base href=\"/meiertobler/\">"), "{uri}: {html}");
+    }
 }
 
 #[tokio::test]
@@ -420,11 +452,12 @@ async fn oidc_mode_disables_the_form_and_refuses_a_foreign_state() {
         client_secret_file: secret,
         scopes: "openid profile email".into(),
         required_group: None,
+        admin_group: None,
         jwks_file: None,
     });
     let oidc = meiertobler_ui::oidc::Oidc::new(s.oidc.clone().unwrap(), "http://127.0.0.1:1", "/").unwrap();
     let trust = DeviceTrust::new(None, s.cert_sha256, &s.tls_name).unwrap();
-    let device = Device::new(&s.device_url, trust, s.device_timeout, s.min_gap).unwrap();
+    let device = Device::new(&s.device_url, trust, s.operating.device_timeout, s.operating.min_gap).unwrap();
     let mut state = AppState::new(s, device, None);
     state.oidc = Some(oidc);
     let mut client = Client::new(Arc::new(state));

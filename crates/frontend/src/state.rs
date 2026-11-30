@@ -191,9 +191,32 @@ async fn finish<T: DeserializeOwned>(request: Result<gloo_net::http::Request, gl
     Err(Failure::Api { status, body })
 }
 
-/// Reads `path` of this service, for example `/api/units`, below the base path.
+/// How long a read lost in the network waits before it is sent once more.
+const RETRY_AFTER_MS: u32 = 1_000;
+
+/// Whether a failure happened in the network before an answer: the browser drops the requests
+/// in flight when its network changes. A timeout is no such failure; it already waited.
+fn lost_in_network(failure: &Failure) -> bool {
+    match failure {
+        Failure::Unreachable(detail) => {
+            let detail = detail.to_ascii_lowercase();
+            !detail.contains("timeout") && !detail.contains("abort")
+        }
+        _ => false,
+    }
+}
+
+/// Reads `path` of this service, for example `/api/units`, below the base path. A read lost in
+/// the network is sent once more after a second; it changes nothing on the device.
 pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, Failure> {
-    finish(with_timeout(Request::get(&url(path))).build()).await
+    let first = finish(with_timeout(Request::get(&url(path))).build()).await;
+    match first {
+        Err(failure) if lost_in_network(&failure) => {
+            gloo_timers::future::TimeoutFuture::new(RETRY_AFTER_MS).await;
+            finish(with_timeout(Request::get(&url(path))).build()).await
+        }
+        other => other,
+    }
 }
 
 pub async fn post<T: DeserializeOwned>(path: &str, body: &Value) -> Result<T, Failure> {
@@ -285,6 +308,52 @@ pub struct WriteAnswer {
     pub reading: Option<Reading>,
     pub readback_error: Option<ErrorBody>,
     pub confirmed: bool,
+    #[serde(default)]
+    pub change_log_failed: bool,
+}
+
+/// One entry of the change log: `origin` is `tool` with the user, or `outside` with the time
+/// span from `after` to `at`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Change {
+    pub unit: String,
+    pub datapoint: u32,
+    #[serde(default)]
+    pub setting: Option<String>,
+    pub after: Option<f64>,
+    pub at: f64,
+    pub old: Option<Value>,
+    pub new: Value,
+    pub origin: String,
+    pub username: Option<String>,
+    /// `confirmed`, `differs` or `readback_failed` for a write through this interface.
+    #[serde(default)]
+    pub outcome: Option<String>,
+    /// The value sent, where the read-back did not confirm it.
+    #[serde(default)]
+    pub requested: Option<Value>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ChangeKey {
+    pub unit: String,
+    pub datapoint: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ChangesAnswer {
+    pub active: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+    pub entries: Vec<Change>,
+    #[serde(default)]
+    pub total: i64,
+    #[serde(default)]
+    pub page: i64,
+    #[serde(default)]
+    pub page_size: i64,
+    #[serde(default)]
+    pub keys: Vec<ChangeKey>,
 }
 
 pub async fn write(unit: Unit, id: u32, value: Value) -> Result<WriteAnswer, Failure> {

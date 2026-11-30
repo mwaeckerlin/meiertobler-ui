@@ -86,7 +86,12 @@ fn draft_text(value: &Value) -> String {
 /// The widget that fits the type: a number input with range and unit, a select for an enum, a
 /// switch for a boolean; saving asks for confirmation, writes and reads back.
 #[component]
-pub fn Editor(unit: Unit, dp: &'static Datapoint, current: RwSignal<Option<Result<DatapointAnswer, Failure>>>) -> impl IntoView {
+pub fn Editor(
+    unit: Unit,
+    dp: &'static Datapoint,
+    current: RwSignal<Option<Result<DatapointAnswer, Failure>>>,
+    written: RwSignal<u32>,
+) -> impl IntoView {
     let draft = RwSignal::new(String::new());
     let checked = RwSignal::new(false);
     let dirty = RwSignal::new(false);
@@ -134,6 +139,8 @@ pub fn Editor(unit: Unit, dp: &'static Datapoint, current: RwSignal<Option<Resul
                     let _ = current.try_set(Some(Ok(DatapointAnswer { reading: reading.clone(), raw: Value::Null })));
                 }
                 let _ = dirty.try_set(false);
+                // the last change under the field is read again
+                let _ = written.try_update(|n| *n += 1);
             }
             let _ = outcome.try_set(Some(result));
             let _ = busy.try_set(false);
@@ -243,8 +250,12 @@ pub fn Editor(unit: Unit, dp: &'static Datapoint, current: RwSignal<Option<Resul
                     .map(|result| match result {
                         Ok(answer) if answer.confirmed => {
                             let shown = answer.reading.as_ref().map(|r| reading_text(dp, r).0).unwrap_or_default();
+                            let missing = answer.change_log_failed.then(|| {
+                                view! { <p class="message warning" role="status">{t("edit.change_log_failed")}</p> }
+                            });
                             view! {
                                 <p class="message success" role="status">{tf("edit.confirmed", &[("value", shown)])}</p>
+                                {missing}
                             }
                                 .into_any()
                         }
@@ -268,7 +279,13 @@ pub fn Editor(unit: Unit, dp: &'static Datapoint, current: RwSignal<Option<Resul
 
 /// One datapoint: name and number, value or state, documented range, and the editor if writable.
 #[component]
-pub fn DatapointRow(unit: Unit, dp: &'static Datapoint, refresh: ReadSignal<u32>) -> impl IntoView {
+pub fn DatapointRow(
+    unit: Unit,
+    dp: &'static Datapoint,
+    refresh: ReadSignal<u32>,
+    latest: RwSignal<Option<crate::state::ChangesAnswer>>,
+    written: RwSignal<u32>,
+) -> impl IntoView {
     let current = RwSignal::new(None::<Result<DatapointAnswer, Failure>>);
     Effect::new(move |_| {
         refresh.track();
@@ -294,7 +311,10 @@ pub fn DatapointRow(unit: Unit, dp: &'static Datapoint, refresh: ReadSignal<u32>
             </th>
             <td class="value">
                 {value}
-                {dp.writable().then(|| view! { <Editor unit=unit dp=dp current=current /> })}
+                {dp.writable().then(|| view! {
+                    <Editor unit=unit dp=dp current=current written=written />
+                    <crate::changes::LastChange unit=unit datapoint=dp.id latest=latest />
+                })}
             </td>
             <td class="range">{move || range_text(dp)}</td>
         </tr>

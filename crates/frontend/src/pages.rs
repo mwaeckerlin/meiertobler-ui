@@ -63,7 +63,8 @@ pub fn Login() -> impl IntoView {
                 fallback=move || {
                     view! {
                         <p>
-                            <a class="button primary" href=url("auth/login")>{move || t("login.oidc")}</a>
+                            // rel="external": the router of the page leaves the click to the browser, which asks the server
+                            <a class="button primary" rel="external" href=url("auth/login")>{move || t("login.oidc")}</a>
                         </p>
                     }
                 }
@@ -122,6 +123,18 @@ pub fn UnitView(unit: Unit) -> impl IntoView {
         let result = get::<UnitConfig>(&format!("{}/config", unit_path(unit))).await;
         let _ = config.try_set(Some(result));
     });
+    // the last change of every setting, read again after each write and each refresh
+    let latest = RwSignal::new(None::<crate::state::ChangesAnswer>);
+    let written = RwSignal::new(0u32);
+    Effect::new(move |_| {
+        written.track();
+        refresh.track();
+        spawn_local(async move {
+            if let Ok(answer) = get::<crate::state::ChangesAnswer>(&format!("/api/changes/latest?unit={}", unit.key())).await {
+                let _ = latest.try_set(Some(answer));
+            }
+        });
+    });
     let groups = ["group.readings", "group.states", "group.settings"];
     let tables = groups
         .into_iter()
@@ -147,7 +160,7 @@ pub fn UnitView(unit: Unit) -> impl IntoView {
                             <tbody>
                                 {datapoints
                                     .into_iter()
-                                    .map(|dp| view! { <DatapointRow unit=unit dp=dp refresh=refresh.read_only() /> })
+                                    .map(|dp| view! { <DatapointRow unit=unit dp=dp refresh=refresh.read_only() latest=latest written=written /> })
                                     .collect_view()}
                             </tbody>
                         </table>
@@ -251,6 +264,8 @@ fn Document(title: &'static str, url: &'static str) -> impl IntoView {
 #[derive(Clone, Debug, serde::Deserialize, PartialEq)]
 struct RecorderStatus {
     last_round: Option<f64>,
+    #[serde(default)]
+    last_settings_round: Option<f64>,
     last_maintenance: Option<f64>,
     last_error: Option<Value>,
 }
@@ -294,11 +309,37 @@ fn RecorderPanel() -> impl IntoView {
                             <dd>{tf("system.recorder_seconds", &[("seconds", crate::format::number(info.interval_seconds, 0))])}</dd>
                             <dt>{t("system.recorder_last_round")}</dt>
                             <dd data-field="last_round">{when(info.status.last_round)}</dd>
+                            <dt>{t("system.recorder_last_settings")}</dt>
+                            <dd data-field="last_settings_round">{when(info.status.last_settings_round)}</dd>
                             <dt>{t("system.recorder_last_maintenance")}</dt>
                             <dd>{when(info.status.last_maintenance)}</dd>
                         </dl>
                     }
                     .into_any()
+                }
+            }}
+        </section>
+    }
+}
+
+/// The way to the settings dialog, or why it is off.
+#[component]
+fn SettingsLink() -> impl IntoView {
+    let info = RwSignal::new(None::<Result<crate::operating::OperatingAnswer, Failure>>);
+    spawn_local(async move {
+        let result = get::<crate::operating::OperatingAnswer>("/api/operating").await;
+        let _ = info.try_set(Some(result));
+    });
+    view! {
+        <section class="settings-link">
+            <h2>{move || t("operating.title")}</h2>
+            {move || match info.get() {
+                None => view! { <p class="message info" role="status">{t("value.loading")}</p> }.into_any(),
+                Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
+                Some(Ok(a)) if a.enabled => view! { <p><a class="button" href=url("settings")>{t("operating.open")}</a></p> }.into_any(),
+                Some(Ok(a)) => {
+                    let reason = a.reason.unwrap_or_default();
+                    view! { <p class="message info" data-operating="off" data-reason=reason.clone()>{t(&format!("operating.off_{reason}"))}</p> }.into_any()
                 }
             }}
         </section>
@@ -385,6 +426,7 @@ pub fn SystemPage() -> impl IntoView {
                 <Document title="system.versions" url="/api/device/versions" />
             </div>
             <RecorderPanel />
+            <SettingsLink />
             <section>
                 <h2>{move || t("system.units")}</h2>
                 <button type="button" class="refresh" on:click=move |_| load_units(true)>{move || t("system.units_reload")}</button>

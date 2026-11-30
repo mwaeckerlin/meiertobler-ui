@@ -268,13 +268,22 @@ fn Tiles(discovery: Discovery, latest: BTreeMap<String, Result<Reading, Failure>
         .map(|s| (s.unit, s.id))
         .filter_map(|(unit, id)| {
             let dp = catalogue.find(unit, id)?;
-            let (value, state) = match latest.get(&key(unit, id)) {
-                None => (t("value.loading"), "loading"),
-                Some(Ok(reading)) => crate::format::reading_text(dp, reading),
-                Some(Err(failure)) => (crate::format::failure_text(failure), "error"),
+            // the notes of a value stand below it in small type, so the figure stays the value
+            let (value, note, state) = match latest.get(&key(unit, id)) {
+                None => (t("value.loading"), None, "loading"),
+                Some(Ok(Reading::Value { value, notes })) if !notes.is_empty() => (
+                    crate::format::value_text(dp, value),
+                    Some(notes.iter().map(crate::format::note_text).collect::<Vec<_>>().join(" ")),
+                    "warning",
+                ),
+                Some(Ok(reading)) => {
+                    let (text, state) = crate::format::reading_text(dp, reading);
+                    (text, None, state)
+                }
+                Some(Err(failure)) => (crate::format::failure_text(failure), None, "error"),
             };
             let label = if unit == Unit::Controller { datapoint_name(dp) } else { format!("{} · {}", unit_name(unit), datapoint_name(dp)) };
-            Some(view! { <Tile label=label value=value state=state /> }.into_any())
+            Some(view! { <Tile label=label value=value state=state note=note /> }.into_any())
         })
         .collect();
     for u in &pumps {
@@ -401,6 +410,8 @@ pub fn Overview() -> impl IntoView {
     });
     on_cleanup(move || {
         let _ = started.try_set(false);
+        // the pointer is no longer over a chart of this page
+        crate::charts::forget_pointers();
     });
 
     let choose = move |span: f64| {

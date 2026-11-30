@@ -1,3 +1,17 @@
+- 2026-11-30 **1.0.1**
+    - «Änderungen»: every change of a setting with time, old and new value and the user; a write through this interface is logged with its user, also when the device reports another value or its read-back fails, a change on the device or in another app as «extern» after the next read of the settings (`SETTINGS_INTERVAL`, default 15 minutes) or right before the next write of that setting
+    - the page of a part shows under every writable field when it last changed and by whom, with a link to its history
+    - settings dialog on the system page for the intervals, the retentions, the most points per curve, the timing toward the SmartGuard and the session timeouts; its values take precedence over the variables and apply without a restart, `SETTINGS_DIALOG=false` switches it off, `OIDC_ADMIN_GROUP` names who may change it with OpenID Connect; every operating setting stays within bounds that keep the service usable, from the dialog and from its variable
+    - a variable outside the bounds of its setting now stops the start with its reason, for example `SMARTGUARD_TIMEOUT=500ms` («is below its minimum 1s») or `SESSION_IDLE_TIMEOUT=30s`; a stored value of the dialog that no longer fits the variables is left out with a warning in the log
+    - every retention defaults to without limit: `RECORDER_RAW_RETENTION` (before 30 days), `RECORDER_AGGREGATE_RETENTION` (before 10 years) and the new `CHANGES_RETENTION`
+    - the timeout message names whole seconds («3 Sekunden», before «3.0 Sekunden»)
+    - the login page names the expiry of a session also after the server took it out of memory
+    - below a base path the page answers at the prefix itself, so the start page and the return from an OpenID Connect sign-in work
+    - «Anmelden» with OpenID Connect leads to the identity provider
+    - the note of an unusual value stands below the value of its tile in small type
+    - the crosshair of a graph and its tooltip stay while the pointer stays, also when new values arrive
+    - a read the browser loses in the network, for example when its network changes, is sent once more instead of showing «Diese Oberfläche antwortet zurzeit nicht»
+    - screenshots in the README
 - 2026-11-29 **1.0.0**
     - log in with the SmartGuard login; sessions end on logout, after the idle and absolute timeouts, and when the SmartGuard refuses the login
     - read every datapoint of the manufacturer document on one page per part of the installation, with unit, range and a clear state for every unusual answer

@@ -246,12 +246,33 @@ thead th { color: var(--text-quiet); font-weight: 600; }
 .switch input { width: 1.25rem; height: 1.25rem; }
 
 .refresh { margin: 0.5rem 0; }
+.last-change { color: var(--text-quiet); font-size: 0.85rem; margin: 0.25rem 0 0; }
+
+/* change log */
+.filters { display: flex; flex-wrap: wrap; gap: var(--gap); margin: 1rem 0; }
+.filters label { display: grid; gap: 0.25rem; }
+table.changes th .id { display: block; color: var(--text-muted); font-size: 0.85rem; font-weight: 400; font-variant-numeric: tabular-nums; }
+table.changes .time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+table.changes tr[data-origin="outside"] .user { color: var(--text-quiet); font-style: italic; }
+nav.pages { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin: 1rem 0; }
+
+/* settings dialog */
+.operating { display: grid; gap: 0.75rem; margin: 1rem 0; }
+.operating-field { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; background: var(--surface); border: 0.0625rem solid var(--line); border-radius: var(--radius); padding: 0.75rem; }
+.operating-field label { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
+.operating-field label .name { font-weight: 600; }
+.operating-field code { color: var(--text-muted); font-size: 0.85rem; }
+.operating-field input { width: 12rem; max-width: 100%; }
+.operating-field .source { flex-basis: 100%; color: var(--text-quiet); margin: 0; }
+.operating-field .message { flex-basis: 100%; }
+.operating-field[data-source="dialog"] { border-color: var(--state-info); }
 
 /* overview */
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr)); gap: 0.75rem; margin: 1rem 0; }
 .tile { background: var(--surface); border: 0.0625rem solid var(--line); border-radius: var(--radius); padding: 0.75rem; }
 .tile h3 { font-size: 0.9rem; font-weight: 500; color: var(--text-quiet); }
 .tile .figure { font-size: 1.5rem; font-weight: 600; margin: 0; }
+.tile .note { color: var(--text-quiet); font-size: 0.85rem; margin: 0.25rem 0 0; }
 
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--gap); }
 .toolbar .source { color: var(--text-quiet); margin: 0; }
