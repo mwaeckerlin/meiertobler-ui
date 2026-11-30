@@ -1,3 +1,5 @@
+- 2026-11-30 **1.0.2**
+    - the build uses `sha2` 0.11.1 again: its maintainers withdrew 0.11.2 from crates.io on 2026-11-30, and the dependency audit of the build refuses a withdrawn version, so no image was built
 - 2026-11-30 **1.0.1**
     - «Änderungen»: every change of a setting with time, old and new value and the user; a write through this interface is logged with its user, also when the device reports another value or its read-back fails, a change on the device or in another app as «extern» after the next read of the settings (`SETTINGS_INTERVAL`, default 15 minutes) or right before the next write of that setting
     - the page of a part shows under every writable field when it last changed and by whom, with a link to its history
