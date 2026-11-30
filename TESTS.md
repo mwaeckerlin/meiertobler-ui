@@ -8,7 +8,7 @@ Reader: the developer of meiertobler-ui. Every feature of [FEATURES.md](FEATURES
 npm test
 ```
 
-`npm test` runs every test that has not passed on its current inputs; the result of each test stays in `artifacts/journal.json` until a file it depends on changes. `npm run test:list` lists every test with its position, ID, state and prerequisites. `node tests/run.mjs --from <id|position> --to <id|position>` runs a range, `--only <prefix>` a group (`npm run test:unit`, `test:store`, `test:e2e`, `test:audit`, …) and may be given several times, `--force` every selected test again. An interrupted run resumes with the tests that have not passed. The heavy groups build images and start the compose stack `tests/compose.yml` under the project name `meiertobler-ui-test-<checkout>` on free ports; the runner removes the stack, its volumes and the test images' containers at the end, also after a failure.
+`npm test` runs every test that has not passed on its current inputs; the result of each test stays in `artifacts/journal.json` until a file it depends on changes. `npm run test:list` lists every test with its position, ID, state and prerequisites. `node tests/run.mjs --from <id|position> --to <id|position>` runs a range, `--only <prefix>` a group (`npm run test:unit`, `test:store`, `test:e2e`, `test:audit`, …) and may be given several times, `--force` every selected test again, `--repeat <n>` every selected browser test n times in one run (one failed repetition fails the test). An interrupted run resumes with the tests that have not passed. The heavy groups build images and start the compose stack `tests/compose.yml` under the project name `meiertobler-ui-test-<checkout>` on free ports; the runner removes the stack, its volumes and the test images' containers at the end, also after a failure.
 
 Prerequisites: `image:build` for `image:contract`, `store:*` and every `e2e:*` test. Browser tests run in the variants `chromium` and `firefox`, each with its own ID `e2e:<browser>:<file>:<title>`.
 
@@ -19,6 +19,7 @@ Prerequisites: `image:build` for `image:contract`, `store:*` and every `e2e:*` t
 - **F2** `tests/e2e/login.spec.ts` › F2 logout ends the session — logout, reload, `/api/session` 401
 - **F2** `tests/e2e/login.spec.ts` › F2 an idle session expires and the login says so — idle timeout of 1m, the shortest a setting allows; after 95s, past the sweep, the login page names the reason
 - **F2** `tests/e2e/login.spec.ts` › F2 a login the device no longer accepts ends the session with the reason — device answers 401
+- **F2** `tests/e2e/login.spec.ts` › F2 a read that meets the session after the refusal names the refusal — a read of the browser itself ends the session at the server (401 `device_login_refused`), then the click on «Alle Werte neu lesen» sends every read on a session that is gone; the login page still names the refusal
 - **F2**, **F10** `tests/e2e/login.spec.ts` › F10 an unreachable device is named, and login attempts are rate limited — device down, fourth attempt refused
 - **F3** `tests/e2e/pages.spec.ts` › F3 every unit page reads every datapoint of the catalogue — every part, enabled and disabled, and another heat pump model; row count equals the catalogue, every row read from the device
 - **F3** `tests/e2e/pages.spec.ts` › F3 values are shown with unit, range and every device quirk as a state — boolean for 2053, −273.15 °C, kW, range text
@@ -61,7 +62,7 @@ Prerequisites: `image:build` for `image:contract`, `store:*` and every `e2e:*` t
 - **F1**, **F3** `crates/server/tests/proxy.rs` › reads_interpret_what_the_device_sends — 2053, −273.15, unknown datapoints and units never reach the device, 404 of the device
 - **F4** `crates/server/tests/proxy.rs` › units_follow_their_configuration — 17 configurations, 1101 = 1007
 - **F5** `crates/server/tests/proxy.rs` › writes_are_validated_sent_and_read_back — CSRF, every refusal reason, nothing sent on refusal, body and content of the POST, each type, refused value
-- **F10** `crates/server/tests/proxy.rs` › device_failures_are_told_apart — timeout, dropped connection of one path while another path still answers, 401 ends the session, unreachable device
+- **F10** `crates/server/tests/proxy.rs` › device_failures_are_told_apart — timeout, dropped connection of one path while another path still answers, 401 ends the session and every later request of that cookie, a session read, a datapoint and the latest changes, answers `device_login_refused`, unreachable device
 - **F13** `crates/server/tests/proxy.rs` › requests_are_paced_one_at_a_time
 - **F13**, **F20** `crates/server/tests/proxy.rs` › a_shorter_gap_applies_to_a_waiting_request — a request that waits out a gap of a day goes on as soon as the gap is set to 0
 - **F8**, **F9** `crates/server/tests/proxy.rs` › history_without_recorder_is_inactive
@@ -101,6 +102,7 @@ Prerequisites: `image:build` for `image:contract`, `store:*` and every `e2e:*` t
 - **F16** `crates/server/src/oidc.rs` › pkce_challenge_of_rfc_7636, issuers_compare_without_trailing_slash, error_codes_reach_the_login_page
 - **F2** `crates/server/src/session.rs` › session_lifecycle, idle_and_absolute_timeouts, credentials_never_print, rate_limit_per_client
 - **F2** `crates/server/src/session.rs` › a_swept_session_still_reads_as_expired — after the sweep the login leaves memory and the session reads as expired, a logout reads as unknown, the id is kept no longer than a session may last
+- **F2** `crates/server/src/session.rs` › a_refused_session_names_the_refusal_to_every_later_request — after a refusal every later touch of the id reads as refused, also after the sweep and a second refusal, an unknown id stays unknown, the id is kept no longer than a session may last
 - **F8** `crates/server/src/recorder.rs` › placeholders_per_dialect, secrets_lose_their_line_end
 - **F7** `crates/server/src/recorder.rs` › long_series_are_thinned — at most `HISTORY_MAX_POINTS` per series, minimum and maximum kept
 - **F12**, **F13** `crates/server/src/settings.rs` › database_address_never_prints — `Debug` redacts the database address; defaults of `TRUSTED_PROXIES`, `HISTORY_MAX_POINTS`, `SETTINGS_INTERVAL`, `CHANGES_RETENTION` and `SETTINGS_DIALOG`; durations above 1000 years name their setting

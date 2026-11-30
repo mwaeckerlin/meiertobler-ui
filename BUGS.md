@@ -2,6 +2,11 @@
 
 Found defects with their cause, fix and regression test. No defect is known to be open.
 
+## Fixed in 1.0.3
+
+- **The login page sometimes named a missing session after a refused login.** A page reads with several requests at once. The first request that the SmartGuard refused (401) ended the session at the server, and every other request of the same cookie then got `no_session` instead of `device_login_refused`. The browser takes the reason from the first answer that arrives, so with some orders of arrival the login page showed «Bitte melden Sie sich an» and not «Der SmartGuard nimmt die Anmeldung dieser Sitzung nicht mehr an». Seen in the pipeline as a red `F2 a login the device no longer accepts ends the session with the reason` in Chromium. Fix: the server keeps the id of a refused session, like that of an expired one, so every later request of the cookie answers `device_login_refused`, whichever answer arrives first. Tests: `crates/server/src/session.rs` › a_refused_session_names_the_refusal_to_every_later_request; `crates/server/tests/proxy.rs` › device_failures_are_told_apart; `tests/e2e/login.spec.ts` › F2 a read that meets the session after the refusal names the refusal.
+- **The expiry test acted on a page that was still loading.** `F16 an expired session shows the login with the reason` clicked «System» as soon as the overview heading stood, while the parts of the installation were still being read, and once in the pipeline (Firefox, arm64) the identity was missing after 30 seconds. The cause of that single failure is not proven: 26 repetitions of the same sign-in and click (20 in Chromium, 6 in Firefox) passed locally. Fix: the sign-in of the test waits until the navigation lists the parts, as the SmartGuard login of the other tests does. Test: the same test.
+
 ## Fixed in 1.0.1
 
 - **The login named no reason after an idle session.** The sweep, every 30 seconds, took expired sessions out of memory, so the next request of such a session read as unknown and the login page named no expiry; with a real idle timeout the sweep always came first. Fix: the sweep keeps the id of an expired session, without its login, for as long as a session may last. Tests: `crates/server/src/session.rs` › a_swept_session_still_reads_as_expired; `tests/e2e/oidc.spec.ts` › F16 an expired session shows the login with the reason.

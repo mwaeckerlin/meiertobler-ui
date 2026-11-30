@@ -1,3 +1,5 @@
+- 2026-11-30 **1.0.3**
+    - when the SmartGuard no longer accepts the login of a session, the login page always names that reason, «Der SmartGuard nimmt die Anmeldung dieser Sitzung nicht mehr an», and no longer «Bitte melden Sie sich an» when a page was reading in several requests at that moment
 - 2026-11-30 **1.0.2**
     - the build uses `sha2` 0.11.1 again: its maintainers withdrew 0.11.2 from crates.io on 2026-11-30, and the dependency audit of the build refuses a withdrawn version, so no image was built
 - 2026-11-30 **1.0.1**

@@ -349,7 +349,10 @@ async fn device_failures_are_told_apart() {
     fake.add_fault(Fault { kind: FaultKind::Unauthorized, path: None, method: None });
     let (status, body, _) = client.call("GET", read, None, false).await;
     assert_eq!((status, code(&body)), (StatusCode::UNAUTHORIZED, "device_login_refused"));
-    assert_eq!(code(&client.call("GET", "/api/session", None, false).await.1), "no_session", "a 401 ends the session");
+    for later in ["/api/session", other, read, "/api/changes/latest?unit=controller"] {
+        let (status, body, _) = client.call("GET", later, None, false).await;
+        assert_eq!((status, code(&body)), (StatusCode::UNAUTHORIZED, "device_login_refused"), "{later}: a 401 ends the session, and every request after it names the refusal");
+    }
     fake.clear_faults();
 
     let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

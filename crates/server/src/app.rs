@@ -248,6 +248,7 @@ fn session(state: &AppState, headers: &HeaderMap) -> Result<Active, ApiError> {
     state.sessions.touch(&id).map_err(|lookup| match lookup {
         Lookup::Unknown => ApiError::no_session(),
         Lookup::Expired => ApiError::session_expired(),
+        Lookup::Refused => ApiError::device(DeviceError::Unauthorized),
     })
 }
 
@@ -267,7 +268,7 @@ fn constant_time_equal(a: &[u8], b: &[u8]) -> bool {
 /// A device error inside a session; a 401 ends the session, because its login no longer works.
 fn in_session(state: &AppState, active: &Active, error: DeviceError) -> ApiError {
     if error == DeviceError::Unauthorized {
-        state.sessions.remove(&active.id);
+        state.sessions.refuse(&active.id);
     }
     ApiError::device(error)
 }

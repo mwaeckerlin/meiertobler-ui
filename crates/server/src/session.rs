@@ -30,9 +30,10 @@ pub struct Sessions {
     map: Mutex<HashMap<String, Session>>,
     /// Idle and absolute timeout; the settings dialog changes both.
     timeouts: Mutex<(Duration, Duration)>,
-    /// The ids of expired sessions, without their login, with the time they expired: the login
-    /// page names the expiry also after the sweep took the session out of memory.
-    expired_ids: Mutex<HashMap<String, Instant>>,
+    /// The ids of sessions that expired or that the SmartGuard refused, without their login, with
+    /// the reason and the time: every later request of such a cookie names the same reason,
+    /// whichever request is answered first, also after the sweep took the session out of memory.
+    ended_ids: Mutex<HashMap<String, (Lookup, Instant)>>,
 }
 
 /// Why a cookie no longer opens a session.
@@ -40,6 +41,8 @@ pub struct Sessions {
 pub enum Lookup {
     Unknown,
     Expired,
+    /// The SmartGuard no longer accepts the login of the session.
+    Refused,
 }
 
 pub fn random_token() -> String {
@@ -50,7 +53,7 @@ pub fn random_token() -> String {
 
 impl Sessions {
     pub fn new(idle: Duration, max_age: Duration) -> Sessions {
-        Sessions { map: Mutex::new(HashMap::new()), timeouts: Mutex::new((idle, max_age)), expired_ids: Mutex::new(HashMap::new()) }
+        Sessions { map: Mutex::new(HashMap::new()), timeouts: Mutex::new((idle, max_age)), ended_ids: Mutex::new(HashMap::new()) }
     }
 
     /// Changes the timeouts; they apply to every session from its next request on.
@@ -76,12 +79,12 @@ impl Sessions {
         let now = Instant::now();
         let mut map = self.map.lock().expect("session lock");
         let Some(session) = map.get_mut(id) else {
-            let expired = self.expired_ids.lock().expect("expired lock").contains_key(id);
-            return Err(if expired { Lookup::Expired } else { Lookup::Unknown });
+            let ended = self.ended_ids.lock().expect("ended lock").get(id).map(|(reason, _)| *reason);
+            return Err(ended.unwrap_or(Lookup::Unknown));
         };
         if self.expired(session, now) {
             map.remove(id);
-            self.expired_ids.lock().expect("expired lock").insert(id.to_owned(), now);
+            self.ended_ids.lock().expect("ended lock").insert(id.to_owned(), (Lookup::Expired, now));
             return Err(Lookup::Expired);
         }
         session.last = now;
@@ -93,19 +96,28 @@ impl Sessions {
         self.map.lock().expect("session lock").remove(id);
     }
 
+    /// Ends a session whose login the SmartGuard refused; its id reads as refused afterwards, so
+    /// the requests still in flight name the refusal and not a missing session.
+    pub fn refuse(&self, id: &str) {
+        let mut map = self.map.lock().expect("session lock");
+        if map.remove(id).is_some() {
+            self.ended_ids.lock().expect("ended lock").insert(id.to_owned(), (Lookup::Refused, Instant::now()));
+        }
+    }
+
     /// Removes every expired session, so no credential stays in memory past its timeout, and
     /// keeps its id for as long as a session may last, so its next request reads as expired.
     pub fn sweep(&self) {
         let now = Instant::now();
         let mut map = self.map.lock().expect("session lock");
-        let mut expired_ids = self.expired_ids.lock().expect("expired lock");
+        let mut ended_ids = self.ended_ids.lock().expect("ended lock");
         let gone: Vec<String> = map.iter().filter(|(_, session)| self.expired(session, now)).map(|(id, _)| id.clone()).collect();
         for id in gone {
             map.remove(&id);
-            expired_ids.insert(id, now);
+            ended_ids.insert(id, (Lookup::Expired, now));
         }
         let (_, max_age) = *self.timeouts.lock().expect("timeout lock");
-        expired_ids.retain(|_, at| now.duration_since(*at) <= max_age);
+        ended_ids.retain(|_, (_, at)| now.duration_since(*at) <= max_age);
     }
 
     pub fn count(&self) -> usize {
@@ -205,6 +217,26 @@ mod tests {
         std::thread::sleep(Duration::from_millis(350));
         sessions.sweep();
         assert_eq!(sessions.touch(&idle.id).unwrap_err(), Lookup::Unknown);
+    }
+
+    #[test]
+    fn a_refused_session_names_the_refusal_to_every_later_request() {
+        let sessions = Sessions::new(Duration::from_secs(60), Duration::from_millis(300));
+        let active = sessions.create(credentials(), 1, "user".into(), None, true);
+        sessions.refuse(&active.id);
+        sessions.refuse(&active.id);
+        assert_eq!(sessions.count(), 0);
+        for _ in 0..3 {
+            assert_eq!(sessions.touch(&active.id).unwrap_err(), Lookup::Refused, "a request answered after the refusal names it too");
+        }
+        sessions.sweep();
+        assert_eq!(sessions.touch(&active.id).unwrap_err(), Lookup::Refused, "also after the sweep");
+        sessions.refuse("no-such-session");
+        assert_eq!(sessions.touch("no-such-session").unwrap_err(), Lookup::Unknown);
+        // the id is kept no longer than a session may last
+        std::thread::sleep(Duration::from_millis(350));
+        sessions.sweep();
+        assert_eq!(sessions.touch(&active.id).unwrap_err(), Lookup::Unknown);
     }
 
     #[test]

@@ -183,7 +183,9 @@ try {
       ? []
       : ['--grep', titles.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')]
     const started = Date.now()
-    await run('npx', ['playwright', 'test', '--reporter=list,json', ...grep], { env: { PLAYWRIGHT_JSON_OUTPUT_FILE: output } })
+    // --repeat <n> runs every selected browser test n times in this one run; one failed repetition fails the test
+    const repeat = option('--repeat') ? ['--repeat-each', option('--repeat')] : []
+    await run('npx', ['playwright', 'test', '--reporter=list,json', ...repeat, ...grep], { env: { PLAYWRIGHT_JSON_OUTPUT_FILE: output } })
     const report = existsSync(output) ? JSON.parse(readFileSync(output, 'utf8')) : { suites: [] }
     const outcomes = new Map()
     const visit = (suites) => {
@@ -191,7 +193,8 @@ try {
         for (const spec of suite.specs ?? []) {
           for (const test of spec.tests ?? []) {
             const result = test.results?.at(-1)
-            outcomes.set(`e2e:${test.projectName}:${spec.file}:${spec.title}`, test.status === 'expected' && result?.status === 'passed' ? 'passed' : 'failed')
+            const id = `e2e:${test.projectName}:${spec.file}:${spec.title}`
+            outcomes.set(id, outcomes.get(id) !== 'failed' && test.status === 'expected' && result?.status === 'passed' ? 'passed' : 'failed')
           }
         }
         visit(suite.suites)

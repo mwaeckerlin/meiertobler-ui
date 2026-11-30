@@ -40,6 +40,8 @@ async function signedIn (page: Page, start: string, user: string): Promise<void>
   await page.getByRole('link', { name: 'Anmelden' }).click()
   await authentik(page, user)
   await expect(page.getByRole('heading', { level: 1, name: 'Übersicht' })).toBeVisible({ timeout: signIn })
+  // the discovery of the parts has its answer and the navigation is complete before a step acts on the page
+  await expect(page.getByRole('navigation').getByRole('link', { name: 'Heiz-/Kühlkreis 50' })).toBeVisible()
 }
 
 test('F16 F18 sign-in through Authentik opens the overview below the base path', async ({ page }) => {

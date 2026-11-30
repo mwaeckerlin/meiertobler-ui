@@ -59,6 +59,23 @@ test('F2 a login the device no longer accepts ends the session with the reason',
   await expect(page.locator('[data-reason="device_login_refused"]')).toContainText('nimmt die Anmeldung dieser Sitzung nicht mehr an')
 })
 
+test('F2 a read that meets the session after the refusal names the refusal', async ({ page }) => {
+  await loggedIn(page, 'live')
+  await page.goto(`${base('live')}/controller`)
+  await settled(page)
+  // the discovery of the parts has its answer, so no read of the page is left that could meet the refused login first
+  await expect(page.getByRole('navigation').getByRole('link', { name: 'Heiz-/Kühlkreis 50' })).toBeVisible()
+  await fake('faults', 'POST', { kind: 'unauthorized' })
+  // a read of the browser itself ends the session at the server before the click, so every read of the click meets a session that is gone
+  const first = await page.evaluate(async () => {
+    const response = await fetch('/api/units/controller/datapoints/1101')
+    return { status: response.status, code: (await response.json()).code }
+  })
+  expect(first).toEqual({ status: 401, code: 'device_login_refused' })
+  await page.getByRole('button', { name: 'Alle Werte neu lesen' }).click()
+  await expect(page.locator('[data-reason="device_login_refused"]')).toContainText('nimmt die Anmeldung dieser Sitzung nicht mehr an')
+})
+
 test('F10 an unreachable device is named, and login attempts are rate limited', async ({ page }) => {
   await page.setExtraHTTPHeaders({ 'X-Forwarded-For': `192.0.2.${Math.floor(Math.random() * 250) + 1}, test-${Date.now()}` })
   for (let attempt = 1; attempt <= 3; attempt++) {

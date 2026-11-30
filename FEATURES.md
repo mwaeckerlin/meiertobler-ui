@@ -63,7 +63,7 @@ Without OpenID Connect (F16), the user logs in with the username and password he
 
 - The login page shows «Benutzername», «Passwort», the button «Anmelden» and the language choice. The service checks the login by reading the identity of the SmartGuard with it.
 - An accepted login opens the overview. A refused login shows «Der SmartGuard hat den Benutzernamen oder das Passwort abgelehnt …» and empties the password field.
-- The session ends when the user clicks «Abmelden», after the idle timeout (default 30 minutes without a request), after the absolute timeout (default 12 hours), or when the SmartGuard refuses the login of the session, for example after a password change. The login page then names the reason.
+- The session ends when the user clicks «Abmelden», after the idle timeout (default 30 minutes without a request), after the absolute timeout (default 12 hours), or when the SmartGuard refuses the login of the session, for example after a password change. The login page then names the reason, also when several requests of one page meet the refusal at once.
 - The login is kept only in the memory of the service; it never reaches a log, the browser storage or a disk. The browser holds only a session cookie that scripts cannot read and that no other site sends.
 - More than 10 login attempts from one client address within 15 minutes are refused with «Zu viele Anmeldeversuche von dieser Adresse …»; limit and window are settings. Behind a reverse proxy the address is the one the proxy saw; an address a client writes into the request does not count.
 
