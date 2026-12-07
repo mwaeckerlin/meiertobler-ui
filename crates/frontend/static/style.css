@@ -48,13 +48,14 @@ details.reason p { margin: var(--close) 0; }
 .export-intro h2 { margin: 0 0 var(--short); }
 .export-intro p, .export-form p { margin: 0; }
 .export-privacy { grid-area: privacy; margin: 0; color: var(--text-quiet); font-size: var(--size-small); }
-.export-form { grid-area: form; display: grid; gap: var(--short); min-width: 0; container: export-form / inline-size; }
+.export-form { grid-area: form; display: grid; gap: var(--short); min-width: 0; }
+.export-choices { container: export-choices / inline-size; min-width: 0; }
 .export .choices {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--short);
 }
 /* Four data areas form two pairs until either column can no longer fit a label. */
-@container export-form (max-width: 28rem) {
+@container export-choices (max-width: 28rem) {
   .export .choices { grid-template-columns: minmax(0, 1fr); }
 }
 .export .choices label {
@@ -71,6 +72,15 @@ details.reason p { margin: var(--close) 0; }
 .export .choices label:last-child { grid-column: 1 / -1; justify-self: start; min-height: 2.25rem; border: 0; background: transparent; }
 .export-form [data-export="csv-help"], .export-actions span { font-size: var(--size-small); color: var(--text-quiet); }
 .export-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--short) var(--gap); margin-top: var(--short); }
+.export-actions[data-pressed]::before { content: ""; width: var(--press-width); height: var(--press-height); }
+.export-actions[data-pressed] > button {
+  position: fixed;
+  left: var(--press-left);
+  top: var(--press-top);
+  width: var(--press-width);
+  height: var(--press-height);
+  z-index: 1;
+}
 .export-meter { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: var(--short); padding-block: var(--short); }
 .export-meter:not([data-export]) { gap: 0; padding: 0; }
 .export-count { font-variant-numeric: tabular-nums; font-size: var(--size-small); color: var(--text-quiet); }
@@ -260,8 +270,11 @@ fieldset.range button { padding: 0.25rem 0.625rem; font-size: var(--size-small);
 
 /* Overview controls occupy one band. The readings below remain independent of the selected
    history range, apart from the outdoor minimum and maximum. */
+/* Live readings elsewhere on a tall overview must not scroll a pressed chart control out from under the pointer. */
+html:has(.overview .chart summary:active) { overflow-anchor: none; }
 .overview .page-head {
   display: grid;
+  container: overview-controls / inline-size;
   grid-template-columns: minmax(0, 1fr) auto auto;
   grid-template-areas: "title period arrange" "source period arrange";
   gap: var(--close) var(--gap);
@@ -383,6 +396,25 @@ fieldset.range button { padding: 0.25rem 0.625rem; font-size: var(--size-small);
   .overview .customize-label { display: none; }
   .overview .card.figure { grid-template-columns: minmax(0, 1fr); }
   .overview .card.figure .value { grid-column: 1; grid-row: 2; margin-block-start: var(--short); text-align: start; }
+}
+/* At large text sizes a small card has room for one name or reading per line. */
+@container metric-card (max-width: 15rem) {
+  .overview .slot > article.card { padding-inline: var(--short); }
+  .overview .card > header { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .overview .card > header h3 { grid-row: 2; grid-column: 1 / -1; hyphens: auto; }
+  .overview .card[data-state] > header h3::before { inset-block-start: 1.45rem; }
+  .overview .card.figure { display: flex; align-items: stretch; }
+  .overview .card.figure .value { margin-block-start: var(--short); text-align: start; }
+  .overview .card.figure .context, .overview .circuit .actions a { hyphens: auto; overflow-wrap: anywhere; }
+  .overview .circuit .actions a { display: inline; }
+  .overview .card.circuit dl, .overview .metric-pair { grid-template-columns: minmax(0, 1fr); }
+  .overview .metric-pair { gap: 0; }
+  .overview .metric-pair dd { text-align: start; hyphens: auto; }
+  .overview .metric-quantity { white-space: normal; overflow-wrap: anywhere; }
+}
+@container overview-controls (max-width: 15rem) {
+  .overview fieldset.range { min-inline-size: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .overview .range button { white-space: normal; }
 }
 @media print {
   .overview .slot > article.card { break-inside: avoid; box-shadow: none; }

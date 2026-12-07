@@ -72,17 +72,20 @@ export const navigation = (page: Page): Locator => page.locator('header.top nav#
  * page opens the group «Anlagenteile» first where the group is closed.
  */
 export async function openPage (page: Page, name: string): Promise<void> {
-  await openMenu(page)
-  const link = navigation(page).getByRole('link', { name, exact: true, includeHidden: true })
-  await expect(link).toBeAttached()
-  if (!(await link.isVisible())) {
-    // the locator of `has` is searched inside the group, so it names the link without the navigation around the group
-    const group = navigation(page).locator('li.group').filter({ has: page.getByRole('link', { name, exact: true, includeHidden: true }) })
-    await group.locator('button.group-toggle').click()
-    await expect(group).toHaveAttribute('data-open', 'true')
+  const closedMenu = page.locator('header.top .menu-button[aria-expanded="false"]')
+  const closedGroup = page.locator('header.top[data-layout="wide"] nav li.group[data-open="false"]')
+    .filter({ has: page.getByRole('link', { name, exact: true, includeHidden: true }) })
+    .locator('button.group-toggle')
+  // The header can change while Playwright waits to click. Open only the visible control
+  // that currently conceals this link, even when the window has just changed size.
+  await page.addLocatorHandler(closedMenu, button => button.click())
+  await page.addLocatorHandler(closedGroup, button => button.click())
+  try {
+    await navigation(page).getByRole('link', { name, exact: true }).click()
+  } finally {
+    await page.removeLocatorHandler(closedGroup)
+    await page.removeLocatorHandler(closedMenu)
   }
-  await expect(link).toBeVisible()
-  await link.click()
 }
 
 /**

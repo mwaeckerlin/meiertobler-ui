@@ -54,7 +54,11 @@ Distinguish normal, information, warning, error, loading, empty and unavailable 
 
 ## Navigation and controls
 
-Keep the wide header on one aligned baseline, with product identity, navigation, status and account actions in consistent positions. Switch to an intentional compact arrangement before translated labels or controls collide; any additional row must have deliberate groups and alignment. Choose the header arrangement by measuring its contents at the current width, language and display level: one row with page links, one row with «Menü», or two rows with «Menü» and the brand above the status and account controls. The order of the document is the order on the screen. Keep navigation, language choice, status and account actions reachable in every arrangement. Keep words intact in button labels and control captions. Show a long user name in full in the account menu while keeping its header trigger compact. Mark the current page and the component group containing it.
+Use the width of the translated labels at the current text size and display level to choose the header layout.
+
+- When there is room, align the brand, page links, device status and account on one line. Mark the current page and its navigation group.
+- On a narrower screen, replace the page links with the menu. The loading indicator and the healthy status icon occupy the same space. Keep fault messages visible. If a fault needs the space taken by the user name, show the account icon. Opening it reveals the full name.
+- When the controls need two rows, put the menu and brand above the status and account. Keep words whole and preserve reading and keyboard order. Language, status and account controls must remain reachable at every width.
 
 Display levels control detail, not permissions. Keep every supported setting reachable through a clearly labelled action. Language, display level and sign-out remain accessible from the account menu at every level.
 
@@ -72,7 +76,9 @@ At narrow widths, stack suitable table rows with their field names. Preserve eac
 
 ## Charts
 
-Place the full-width plot directly after its title. Full series names, colour markers, last values and units stand below it. An open Data series selection shows that information once in its controls; a closed selection retains a compact view of names and values. Hover and keyboard focus identify the related curve. Keep compact numeric endpoint values inside the plot where they fit, separate overlaps and connect displaced values to their line. Names consume no separate SVG column. Keep full names in tooltips and tables. Group each series switch, marker, name and value into one control. Wrap long names and let long selection lists scroll within their own area. Use the same colour for a series in every representation.
+Place the plot immediately below the title and give it the full width of the card. Draw end values inside the plot where they fit. If an end value moves away from its curve to make room for another, connect it to its curve. Place reference labels only where their full text fits without overlap. When space runs out, keep the names and values together in the legend below the plot.
+
+Below the plot, show each series with its colour, full name, latest value and unit. Opening **Data series** adds switches to that information. Hovering over a series or focusing it with the keyboard identifies its curve. Use the same colour throughout the chart, tooltip and table. Wrap long names and let a long list of switches scroll within the card.
 
 Keep every required series and its data available. User choices take priority over automatic simplification. A hidden or combined line retains its individual table values and a clear action to show it. Preserve measurement gaps, recorded minima and maxima, reference limits, projections and uncertainty information.
 
@@ -84,7 +90,9 @@ Keep room targets selectable even when initially hidden. Explain a changed targe
 
 For stacked charts, show each series name, unit and total clearly. Distinguish projected amounts with a dashed pattern as well as colour. Positive and negative values must remain readable on their respective sides of zero. Preserve incomplete-price notices and the qualification of estimates; a model range must not imply a guaranteed outcome.
 
-Chart labels use the shared font sizes at their actual rendered size. Measure each card and its base font; a window breakpoint alone cannot establish the space available to one of three cards. Adapt the drawing and tick density to that content width. Keep tooltips inside the card and let their full names wrap. State labels use the same card-based layout rule. Preserve pointer interaction, open disclosures and selected series during updates and resizing. In print, keep chart content together where it fits, expand selection lists and omit transient pointer tooltips. Verify actual text size and clipping in the rendered browser and paper output.
+Size the plot, tick labels and tooltips from the width and font of their own card. Keep the full tooltip inside the card and wrap long names. Draw labels above the curves so a line crossing a label leaves the words legible.
+
+Let people scroll the page and zoom with two fingers when they touch a chart. A new reading or a change in window size must preserve the series selection and any open table. In print, keep each chart together where it fits, expand the series list and omit pointer tooltips. Check the result in the browser and on paper.
 
 ## Forms and messages
 

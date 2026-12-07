@@ -128,13 +128,17 @@ fn is_open(key: &str, default: bool) -> bool {
     OPEN.with(|o| o.borrow().get(key).copied().unwrap_or(default))
 }
 
-/// Keeps whether the user opened or closed the part `key` of a chart.
-fn remember_open(key: String) -> impl Fn(leptos::ev::Event) + 'static {
-    move |ev: leptos::ev::Event| {
-        let details = ev.target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlDetailsElement>(t).ok());
-        if let Some(details) = details {
-            OPEN.with(|o| o.borrow_mut().insert(key.clone(), details.open()));
-        }
+/// Save the native state before a pending redraw, even if the browser has not yet
+/// dispatched its toggle event. An event from a replaced element cannot overwrite it.
+pub fn remember_disclosure(details: &web_sys::HtmlDetailsElement) {
+    if details.is_connected() && let Some(key) = details.get_attribute("data-disclosure") {
+        OPEN.with(|o| o.borrow_mut().insert(key, details.open()));
+    }
+}
+
+fn remember_open(event: leptos::ev::Event) {
+    if let Some(details) = event.target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlDetailsElement>(t).ok()) {
+        remember_disclosure(&details);
     }
 }
 
@@ -497,20 +501,30 @@ fn measure() -> Option<web_sys::CanvasRenderingContext2d> {
     Some(context)
 }
 
-/// The width of a label text in viewBox units, bold for a name: measured in the font of the page,
-/// estimated from `CHAR` where no browser measures.
+/// The browser measures in the current page font; divide its pixel measurements by the text scale.
+fn text_metrics(text: &str, bold: bool) -> Option<(web_sys::TextMetrics, f64)> {
+    MEASURE.with(|m| {
+        let context = m.as_ref()?;
+        let window = web_sys::window()?;
+        let family = window.document().and_then(|d| d.body()).and_then(|b| window.get_computed_style(&b).ok().flatten())
+            .and_then(|s| s.get_property_value("font-family").ok()).unwrap_or_else(|| "sans-serif".into());
+        let scale = font_scale();
+        context.set_font(&format!("{} {}px {family}", if bold { 600 } else { 400 }, 14.0 * scale));
+        context.measure_text(text).ok().map(|metrics| (metrics, scale))
+    })
+}
+
 fn text_width(text: &str, bold: bool) -> f64 {
-    MEASURE
-        .with(|m| {
-            let context = m.as_ref()?;
-            let window = web_sys::window()?;
-            let family = window.document().and_then(|d| d.body()).and_then(|b| window.get_computed_style(&b).ok().flatten())
-                .and_then(|s| s.get_property_value("font-family").ok()).unwrap_or_else(|| "sans-serif".into());
-            let scale = font_scale();
-            context.set_font(&format!("{} {}px {family}", if bold { 600 } else { 400 }, 14.0 * scale));
-            context.measure_text(text).ok().map(|metrics| metrics.width() / scale)
-        })
+    text_metrics(text, bold).map(|(metrics, scale)| metrics.width() / scale)
         .unwrap_or_else(|| text.chars().count() as f64 * CHAR)
+}
+
+/// SVG text boxes include ascent and descent, also when the visible letters have no descender.
+fn reference_font() -> (f64, f64) {
+    text_metrics("Hg", false).map(|(metrics, scale)| (
+        (metrics.font_bounding_box_ascent() / scale).ceil().max(LINE),
+        (metrics.font_bounding_box_descent() / scale).ceil().max(5.0),
+    )).unwrap_or((LINE, 5.0))
 }
 
 /// The soft hyphen of a name: where the text of the language allows a word to break, at a compound
@@ -563,22 +577,6 @@ fn break_lines(text: &str, fits: &impl Fn(&str) -> bool, colon: bool) -> Vec<Str
     lines
 }
 
-/// The widths a label column needs for `names`: its widest word, and its widest piece between soft
-/// hyphens, the hyphen included.
-fn word_widths(names: &[&str]) -> (f64, f64) {
-    let words: Vec<&str> = names.iter().flat_map(|n| n.split(' ')).collect();
-    let widest = words.iter().map(|w| text_width(&plain(w), true)).fold(0.0, f64::max);
-    let piece = words
-        .iter()
-        .flat_map(|w| {
-            let parts: Vec<&str> = w.split(SOFT_HYPHEN).collect();
-            let last = parts.len() - 1;
-            parts.into_iter().enumerate().map(move |(i, p)| if i < last { format!("{p}-") } else { p.to_owned() })
-        })
-        .map(|p| text_width(&p, true))
-        .fold(0.0, f64::max);
-    (widest, piece)
-}
 
 /// The lines of a label of `width` units: the name broken after a colon or at a space where it
 /// is too long, a word wider than `width` at a soft hyphen with a hyphen shown, and the value on the
@@ -640,76 +638,102 @@ fn text_lines(text: &str, width: f64, bold: bool) -> Vec<String> {
     break_lines(text, &|t: &str| text_width(t, bold) <= width, false)
 }
 
-/// A name of a reference line as placed: its left edge, the baseline of its first line, its width
-/// and the baseline of its last line.
-type Placed = (f64, f64, f64, f64);
-
-/// The right edge of a placed name that a name at `x`, `first` to `last` (baselines) and `width`
-/// would touch: names keep 8 units apart at the side and 2 between the lines.
-fn touching(taken: &[Placed], x: f64, first: f64, last: f64, width: f64) -> Option<f64> {
-    taken
-        .iter()
-        .filter(|(tx, tf, tw, tl)| first - LINE < tl + 4.0 + 2.0 && last + 4.0 > tf - LINE - 2.0 && x < tx + tw + 8.0 && x + width > tx - 8.0)
-        .map(|(tx, _, tw, _)| tx + tw)
-        .reduce(f64::max)
+#[derive(Clone, Copy)]
+struct LabelBox {
+    left: f64,
+    right: f64,
+    top: f64,
+    bottom: f64,
 }
 
-/// The names of reference lines inside the plot at its left: each first baseline at least a text
-/// height below the top of the plot (`MT`), each last line above its `bottom`, and no line beyond
-/// `plot_right`. A name wider than the plot breaks at a space or at a soft hyphen. Names at nearly
-/// one height stand one after the other; a name that no longer fits left of `plot_right` moves a
-/// row towards the middle of the plot, and back where it reaches an edge.
-fn place_reference_labels(names: Vec<(f64, String)>, bottom: f64, plot_right: f64) -> Vec<(f64, f64, Vec<String>)> {
+struct ReferenceLabel {
+    x: f64,
+    baseline: f64,
+    leading: f64,
+    lines: Vec<String>,
+}
+
+/// Try the requested height first, then the free edges nearest to the reference line.
+/// If a name cannot fit, the complete set of names and values is shown in the HTML legend.
+fn place_reference_labels(names: Vec<(f64, String)>, bottom: f64, plot_right: f64) -> Vec<ReferenceLabel> {
+    const GAP: f64 = 4.0;
     let (left, right) = (ML + 6.0, plot_right - 6.0);
-    let top = MT + LINE + 1.0;
-    let row = LINE + 2.0;
-    let mut taken: Vec<Placed> = Vec::new();
-    names
-        .into_iter()
-        .map(|(line_y, text)| {
-            let lines = text_lines(&text, right - left, false);
-            let width = lines.iter().map(|l| text_width(l, false)).fold(0.0, f64::max);
-            let extra = (lines.len() - 1) as f64 * LINE;
-            let lowest = (bottom - 5.0 - extra).max(top);
-            let mut y = (line_y - 4.0).clamp(top, lowest);
-            let mut step = if y < (top + lowest) / 2.0 { row } else { -row };
-            let mut x = left;
-            // every row of the plot once in each direction at most
-            for _ in 0..64 {
-                match touching(&taken, x, y, y + extra, width) {
-                    None => break,
-                    Some(edge) if edge + 12.0 + width <= right => x = edge + 12.0,
-                    Some(_) => {
-                        x = left;
-                        if !(top..=lowest).contains(&(y + step)) {
-                            step = -step;
-                        }
-                        if !(top..=lowest).contains(&(y + step)) {
-                            break;
-                        }
-                        y += step;
-                    }
-                }
+    let (ascent, descent) = reference_font();
+    let leading = ascent + descent + 2.0;
+    let mut boxes: Vec<LabelBox> = Vec::new();
+    let mut labels = Vec::new();
+    let heights: Vec<_> = names.iter().map(|(y, _)| *y).collect();
+    // The uppermost labels have least room above their line. Place them before lower
+    // labels can occupy that space, then restore the series order for the SVG.
+    let mut ordered: Vec<_> = names.into_iter().enumerate().collect();
+    ordered.sort_by(|(_, a), (_, b)| a.0.total_cmp(&b.0));
+    for (index, (line_y, text)) in ordered {
+        let lines = text_lines(&text, right - left, false);
+        let width = lines.iter().map(|line| text_width(line, false)).fold(0.0, f64::max);
+        let height = ascent + descent + lines.len().saturating_sub(1) as f64 * leading;
+        let top = MT + GAP;
+        let lowest = bottom - GAP - height;
+        if left + width > right || lowest < top {
+            return Vec::new();
+        }
+        let target = (line_y - GAP - height).clamp(top, lowest);
+        let mut rows = vec![target, line_y + GAP, line_y - height / 2.0, top, lowest];
+        for &other in &heights {
+            if other != line_y {
+                rows.extend([other + GAP + 1.0, other - GAP - 1.0 - height]);
             }
-            taken.push((x, y, width, y + extra));
-            (x, y, lines)
-        })
-        .collect()
+        }
+        for other in &boxes {
+            rows.extend([other.bottom + GAP, other.top - GAP - height]);
+        }
+        // A label detached from its line would suggest another temperature.
+        rows.retain(|&y| {
+            let distance = |line: f64| (y - line).max(line - y - height).max(0.0);
+            let own = distance(line_y);
+            (top..=lowest).contains(&y) && own <= leading &&
+                heights.iter().all(|&other| other == line_y || distance(other) > own + GAP)
+        });
+        rows.sort_by(|a, b| (a - target).abs().total_cmp(&(b - target).abs()));
+        let mut columns = vec![left, right - width];
+        for other in &boxes {
+            columns.extend([other.right + GAP, other.left - GAP - width]);
+        }
+        columns.retain(|&x| x >= left && x + width <= right);
+        columns.sort_by(f64::total_cmp);
+        let free = rows.iter().find_map(|&y| columns.iter().find_map(|&x| {
+            let area = LabelBox { left: x, right: x + width, top: y, bottom: y + height };
+            boxes.iter().all(|other| area.left >= other.right + GAP || area.right <= other.left - GAP
+                || area.top >= other.bottom + GAP || area.bottom <= other.top - GAP).then_some(area)
+        }));
+        let Some(area) = free else { return Vec::new() };
+        boxes.push(area);
+        labels.push((index, ReferenceLabel { x: area.left, baseline: area.top + ascent, leading, lines }));
+    }
+    labels.sort_by_key(|(index, _)| *index);
+    labels.into_iter().map(|(_, label)| label).collect()
 }
 
-/// A name of a reference line in its lines, one `text` with a `tspan` per line; with an
-/// abbreviation of the glossary in a group whose `<title>` holds the expansion.
-fn reference_label(x: f64, y: f64, lines: Vec<String>) -> AnyView {
-    let title = abbr_title(&lines.join(" "));
-    let text = view! {
-        <text class="label ref-label" x={at(x)} y={at(y)}>
-            {lines.into_iter().enumerate().map(|(i, line)| view! { <tspan x={at(x)} dy=if i == 0 { "0".to_owned() } else { at(LINE) }>{line}</tspan> }).collect_view()}
-        </text>
-    };
-    match title {
-        Some(title) => view! { <g>{text}<title>{title}</title></g> }.into_any(),
-        None => text.into_any(),
-    }
+/// Cover just the ink of a label so a measurement or grid line cannot run through its letters.
+fn label_background(x: f64, baseline: f64, width: f64) -> impl IntoView {
+    let (ascent, descent) = text_metrics("ÀHg", false)
+        .map(|(metrics, scale)| (metrics.actual_bounding_box_ascent() / scale, metrics.actual_bounding_box_descent() / scale))
+        .unwrap_or((12.0, 3.0));
+    view! { <rect class="label-background" x={at(x - 1.5)} y={at(baseline - ascent - 1.0)} width={at(width + 3.0)} height={at(ascent + descent + 2.0)} /> }
+}
+
+/// Broken reference names keep one text node with a separate measured background for each line.
+fn reference_label(ReferenceLabel { x, baseline, leading, lines }: ReferenceLabel) -> AnyView {
+    let title = abbr_title(&lines.join(" ")).map(|title| view! { <title>{title}</title> });
+    let backgrounds = lines.iter().enumerate().map(|(i, line)| label_background(x, baseline + i as f64 * leading, text_width(line, false))).collect_view();
+    view! {
+        <g>
+            {backgrounds}
+            <text class="label ref-label" x={at(x)} y={at(baseline)}>
+                {lines.into_iter().enumerate().map(|(i, line)| view! { <tspan x={at(x)} dy=if i == 0 { "0".to_owned() } else { at(leading) }>{line}</tspan> }).collect_view()}
+            </text>
+            {title}
+        </g>
+    }.into_any()
 }
 
 /// The text of a label line: a line with the value carries it as a quiet tspan after the name. SVG
@@ -721,11 +745,10 @@ fn label_line(text: &str, value: bool, x: f64, y: f64) -> AnyView {
         (true, None) => (String::new(), Some(text.to_owned())),
         (false, _) => (text.to_owned(), None),
     };
+    let width = text_width(&name, true) + figure.as_deref().map(|value| text_width(value, false)).unwrap_or_default();
     let figure = figure.map(|figure| view! { <tspan class="number">{figure}</tspan> });
-    match abbr_title(text) {
-        Some(title) => view! { <g><text class="label end" x={at(x)} y={at(y)}>{name}{figure}</text><title>{title}</title></g> }.into_any(),
-        None => view! { <text class="label end" x={at(x)} y={at(y)}>{name}{figure}</text> }.into_any(),
-    }
+    let title = abbr_title(text).map(|title| view! { <title>{title}</title> });
+    view! { <g>{label_background(x, y, width)}<text class="label end" x={at(x)} y={at(y)}>{name}{figure}</text>{title}</g> }.into_any()
 }
 
 /// A text of a drawing, such as the name of a reference line, a tick with words or the unit of an
@@ -917,11 +940,9 @@ pub fn LineChart(
         // Their full names and values remain below the plot when that text would not fit.
         let endpoint_width = drawn.iter().filter_map(|line| line.last()).map(|value| text_width(&with_unit(value, &unit), false)).fold(0.0, f64::max);
         let reference_right = scale.plot_right() - endpoint_width - 16.0;
-        let (_, reference_piece) = word_widths(&references.iter().map(|line| line.short.as_str()).collect::<Vec<_>>());
-        let references_below = reference_piece + 12.0 > reference_right - ML;
         let reference_labels = place_reference_labels(
             references
-                .iter().filter(|_| !references_below)
+                .iter()
                 .map(|l| {
                     let v = l.last().unwrap_or_default();
                     (scale.y(v), format!("{} {}", l.short, number(v, 1)))
@@ -1105,7 +1126,6 @@ pub fn LineChart(
                         view! { <line class="series ref dashed" class:dimmed=move || focused.get().is_some_and(|current| current != key) class:highlighted=move || focused.get().as_ref() == Some(&highlight) data-series=l.key.clone() x1={at(ML)} x2={at(plot_right)} y1={at(y)} y2={at(y)} /> }
                     })
                     .collect_view()}
-                {reference_labels.into_iter().map(|(x, y, lines)| reference_label(x, y, lines)).collect_view()}
                 {drawn
                     .iter()
                     .map(|l| {
@@ -1119,6 +1139,8 @@ pub fn LineChart(
                         }
                     })
                     .collect_view()}
+                {crosshair}
+                {reference_labels.into_iter().map(reference_label).collect_view()}
                 {labels
                     .into_iter()
                     .map(|label| {
@@ -1133,7 +1155,6 @@ pub fn LineChart(
                         }
                     })
                     .collect_view()}
-                {crosshair}
             </svg>
             {readout}
             </div>
@@ -1181,14 +1202,14 @@ pub fn LineChart(
             {drawing}
             {facts.into_iter().map(|(head, text)| view! { <p class="facts" data-facts="other"><strong>{abbreviated(&head)}</strong>" "{abbreviated(&text)}</p> }).collect_view()}
             <div class="chart-tools">
-            <details class="series" open=is_open(&format!("{id}:series"), series_open) on:toggle=remember_open(format!("{id}:series"))>
+            <details class="series" data-disclosure=format!("{id}:series") open=is_open(&format!("{id}:series"), series_open) on:toggle=remember_open>
                 <summary>{icon(Icon::Settings)}<span class="series-title">{t("ui.chart.series")}</span><span class="series-count" aria-hidden="true">{move || {
                     let off = off.get();
                     all_lines.with_value(|lines| format!("{}/{}", lines.iter().filter(|line| !off.contains(&line.key)).count(), lines.len()))
                 }}</span></summary>
                 <div class="series-list">{series_list}</div>
             </details>
-            <details class="table" open=is_open(&format!("{id}:table"), false) on:toggle=remember_open(format!("{id}:table"))>
+            <details class="table" data-disclosure=format!("{id}:table") open=is_open(&format!("{id}:table"), false) on:toggle=remember_open>
                 <summary>{t("ui.chart.table")}</summary>
                 <div class="scroll">
                     <table>
@@ -1305,7 +1326,7 @@ fn bar_drawing(title: String, unit: String, bars: Vec<(String, f64)>, series: us
                     .collect_view()}
                 <line class="axis" x1={at(ML)} x2={at(w - MR)} y1={at(H - MB)} y2={at(H - MB)} />
             </svg>
-            <details class="table" open=is_open(&format!("{title}:table"), false) on:toggle=remember_open(format!("{title}:table"))>
+            <details class="table" data-disclosure=format!("{title}:table") open=is_open(&format!("{title}:table"), false) on:toggle=remember_open>
                 <summary>{t("ui.chart.table")}</summary>
                 <div class="scroll">
                     <table>
@@ -1379,10 +1400,8 @@ fn scatter_drawing(title: String, x_unit: String, y_unit: String, points: Vec<(f
     let (x_decimals, y_decimals) = (tick_decimals(&x_ticks, 0), tick_decimals(&y_ticks, 0));
     let scale = Scale { bottom: MB_SCATTER, w, ..Scale::new(w, x0, x1, y0, y1) };
     let shown: Vec<(f64, f64)> = if points.len() > 2000 { points.iter().step_by(points.len() / 2000 + 1).copied().collect() } else { points.clone() };
-    let (_, reference_piece) = word_widths(&inside.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>());
-    let references_below = reference_piece + 12.0 > scale.plot_right() - ML;
-    let labels = place_reference_labels(inside.iter().filter(|_| !references_below).map(|(name, v)| (scale.y(*v), format!("{name} {}", number(*v, 1)))).collect(), H - MB_SCATTER, scale.plot_right());
-    let named_references = references_below.then(|| view! {
+    let labels = place_reference_labels(inside.iter().map(|(name, v)| (scale.y(*v), format!("{name} {}", number(*v, 1)))).collect(), H - MB_SCATTER, scale.plot_right());
+    let named_references = (labels.is_empty() && !inside.is_empty()).then(|| view! {
         <ul class="chart-ends">
             {inside.iter().map(|(name, value)| view! { <li><SeriesKey colour=0 dashed=true /><span>{abbreviated(name)}</span><span class="series-value">{with_unit(*value, &unit)}</span></li> }).collect_view()}
         </ul>
@@ -1447,12 +1466,12 @@ fn scatter_drawing(title: String, x_unit: String, y_unit: String, points: Vec<(f
                         }
                     })
                     .collect_view()}
-                {labels.into_iter().map(|(x, y, lines)| reference_label(x, y, lines)).collect_view()}
+                {labels.into_iter().map(reference_label).collect_view()}
             </svg>
             <p class="chart-axis-unit x">{abbreviated(&x_unit)}</p>
             {named_references}
             {outside}
-            <details class="table" open=is_open(&format!("{title}:table"), false) on:toggle=remember_open(format!("{title}:table"))>
+            <details class="table" data-disclosure=format!("{title}:table") open=is_open(&format!("{title}:table"), false) on:toggle=remember_open>
                 <summary>{t("ui.chart.table")}</summary>
                 <div class="scroll">
                     <table>
@@ -1585,7 +1604,7 @@ pub fn Timeline(title: String, rows: Vec<TimelineRow>, from: f64, to: f64) -> im
             })
             .collect_view();
         view! {
-            <details class="unchanged" open=is_open("timeline:unchanged", false) on:toggle=remember_open("timeline:unchanged".to_owned())>
+            <details class="unchanged" data-disclosure="timeline:unchanged" open=is_open("timeline:unchanged", false) on:toggle=remember_open>
                 <summary>{tf("ui.chart.unchanged_states", &[("count", count.to_string())])}</summary>
                 <dl>{items}</dl>
             </details>
@@ -1606,7 +1625,7 @@ pub fn Timeline(title: String, rows: Vec<TimelineRow>, from: f64, to: f64) -> im
                 </div>
             })}
             {folded}
-            <details class="table" open=is_open(&format!("{title}:table"), false) on:toggle=remember_open(format!("{title}:table"))>
+            <details class="table" data-disclosure=format!("{title}:table") open=is_open(&format!("{title}:table"), false) on:toggle=remember_open>
                 <summary>{t("ui.chart.table")}</summary>
                 <div class="scroll">
                     <table>
@@ -1788,7 +1807,7 @@ fn stacked_drawing(title: String, unit: String, labels: Vec<String>, stacks: Vec
             </svg>
             {stacks.iter().any(|stack| stack.values.iter().flatten().any(|value| *value != 0.0)).then(|| view! { <p class="period-totals">{t("ui.chart.period_totals")}</p> })}
             {names_below}
-            <details class="table" open=is_open(&format!("{title}:table"), false) on:toggle=remember_open(format!("{title}:table"))>
+            <details class="table" data-disclosure=format!("{title}:table") open=is_open(&format!("{title}:table"), false) on:toggle=remember_open>
                 <summary>{t("ui.chart.table")}</summary>
                 <div class="scroll">
                     <table>
@@ -1947,18 +1966,49 @@ mod tests {
         // a plot from ML to 250: 182 units hold 23 characters at the estimate of CHAR
         let names = ["Vorlauf bei Auslegungs\u{ad}temperatur 45.0", "Vorlauf Min. normal 55.0", "Vorlauf Max. 55.0", "Vorlauf Min. reduziert 52.5"];
         let bottom = super::H - super::MB;
-        // all four end near the foot of the plot, where they stack upwards
-        let placed = super::place_reference_labels(names.iter().enumerate().map(|(i, n)| (220.0 + i as f64, (*n).to_owned())).collect(), bottom, 250.0);
-        assert_eq!(placed[0].2, ["Vorlauf bei Auslegungs-", "temperatur 45.0"]);
-        for (x, y, lines) in &placed {
-            assert!(*x >= super::ML + 6.0 - 1e-9);
-            for (i, line) in lines.iter().enumerate() {
+        let placed = super::place_reference_labels(names.iter().zip([228., 174., 132., 88.]).map(|(n, y)| (y, (*n).to_owned())).collect(), bottom, 250.0);
+        assert_eq!(placed[0].lines, ["Vorlauf bei Auslegungs-", "temperatur 45.0"]);
+        for label in &placed {
+            assert!(label.x >= super::ML + 6.0 - 1e-9);
+            for (i, line) in label.lines.iter().enumerate() {
                 assert!(!line.contains('\u{ad}'));
-                assert!(x + super::text_width(line, false) <= 250.0 - 6.0 + 1e-9, "«{line}» beyond the right of the plot");
-                let base = y + super::LINE * i as f64;
+                assert!(label.x + super::text_width(line, false) <= 250.0 - 6.0 + 1e-9, "«{line}» beyond the right of the plot");
+                let base = label.baseline + label.leading * i as f64;
                 assert!(base - 15.0 >= super::MT && base + 4.1 <= bottom, "«{line}» at {base} outside the height of the plot");
             }
         }
+    }
+
+    #[test]
+    fn crowded_reference_names_either_fit_or_use_the_visible_legend() {
+        let names = || ["Return 55.0", "Designtemperature 55.0", "Minimum normal 55.0", "Maximum 55.0", "Minimum reduced 55.0"]
+            .into_iter().map(|name| (65.0, name.to_owned())).collect();
+        let placed = super::place_reference_labels(names(), 230.0, 900.0);
+        assert_eq!(placed.len(), 5, "the normal chart has space for all five labels");
+        let right = |l: &super::ReferenceLabel| l.x + l.lines.iter().map(|line| super::text_width(line, false)).fold(0.0, f64::max);
+        let bottom = |l: &super::ReferenceLabel| l.baseline + (l.lines.len() - 1) as f64 * l.leading + 5.0;
+        for (i, label) in placed.iter().enumerate() {
+            assert!(placed[i + 1..].iter().all(|other| right(label) < other.x || right(other) < label.x
+                || bottom(label) < other.baseline - super::LINE || bottom(other) < label.baseline - super::LINE));
+        }
+        assert!(super::place_reference_labels(names(), 104.0, 190.0).is_empty(), "five wrapped labels cannot fit in this plot");
+        assert!(super::place_reference_labels(names(), 500.0, 190.0).is_empty(), "labels cannot move to unrelated values just because the plot is tall");
+        let different: Vec<_> = (0..5).map(|i| (65.0 + f64::from(i), format!("Reference {i}"))).collect();
+        assert!(super::place_reference_labels(different, 230.0, 900.0).is_empty(), "even a wide plot must not label the wrong closely spaced line");
+        let circuit = [
+            (194.0, "Rücklauf 27.7"), (112.5, "Vorlauf bei Auslegungstemperatur 45.0"),
+            (65.5, "Vorlauf Min. normal 55.0"), (65.5, "Vorlauf Max. 55.0"),
+            (77.2, "Vorlauf Min. reduziert 52.5"),
+        ];
+        let placed = super::place_reference_labels(circuit.iter().map(|(y, text)| (*y, (*text).to_owned())).collect(), 230.0, 502.0);
+        assert_eq!(placed.len(), circuit.len(), "all names fit near their lines at the measured desktop card width");
+        for (label, &(own, _)) in placed.iter().zip(&circuit) {
+            let top = label.baseline - super::LINE;
+            let distance = |y: f64| (top - y).max(y - bottom(label)).max(0.0);
+            assert!(circuit.iter().all(|&(other, _)| own == other || distance(other) > distance(own)));
+        }
+        let phone = super::place_reference_labels(circuit.iter().map(|(y, text)| (*y, (*text).to_owned())).collect(), 230.0, 250.0);
+        assert!(phone.is_empty(), "the reduced minimum would have to cover a different temperature on the phone");
     }
 
     #[test]

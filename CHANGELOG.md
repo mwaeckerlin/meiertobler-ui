@@ -1,3 +1,9 @@
+- 2026-12-07 **1.0.7**
+    - on the overview, Table and Data series open or close on the first click, even when new readings arrive or the first daily energy report appears during that click.
+    - heating charts keep labels legible over the measured curves. When space is tight, the legend below the chart gives each name and temperature. On touchscreens, the page can also be enlarged with two fingers over the plot.
+    - on a narrow phone with enlarged text, the overview places each reading below its label. The period selector wraps, and both the full values and links to their settings fit on screen.
+    - on phones, the first device status reading keeps the Download button in place. The status button shows the full message when opened, and a fault is also named in the header.
+
 - 2026-12-07 **1.0.6**
     - after you select a city tariff, its prices, fees and tax fields stay visible and editable in Chromium.
     - at 1280 pixels, the page links fit beside the brand, device status and account even with a wider system font and a scrollbar. On a 390-pixel phone, the menu and account keep their labels when the installation reports normal operation.

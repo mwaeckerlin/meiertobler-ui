@@ -181,6 +181,34 @@ impl Monitor {
 
 #[component]
 pub fn ExportPanel(database: Signal<Option<bool>>) -> impl IntoView {
+    let actions = NodeRef::<leptos::html::Div>::new();
+    let pressed = StoredValue::new(None::<i32>);
+    // A status message above the form may need another line between pointerdown and pointerup.
+    // Keep the native button at the press position. The browser still decides whether it was clicked.
+    let hold_button = move |event: web_sys::PointerEvent| {
+        if !event.is_primary() || event.button() != 0 { return; }
+        let Some(row) = actions.get_untracked() else { return };
+        let Some(button) = row.first_element_child() else { return };
+        if button.has_attribute("disabled") { return; }
+        let bounds = button.get_bounding_client_rect();
+        let style = web_sys::HtmlElement::style(&row);
+        for (property, value) in [("--press-left", bounds.x()), ("--press-top", bounds.y()), ("--press-width", bounds.width()), ("--press-height", bounds.height())] {
+            let _ = style.set_property(property, &format!("{value}px"));
+        }
+        pressed.set_value(Some(event.pointer_id()));
+        let _ = row.set_attribute("data-pressed", "");
+    };
+    let release = move || {
+        pressed.set_value(None);
+        if let Some(row) = actions.get_untracked() { let _ = row.remove_attribute("data-pressed"); }
+    };
+    let end_pointer = move |event: web_sys::PointerEvent| {
+        if pressed.get_value() == Some(event.pointer_id()) { release(); }
+    };
+    let up = window_event_listener(leptos::ev::pointerup, end_pointer);
+    let cancel = window_event_listener(leptos::ev::pointercancel, end_pointer);
+    let blur = window_event_listener(leptos::ev::blur, move |_| release());
+    on_cleanup(move || { up.remove(); cancel.remove(); blur.remove(); });
     let current = RwSignal::new(false);
     let series = RwSignal::new(false);
     let log = RwSignal::new(false);
@@ -286,19 +314,21 @@ pub fn ExportPanel(database: Signal<Option<bool>>) -> impl IntoView {
                 <p>{move || t("system.export.intro")}</p>
             </div>
             <div class="export-form">
-                <fieldset class="choices" aria-labelledby="export-title" disabled=move || monitor.busy.get()>
-                    {choice("current", current, Signal::derive(|| false))}
-                    {choice("series", series, offline_choice)}
-                    {choice("log", log, offline_choice)}
-                    {choice("config", config, Signal::derive(|| false))}
-                    {choice("csv", csv, Signal::derive(move || offline_choice.get() || !series.get()))}
-                </fieldset>
+                <div class="export-choices">
+                    <fieldset class="choices" aria-labelledby="export-title" disabled=move || monitor.busy.get()>
+                        {choice("current", current, Signal::derive(|| false))}
+                        {choice("series", series, offline_choice)}
+                        {choice("log", log, offline_choice)}
+                        {choice("config", config, Signal::derive(|| false))}
+                        {choice("csv", csv, Signal::derive(move || offline_choice.get() || !series.get()))}
+                    </fieldset>
+                </div>
                 <p data-export="csv-help">{move || ui_kit::text::abbreviated(&t("system.export.csv_help"))}</p>
                 {move || (database.get() == Some(false)).then(|| view! {
                     <p class="message info" data-export="needs-database">{ui_kit::text::abbreviated(&t("system.export.needs_database"))}</p>
                 })}
-                <div class="export-actions">
-                    <button type="button" class="button primary" data-export="download" on:click=start
+                <div class="export-actions" node_ref=actions>
+                    <button type="button" class="button primary" data-export="download" on:pointerdown=hold_button on:click=start
                         disabled=move || selected().is_empty() || monitor.busy.get()
                         aria-busy=move || monitor.busy.get().to_string()>{move || t("system.export.download")}</button>
                     {move || (selected().is_empty() && !monitor.busy.get()).then(|| view! {

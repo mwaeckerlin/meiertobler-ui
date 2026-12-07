@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
-import { base, card, cardRows, chooseLanguage, chooseLevel, fake, loggedIn, openEditor, overviewReady as cardsReady, reset, settled } from './stack'
+import { base, card, cardRows, chooseLanguage, chooseLevel, csrf, fake, loggedIn, openEditor, overviewReady as cardsReady, reset, resetView, settled } from './stack'
 import { clippedFindings, contrastFindings, smallestText, tickProblems } from './audit'
 
 test.beforeEach(async () => { await reset() })
@@ -38,6 +38,56 @@ async function changeStates (page: Page): Promise<void> {
 }
 
 const fontSize = (locator: ReturnType<Page['locator']>): Promise<string> => locator.evaluate((e) => getComputedStyle(e).fontSize)
+
+test('F28 F30 the first daily energy report preserves a press on the series chooser at phone width', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await loggedIn(page, 'postgres')
+  await page.goto(`${base('postgres')}/system`)
+  const saved = await page.request.post(`${base('postgres')}/api/view`, {
+    headers: { 'x-csrf-token': await csrf(page, base('postgres')) },
+    data: { level: 'standard', layout: { chosen: true, added: ['chart:energy_day'] } }
+  })
+  expect(saved.ok()).toBe(true)
+
+  const isDailyReport = (url: URL) => url.pathname === '/api/energy/report' && url.searchParams.get('step') === 'day'
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  let ready!: () => void
+  const received = new Promise<void>(resolve => { ready = resolve })
+  await page.route(isDailyReport, async route => {
+    const response = await route.fetch()
+    ready()
+    await held
+    await route.fulfill({ response })
+  })
+  try {
+    await page.goto(base('postgres'))
+    const list = card(page, 'chart:circuit:1/1').locator('details.series')
+    const summary = list.locator('summary')
+    const daily = card(page, 'chart:energy_day').getByRole('heading', { name: 'Energie pro Tag' })
+    await cardsReady(page)
+    await received
+    await expect(list).toHaveJSProperty('open', false)
+    await expect(daily).toHaveCount(0)
+    await summary.scrollIntoViewIfNeeded()
+    const box = (await summary.boundingBox())!
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await page.mouse.down()
+    const delivered = page.waitForResponse(response => isDailyReport(new URL(response.url())))
+    release()
+    const response = await delivered
+    expect((await response.json()).active).toBe(true)
+    // Let the new report reach the overview and the browser paint it before releasing the mouse.
+    await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+    await page.mouse.up()
+    await expect(daily).toBeVisible()
+    await expect(list.getByRole('switch', { name: /Vorlauftemperatur IST/ })).toBeVisible({ timeout: 5000 })
+  } finally {
+    release()
+    await page.mouse.up()
+    await resetView(page, 'postgres')
+  }
+})
 
 test('F6 a datapoint the device refuses is not available: no card row, plain words on its page, the reason in the details', async ({ page }) => {
   await loggedIn(page, 'live')
@@ -391,6 +441,32 @@ test('F3 F6 F7 nothing of the overview and the data pages is cut off or scrolls 
     }
   }
   expect(findings).toEqual([])
+})
+
+test('F3 F28 current readings, circuit settings and full values fit their cards at double text size', async ({ page }) => {
+  await loggedIn(page, 'postgres')
+  await cardsReady(page)
+  const cards = page.locator('.overview .slot > article.card')
+  const circuitLink = cards.locator('.actions a').first()
+  for (const [width, percent] of [[320, 200], [390, 100], [1280, 100]]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.evaluate(size => {
+      document.documentElement.style.fontSize = size + '%'
+      document.body.style.fontFamily = '"DejaVu Sans", sans-serif'
+    }, percent)
+    await expect(circuitLink).toBeVisible()
+    await expect(cards.locator('.metric-quantity').first()).toBeVisible()
+    const pageWidth = await page.evaluate(() => document.documentElement.scrollWidth)
+    expect(pageWidth, `${width} px, ${percent}% text: the page fits the window`).toBeLessThanOrEqual(width + 1)
+    const overflow = await cards.evaluateAll(elements => elements.filter(card => {
+      const bounds = card.getBoundingClientRect()
+      const range = document.createRange()
+      range.selectNodeContents(card)
+      return card.scrollWidth > card.clientWidth + 1 || Array.from(range.getClientRects())
+        .some(rect => rect.width > 0 && (rect.left < bounds.left - 1 || rect.right > bounds.right + 1))
+    }).map(card => card.parentElement?.getAttribute('data-card')))
+    expect(overflow, `${width} px, ${percent}% text`).toEqual([])
+  }
 })
 
 test('F3 the check of cut-off text passes only the visually hidden name of the ui-kit, and reports a tiny text without that style', async ({ page }) => {

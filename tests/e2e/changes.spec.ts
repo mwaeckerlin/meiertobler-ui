@@ -155,8 +155,16 @@ test('F20 F33 the settings page saves every changed setting with one Save, refus
   await saveSettings(page)
   await expect(idle.locator('[data-field="source"]')).toHaveText('Vorgabe')
   await expect(retention.locator('[data-field="source"]')).toHaveText('Vorgabe')
-  await page.setViewportSize({ width: 900, height: 900 })
+  // Narrow the real window as navigation starts, after the desktop links were visible.
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const desktopHeader = page.locator('header.top[data-layout="wide"]')
+  await expect(desktopHeader).toBeVisible()
+  await page.addLocatorHandler(desktopHeader, async () => {
+    await page.setViewportSize({ width: 900, height: 900 })
+    await expect(page.locator('header.top .menu-button')).toBeVisible()
+  }, { times: 1 })
   await openPage(page, 'System')
+  await expect(page.locator('header.top .menu-button')).toBeVisible()
   await expect(page.locator('section.recorder')).toContainText('5 Sekunden')
 
   await settingsDialog(page)

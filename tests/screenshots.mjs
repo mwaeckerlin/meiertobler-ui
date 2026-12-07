@@ -282,10 +282,17 @@ try {
     await expect(download).toBeDisabled()
     await expect(exportSection.getByRole('progressbar')).toBeVisible()
     await shoot(page, 'export')
-    // A fast export can finish between two progress updates. Keep its initial progress in that case.
-    const measured = exportSection.locator('progress[value]:not([value="0"]):visible')
-    const showsCount = measured.waitFor().then(() => true, () => false)
-    if (await Promise.race([showsCount, received.then(() => false)])) await shoot(page, 'export')
+    // Show a measured part of the export when the device read takes several updates.
+    // A fast export may finish between updates, in which case the first capture stands.
+    const progress = exportSection.getByRole('progressbar')
+    for (const fraction of [0.01, 0.35]) {
+      const measured = page.waitForFunction(threshold => {
+        const bar = document.querySelector('section.export progress')
+        return bar && !bar.hidden && bar.position >= threshold && bar.position < 1
+      }, fraction).then(() => true, () => false)
+      if (!await Promise.race([measured, received.then(() => false)]) || !await progress.isVisible()) break
+      await shoot(page, 'export')
+    }
     const file = await received
     expect(await file.failure()).toBeNull()
     await page.goto(app)

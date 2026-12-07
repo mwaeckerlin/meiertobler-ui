@@ -1,5 +1,19 @@
 # Bugs
 
+## Fixed in 1.0.7
+
+### A live reading moved the chart table during a click
+
+A note about a changed room temperature setpoint pushed the Table control 50 pixels down while the mouse button was held. Releasing the button over the note left the table closed. The overview continues reading the installation while a chart control is pressed. It keeps the control under the pointer and draws the latest readings after release. The mouse wheel still scrolls the page.
+
+### Heating limits overlapped on narrow charts
+
+At 400 pixels, the normal and reduced minimum flow temperature labels covered each other. The chart looked for a free position in fixed steps and could reuse an occupied position. It now measures the text and keeps each name closer to its own line than to any other temperature. Where all names fit, each has a small background that keeps the readings from crossing its letters. Otherwise, the legend lists each name and temperature. On a phone with large text, each name gets the full width of its legend entry. Each limit line stays at its own temperature. Two fingers can zoom the page from the plot.
+
+### Download moved when the installation reported its status
+
+On a 390-pixel phone, the first status reading could reach the page while the user held down Download. The header changed height by 48 pixels, which moved the button away from the pointer before release. The loading indicator now takes the same space as the healthy status symbol. If a fault needs more space, the header can show the account button as an icon so the fault message stays visible. The account menu shows the full user name. The pressed button stays in place until release, and dragging outside it cancels the click.
+
 ## Fixed in 1.0.6
 
 ### Some tariff prices disappeared after selecting a city tariff

@@ -66,20 +66,50 @@ async function systemPage (page: Page, variant: Parameters<typeof loggedIn>[1]):
 const NAME = /^meiertobler-export-\d{4}-\d{2}-\d{2}-\d{6}\.(json|zip)$/
 
 test('F34 Download stays under the pointer while the device identity and versions load', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 })
+  await clickWhileLoading(page, 'healthy')
+})
+
+test('F34 an arriving fault stays visible while Download accepts a click and respects a cancelled press', async ({ page }) => {
+  await clickWhileLoading(page, 'fault')
+})
+
+test('F34 dragging off Download after a fault arrives at 200% text size cancels the press', async ({ page }) => {
+  await clickWhileLoading(page, 'cancel')
+})
+
+async function clickWhileLoading (page: Page, scenario: 'healthy' | 'fault' | 'cancel'): Promise<void> {
+  const fault = scenario !== 'healthy'
+  const enlarged = scenario === 'cancel'
+  await page.setViewportSize({ width: enlarged ? 320 : 390, height: 844 })
   await reset()
-  await loggedIn(page, 'mariadb')
+  if (fault) await fake('values', 'POST', { unit: 'controller', id: 1004, value: true })
   let release!: () => void
   const held = new Promise<void>(resolve => { release = resolve })
+  // The device can finish reading its first alarm while the installer is already on System.
+  // Hold the real answer in the browser so the device stays free to answer the other reads.
+  await page.route('**/api/units/controller/datapoints/1004', async route => {
+    const response = await route.fetch()
+    await held
+    await route.fulfill({ response })
+  })
   await page.route(/\/api\/device\/(identity|versions)$/, async route => { await held; await route.continue() })
   let starts = 0
   let pointerDown = false
   page.on('request', req => { if (req.method() === 'POST' && req.url().endsWith('/api/export/jobs')) starts++ })
   try {
+    await loggedIn(page, 'mariadb')
+    if (fault) {
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await page.evaluate(enlarged => {
+        document.documentElement.style.fontFamily = '"DejaVu Sans", system-ui, sans-serif'
+        document.documentElement.style.scrollbarGutter = 'stable'
+        if (enlarged) document.documentElement.style.fontSize = '200%'
+      }, enlarged)
+    }
     await openPage(page, 'System')
     const button = section(page).getByRole('button', { name: de['system.export.download'] })
     await expect(button).toBeDisabled()
-    await expect(button).toBeInViewport({ ratio: 1 })
+    if (!enlarged) await expect(button).toBeInViewport({ ratio: 1 })
     const privacy = section(page).locator('[data-export="who"]')
     await expect(privacy).toBeAttached()
     const placement = await button.evaluate(control => {
@@ -95,17 +125,47 @@ test('F34 Download stays under the pointer while the device identity and version
     await choose(page, 'log')
     await expect(button).toBeEnabled()
     await expect(page.locator('.system .document [role="status"]')).toHaveCount(2)
+    const status = page.locator('header.top .status')
+    await expect(status).toHaveAttribute('data-state', 'loading')
+    await expect(status).toHaveAccessibleName(/Wird gelesen/)
     await button.scrollIntoViewIfNeeded()
-    const before = (await button.boundingBox())!
+    const position = () => button.evaluate(el => {
+      const header = document.querySelector('header.top')!
+      const { x, y, width, height } = el.getBoundingClientRect()
+      return { x, y, width, height, header: header.getAttribute('data-layout'),
+        headerHeight: header.getBoundingClientRect().height, exportTop: el.closest('section.export')!.getBoundingClientRect().top, scrollY }
+    })
+    const before = await position()
     await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2)
+    if (scenario === 'fault') {
+      await page.mouse.down()
+      await page.mouse.move(before.x - 4, before.y + before.height / 2)
+      await page.mouse.up()
+      await expect(button).toBeEnabled()
+      expect(starts, 'dragging out of the button cancels the press').toBe(0)
+      await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2)
+    }
     await page.mouse.down()
     pointerDown = true
     release()
     await expect(page.locator('.system .document dl')).toHaveCount(2)
-    const after = (await button.boundingBox())!
-    expect(Math.abs(after.y - before.y), 'the device details loaded between pressing and releasing Download').toBeLessThan(1)
+    await expect(status).toHaveAttribute('data-state', fault ? 'error' : 'ok')
+    if (fault) {
+      await expect(status.locator('.text')).toHaveText(de['status.faults'].replace('{count}', '1'))
+      await expect(status.locator('.text')).toBeVisible()
+      await expect(page.locator('header.top .account-button')).toHaveAccessibleName(/\S+/)
+    }
+    const after = await position()
+    expect(Math.abs(after.y - before.y), `location while device details and status load: ${JSON.stringify({ before, after })}`).toBeLessThan(1)
     expect(Math.abs(after.x - before.x)).toBeLessThan(1)
-    const [file] = await Promise.all([page.waitForEvent('download'), page.mouse.up()])
+    if (scenario === 'cancel') {
+      await page.mouse.move(before.x - 4, before.y + before.height / 2)
+      await page.mouse.up()
+      pointerDown = false
+      await expect(button).toBeEnabled()
+      expect(starts, 'releasing outside the button during the new alarm starts no job').toBe(0)
+    }
+    const [file] = await Promise.all([page.waitForEvent('download'), pointerDown ? page.mouse.up() : button.click()])
     pointerDown = false
     expect(await file.failure()).toBeNull()
     expect(JSON.parse(readFileSync(await file.path(), 'utf8')).header.selection.areas).toEqual(['log'])
@@ -115,7 +175,7 @@ test('F34 Download stays under the pointer while the device identity and version
     release()
     if (pointerDown) await page.mouse.up()
   }
-})
+}
 
 test('F34 the choices of the page System: nothing chosen gives an instruction and no download, CSV belongs to the time series, the button follows the selection', async ({ page }) => {
   await systemPage(page, 'mariadb')

@@ -200,11 +200,24 @@ pub fn Header(
         let n: HtmlElement = n.unchecked_into();
         let l: HtmlElement = l.unchecked_into();
         let parts = [b.unchecked_into::<HtmlElement>(), m.unchecked_into(), n.clone(), s.unchecked_into(), a.unchecked_into()];
-        // Measure the one-row candidates; accept the final fallback without a fit check.
+        // Prefer the full account name. If an alert needs that space, keep its text in
+        // the row and use the account icon before moving the whole page down a row.
+        let alert = matches!(status.get_untracked().state, "warning" | "error");
+        let _ = h.remove_attribute("data-account-icon");
         let last = LAYOUTS.len() - 1;
         let wide = LAYOUTS.into_iter().enumerate().find(|(i, layout)| {
             let _ = h.set_attribute("data-layout", layout);
-            *i == last || fits(&h, &parts, &n, &l)
+            if *i == last || fits(&h, &parts, &n, &l) {
+                return true;
+            }
+            if *layout == "compact" && alert {
+                let _ = h.set_attribute("data-account-icon", "");
+                if fits(&h, &parts, &n, &l) {
+                    return true;
+                }
+                let _ = h.remove_attribute("data-account-icon");
+            }
+            false
         }) == Some((0, LAYOUTS[0]));
         // the wide layout shows the pages in the line: no menu is open
         if wide && menu.get_untracked() {

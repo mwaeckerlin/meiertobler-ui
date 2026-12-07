@@ -105,16 +105,21 @@ test('F25 with the token /metrics shows the values of the SmartGuard, and Promet
   }
   expect(value(natural, 'meiertobler_recorder_last_write_timestamp_seconds')).toBeGreaterThan(0)
   expect(value(natural, 'meiertobler_recorder_errors_total{source="database"}')).toBe(0)
-  // 1115 comes last: a round that reads its forced value reads every other forced value after it was set
   const forced: Array<[string, number, unknown]> = [
     ['1/1', 1001, 41.2], ['1007/1', 1009, 36.4], ['1007/1', 1049, 3], ['1007/1', 1050, 9],
     ['1007/1', 1168, 17], ['1007/1', 1038, 5300], ['controller', 1005, true], ['controller', 2053, 1], ['controller', 1115, -15.5]
   ]
   for (const [unit, id, v] of forced) await fake('values', 'POST', { unit, id, value: v })
-  // the fake simulates −2 to 10°C outdoors, so −15.5 comes only from the forced value
-  const text = await until('the forced values', (t) => value(t, 'meiertobler_outdoor_celsius') === -15.5)
+  // The first round showing −15.5°C can already have read the fault inputs when they changed.
+  // The following complete round reads every datapoint after the last change.
+  const first = await until('the forced outdoor temperature', t => value(t, 'meiertobler_outdoor_celsius') === -15.5)
+  const timestamp = 'meiertobler_last_successful_poll_timestamp_seconds'
+  const started = value(first, timestamp) ?? 0
+  expect(started, timestamp).toBeGreaterThan(0)
+  const text = await until('a complete round after the outdoor temperature changed', t => (value(t, timestamp) ?? 0) > started)
   const expected: Array<[string, number | undefined]> = [
     ['meiertobler_device_reachable', 1],
+    ['meiertobler_outdoor_celsius', -15.5],
     ['meiertobler_flow_celsius{circuit="50"}', 41.2],
     ['meiertobler_flow_celsius{circuit="heat_pump_1"}', 36.4],
     ['meiertobler_actual_celsius{circuit="heat_pump_1"}', 36.4],
@@ -154,13 +159,13 @@ test('F25 with the token /metrics shows the values of the SmartGuard, and Promet
     return (await response.json()).data.result
   }
   // Prometheus scrapes every 3s; 60s cover its first scrapes on a loaded machine
-  const end = Date.now() + 60_000
-  let alarm: Awaited<ReturnType<typeof prometheus>> = []
-  while (Date.now() < end && !alarm.length) {
-    alarm = await prometheus('meiertobler_device_error{code="17"} == 1')
-    if (!alarm.length) await new Promise((resolve) => setTimeout(resolve, 1000))
-  }
-  expect(alarm.map((r) => r.metric.source)).toEqual(['heat_pump_1'])
+  await expect.poll(async () => {
+    const alarms = await prometheus('meiertobler_device_error{code=~"17|1005"} == 1')
+    return alarms.map(({ metric }) => [metric.source, metric.code, metric.text]).sort()
+  }, { timeout: 60_000, intervals: [1000] }).toEqual([
+    ['controller', '1005', 'Sammelstörung Prio 1 (Eingang)'],
+    ['heat_pump_1', '17', 'Alarm']
+  ])
   expect((await prometheus('up{job="meiertobler-ui"}')).map((r) => r.value[1])).toEqual(['1'])
 })
 

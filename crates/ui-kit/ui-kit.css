@@ -462,18 +462,35 @@ header.top:not([data-layout="wide"]) .group-toggle { pointer-events: none; margi
 header.top:not([data-layout="wide"]) .group-toggle .chevron { display: none; }
 header.top:not([data-layout="wide"]) li.group > .group-links { padding-left: calc(1.125rem + var(--short)); }
 
-/* A phone can keep the menu, identity, normal status and named account in one
-   row. The real texts still determine whether the header needs the second row. */
+/* Reading the device and confirming normal operation use the same space on phones.
+   A fault or active command still shows its message. */
 @media (max-width: 48em) {
   header.top[data-layout="compact"] { gap: var(--close); padding-inline: var(--short); }
   header.top[data-layout="compact"] .brand { gap: var(--close); font-size: 1rem; }
   header.top[data-layout="compact"] .brand .mark { width: var(--long); height: var(--long); }
   header.top[data-layout="compact"] :is(.menu-button, .account-button, .status) { gap: var(--close); min-height: 2.75rem; padding-inline: var(--close); }
-  header.top[data-layout="compact"] .status[data-state="ok"] { min-width: 2.75rem; justify-content: center; }
+  header.top[data-layout="compact"] .status:is([data-state="loading"], [data-state="ok"]) {
+    min-width: 2.75rem;
+    justify-content: center;
+  }
   header.top[data-layout="compact"] .status[data-state="ok"]::before,
-  header.top[data-layout="compact"] .status[data-state="ok"] .text { display: none; }
+  header.top[data-layout="compact"] .status:is([data-state="loading"], [data-state="ok"]) .text { display: none; }
+  header.top[data-layout="compact"] .status[data-state="loading"]::before {
+    width: 1.125rem;
+    height: 1.125rem;
+    box-sizing: border-box;
+    border: .125rem solid currentColor;
+    border-inline-end-color: transparent;
+    background: none;
+    box-shadow: none;
+  }
   header.top[data-layout="compact"] .status[data-state="ok"] .status-ok-symbol { display: inline-flex; color: var(--success-text); }
 }
+
+@media (max-width: 48em) and (prefers-reduced-motion: no-preference) {
+  header.top[data-layout="compact"] .status[data-state="loading"]::before { animation: status-reading 1s linear infinite; }
+}
+@keyframes status-reading { to { transform: rotate(1turn); } }
 
 /* tight: two rows, both on the edges of the page. The first holds «Menü» and the brand, the
    second the status with its short word and the running commands at the start and the account
@@ -492,8 +509,8 @@ header.top[data-layout="tight"] .status-area { order: 2; flex: 1 1 0; flex-wrap:
 header.top[data-layout="tight"] .account { order: 3; }
 header.top[data-layout="tight"] .command { white-space: normal; overflow-wrap: break-word; text-align: start; }
 /* the account by its symbol; its name stays the name of the button */
-header.top[data-layout="tight"] .account-button { justify-content: center; min-width: 2.75rem; min-height: 2.75rem; padding: 0; }
-header.top[data-layout="tight"] .account-button > .label {
+header.top:is([data-layout="tight"], [data-account-icon]) .account-button { justify-content: center; min-width: 2.75rem; min-height: 2.75rem; padding: 0; }
+header.top:is([data-layout="tight"], [data-account-icon]) .account-button > .label {
   position: absolute;
   width: 0.0625rem;
   height: 0.0625rem;
@@ -763,13 +780,14 @@ button.action[aria-expanded="true"] { color: var(--accent); }
 .chart figcaption { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--gap); }
 .chart figcaption h3 { flex: 1 1 auto; margin: 0 0 var(--short); font-size: 1rem; line-height: 1.3; color: var(--text); overflow-wrap: anywhere; hyphens: auto; }
 .chart figcaption .note { flex-basis: 100%; color: var(--text-quiet); font-size: var(--size-small); margin: 0 0 var(--short); }
-.chart .plot { display: block; width: 100%; min-width: 0; height: auto; touch-action: pan-y; }
+.chart .plot { display: block; width: 100%; min-width: 0; height: auto; touch-action: pan-y pinch-zoom; }
 .chart .empty { color: var(--text-muted); }
 .chart .facts { margin-top: var(--short); padding-inline-start: var(--short); border-inline-start: var(--band) solid var(--line); }
 .chart .chart-no-series { padding: var(--long) var(--gap); text-align: center; border: var(--hairline) dashed var(--line-strong); border-radius: var(--radius); }
 .chart-axis-unit { margin: 0; color: var(--text-muted); font-size: var(--size-small); overflow-wrap: anywhere; hyphens: auto; }
 .chart-axis-unit.x { text-align: end; }
 .chart .plot-ground { fill: var(--plot); }
+.chart .label-background { fill: var(--plot); stroke: none; pointer-events: none; }
 .chart .gridlines line { stroke: var(--line); stroke-width: 1; stroke-dasharray: 2 4; }
 .chart .axis { stroke: var(--line-strong); stroke-width: 1; }
 /* The SVG inherits a logical 14-unit font; the viewBox converts it to the user's Small size. */
@@ -899,6 +917,21 @@ button.action[aria-expanded="true"] { color: var(--accent); }
   .chart .unchanged dd { margin-block-end: var(--short); }
   .timeline-tick { display: none; }
   .timeline-tick:first-child, .timeline-tick:last-child { display: block; }
+}
+@container chart (max-width: 14em) {
+  .chart { padding-inline: var(--short); }
+  .chart .facts, .chart .series-title, .chart .unchanged { min-inline-size: 0; overflow-wrap: anywhere; hyphens: auto; }
+  .chart .chart-ends li > span:not(.series-value), .chart .series-name { grid-column: 1 / -1; grid-row: 1; }
+  .chart .chart-ends .key { grid-column: 1; grid-row: 2; }
+  .chart .chart-ends .series-value { grid-column: 2; grid-row: 2; text-align: start; }
+  .chart .series-row { grid-template-columns: auto minmax(0, 1fr); }
+  .chart .series-row input { grid-column: 1; grid-row: 2; }
+  .chart .series-row .key { grid-column: 2; grid-row: 2; }
+  .chart .series-row .series-value { grid-column: 1 / -1; grid-row: 3; }
+  .chart .series > summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .chart .series > summary > svg { display: none; }
+  .chart .series-title { grid-column: 1 / -1; }
+  .chart .series-count { justify-self: start; }
 }
 @media print {
   header.top[data-layout] { display: flex; padding-block: var(--short); box-shadow: none; }

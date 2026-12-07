@@ -20,6 +20,7 @@ use ui_kit::charts::{BarChart, Line, LineChart, Scatter, Segment, Stack, Stacked
 use ui_kit::icons::{Icon, icon};
 use ui_kit::text::abbreviated;
 use ui_kit::view::{Level, Size, count_visit, layout, level, set_level, stored};
+use wasm_bindgen::JsCast;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 struct RecorderInfo {
@@ -1047,6 +1048,8 @@ pub fn Overview() -> impl IntoView {
     let latest = RwSignal::new(Latest::new());
     let history = RwSignal::new(None::<Result<HistoryAnswer, Failure>>);
     let report = RwSignal::new(None::<Report>);
+    let pressed_summary = StoredValue::new(None::<i32>);
+    let pending_report = StoredValue::new(None::<Report>);
     let cost = RwSignal::new(None::<Result<CostToday, String>>);
     let range = RwSignal::new(RANGES[0].0);
     let editing = RwSignal::new(false);
@@ -1102,7 +1105,11 @@ pub fn Overview() -> impl IntoView {
             let days = (span / 86400.0).ceil() as i64;
             let path = format!("/api/energy/report?from={}&to={}&step=day", zurich::format_date(today - days + 1), zurich::format_date(today));
             if let Ok(ReportAnswer { active: true, report: Some(r) }) = get::<ReportAnswer>(&path).await {
-                let _ = report.try_set(Some(r));
+                if pressed_summary.try_get_value().flatten().is_some() {
+                    let _ = pending_report.try_set_value(Some(r));
+                } else {
+                    let _ = report.try_set(Some(r));
+                }
             }
         });
     };
@@ -1232,14 +1239,60 @@ pub fn Overview() -> impl IntoView {
 
     let has_report = Memo::new(move |_| report.with(Option::is_some));
     let custom = Memo::new(move |_| layout().custom);
+    // A longer legend or setpoint note can move a summary between pointerdown and pointerup.
+    // Readings keep arriving. Paint the latest drawings after the native click or cancellation.
+    let pressed_details = StoredValue::new_local(None::<web_sys::HtmlDetailsElement>);
+    let deferred = StoredValue::new(false);
+    let resume_drawings = Trigger::new();
+    let hold_summary = move |event: web_sys::PointerEvent| {
+        if !event.is_primary() || event.button() != 0 { return; }
+        let details = event.target().and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+            .and_then(|element| element.closest(".chart details > summary").ok().flatten())
+            .and_then(|summary| summary.parent_element()?.dyn_into::<web_sys::HtmlDetailsElement>().ok());
+        if let Some(details) = details {
+            pressed_summary.set_value(Some(event.pointer_id()));
+            pressed_details.set_value(Some(details));
+        }
+    };
+    let resume = move || {
+        if let Some(Some(details)) = pressed_details.try_update_value(Option::take) {
+            ui_kit::charts::remember_disclosure(&details);
+        }
+        pressed_summary.set_value(None);
+        if let Some(Some(latest)) = pending_report.try_update_value(Option::take) {
+            report.set(Some(latest));
+        }
+        if deferred.get_value() {
+            deferred.set_value(false);
+            resume_drawings.notify();
+        }
+    };
+    let finish_press = move |event: web_sys::PointerEvent| {
+        let id = Some(event.pointer_id());
+        if pressed_summary.get_value() == id {
+            request_animation_frame(move || {
+                if pressed_summary.try_get_value() == Some(id) { resume(); }
+            });
+        }
+    };
+    let up = window_event_listener(leptos::ev::pointerup, finish_press);
+    let cancel = window_event_listener(leptos::ev::pointercancel, finish_press);
+    let blur = window_event_listener(leptos::ev::blur, move |_| resume());
+    on_cleanup(move || { up.remove(); cancel.remove(); blur.remove(); });
     // Prepare the series once per history update. Each card picks its own drawing
     // from this index; its ResizeObserver independently measures the space available.
-    let drawings = Memo::new_owning(move |_| {
+    let drawings = Memo::new_owning(move |previous| {
+        resume_drawings.track();
         custom.track();
         let _ = ui_kit::text::language();
         let _ = crate::userview::together_k();
         let expert = level() == Level::Expert;
-        let views = data.with(|result| {
+        data.track();
+        if pressed_summary.get_value().is_some() && let Some(views) = previous {
+            deferred.set_value(true);
+            return (views, false);
+        }
+        let views = data.with_untracked(|result| {
             let readings = result.as_ref()?.0.as_ref()?;
             Some(untrack(|| chart_cards(readings, expert)).into_iter().map(|card| (card.key, card.view)).collect::<BTreeMap<_, _>>())
         });
@@ -1317,7 +1370,7 @@ pub fn Overview() -> impl IntoView {
     };
 
     view! {
-        <section class="overview">
+        <section class="overview" on:pointerdown=hold_summary>
             <div class="page-head">
                 <h1>{move || t("overview.title")}</h1>
                 {move || active().then(|| view! {

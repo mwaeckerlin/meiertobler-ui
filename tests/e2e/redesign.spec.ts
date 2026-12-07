@@ -1102,16 +1102,22 @@ test('F27 a lock recorded only in the running quarter hour, whose average lies a
 })
 
 test('F30 an unchanged limit far outside the measured values is named below the drawing until «Alle Grenzen zeigen» draws it as a reference line', async ({ page }) => {
+  const start = Date.now()
+  await page.clock.setFixedTime(new Date(start))
+  await fake('values', 'POST', { unit: '1/1', id: 1001, value: 30 })
   await loggedIn(page, 'live')
   await boardDrawn(page, STANDARD.length)
   const chart = lineChart(page, 'Heiz-/Kühlkreis 50: Vorlauf, Rücklauf, Sollwerte und Grenzen')
   const flow = chart.locator('label.series-row[data-series="1/1/1001"] .series-value')
   await expect(chart.locator('label.series-row[data-series="1/1/5222"] .series-value')).toHaveText(/45/, { timeout: 60_000 })
-  // the flow changes for a round and comes back, so the limits are the only unchanged series beside the return
-  await fake('values', 'POST', { unit: '1/1', id: 1001, value: 30 })
   await expect(flow).toHaveText(/^30\.0\s°C$/, { timeout: 30_000 })
-  await reset()
-  await expect(flow).not.toHaveText(/^30\.0\s°C$/, { timeout: 30_000 })
+  // Four equal intervals cover the entire observed period without a gap over one quarter.
+  // Each changed value confirms the real browser poll before advancing the sample clock.
+  for (const [i, value] of [31, 30, 31, 30].entries()) {
+    await page.clock.setFixedTime(new Date(start + (i + 1) * 60_000))
+    await fake('values', 'POST', { unit: '1/1', id: 1001, value })
+    await expect(flow).toHaveText(new RegExp(`^${value}\\.0\\s°C$`), { timeout: 30_000 })
+  }
   const outside = chart.locator('p.facts[data-facts="outside"]')
   await expect(outside).toHaveText(/^Oberhalb der Skala: .+Alle Grenzen zeigen$/, { timeout: 30_000 })
   for (const name of ['Vorlauf bei Auslegungstemperatur 45.0', 'Vorlauf Min. normal 55.0', 'Vorlauf Max. 55.0', 'Vorlauf Min. reduziert 52.5']) await expect(outside).toContainText(new RegExp(`${name}\\s°C`))
@@ -1122,23 +1128,88 @@ test('F30 an unchanged limit far outside the measured values is named below the 
   const references = chart.locator('line.series.ref.dashed[data-series^="1/1/52"]')
   await expect(references).toHaveCount(4)
   expect((await references.evaluateAll((lines) => lines.map((l) => l.getAttribute('data-series')))).sort()).toEqual(['1/1/5222', '1/1/5223', '1/1/5224', '1/1/5225'])
-  // each reference line is named inside the plot, no name over another: at 1280 px in one line each, at 400 px broken where the
-  // narrow plot needs it, at a space or a soft hyphen of the name
-  for (const width of [1280, 400]) {
+  const limits = [
+    ['5222', 'Vorlauf bei Auslegungstemperatur', '45.0'], ['5223', 'Vorlauf Min. normal', '55.0'],
+    ['5224', 'Vorlauf Max.', '55.0'], ['5225', 'Vorlauf Min. reduziert', '52.5']
+  ]
+  // Check both supported presentations. Every line stays at its temperature; in a crowded plot
+  // the visible legend names it and gives its value. Labels inside the plot must never touch.
+  for (const [family, percent, width] of [
+    ['', 100, 1280], ['', 100, 400], ['', 100, 390], ['', 100, 320],
+    ['DejaVu Sans', 100, 400], ['DejaVu Sans', 200, 768], ['DejaVu Sans', 200, 320]
+  ] as const) {
+    await page.evaluate(([font, zoom]) => {
+      document.body.style.fontFamily = font
+      document.documentElement.style.fontSize = `${zoom}%`
+    }, [family, percent] as const)
     await page.setViewportSize({ width, height: 900 })
     await expect(async () => {
-      const placed = await chart.evaluate((figure) => {
-        const plot = figure.querySelector('rect.plot-ground')!.getBoundingClientRect()
-        return Array.from(figure.querySelectorAll('text.ref-label')).map((t) => {
+      const { placed, heights, positions } = await chart.evaluate((figure) => {
+        const ground = figure.querySelector('rect.plot-ground')!
+        const plot = ground.getBoundingClientRect()
+        const geometry = ground.closest('svg')!.querySelectorAll('line.series, path.series, circle.dot')
+        const protectedLabels = Array.from(figure.querySelectorAll('text.label')).every(t => {
+          const backgrounds = Array.from(t.parentElement!.querySelectorAll(':scope > rect.label-background'))
+          return backgrounds.length > 0 && backgrounds.every(background =>
+            getComputedStyle(background).fill === getComputedStyle(ground).fill &&
+            getComputedStyle(background).stroke === 'none' &&
+            Boolean(background.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+            Array.from(geometry).every(series => Boolean(series.compareDocumentPosition(background) & Node.DOCUMENT_POSITION_FOLLOWING)))
+        })
+        const placed = Array.from(figure.querySelectorAll('text.ref-label')).map((t) => {
           const r = t.getBoundingClientRect()
           const lines = Array.from(t.querySelectorAll('tspan')).map((s) => (s.textContent ?? '').trim())
           // a line that ends in a hyphen continues its word on the next line
           const text = lines.reduce((all, line) => all === '' ? line : all.endsWith('-') ? `${all.slice(0, -1)}${line}` : `${all} ${line}`, '')
-          return { text, box: { left: r.left, right: r.right, top: r.top, bottom: r.bottom }, inside: r.left >= plot.left - 0.5 && r.right <= plot.right + 0.5 && r.top >= plot.top - 0.5 && r.bottom <= plot.bottom + 0.5 }
+          const fontSize = parseFloat(getComputedStyle(t).fontSize) * (t as SVGTextElement).getScreenCTM()!.d
+          return { text, fontSize, box: { left: r.left, right: r.right, top: r.top, bottom: r.bottom }, inside: r.left >= plot.left - 0.5 && r.right <= plot.right + 0.5 && r.top >= plot.top - 0.5 && r.bottom <= plot.bottom + 0.5 }
         })
+        const lines = Array.from(figure.querySelectorAll<SVGLineElement>('line.ref[data-series^="1/1/52"]'))
+        const heights = Object.fromEntries(lines.map(line => [line.dataset.series, line.y1.baseVal.value === line.y2.baseVal.value ? line.y1.baseVal.value : NaN]))
+        const referenceLines = figure.querySelectorAll<SVGLineElement>('svg.plot line.ref[data-series]')
+        const positions = Object.fromEntries(Array.from(referenceLines, line => [line.dataset.series,
+          new DOMPoint(line.x1.baseVal.value, line.y1.baseVal.value).matrixTransform(line.getScreenCTM()!).y]))
+        if (!protectedLabels) throw new Error('the chart must paint an opaque plot-colour background behind each label, after all readings')
+        return { placed, heights, positions }
       })
-      for (const name of ['Vorlauf bei Auslegungstemperatur 45.0', 'Vorlauf Min. normal 55.0', 'Vorlauf Max. 55.0', 'Vorlauf Min. reduziert 52.5']) {
-        expect(placed.filter((p) => p.text === name).map((p) => p.inside), `${width} px: the reference «${name}» named inside the plot`).toEqual([true])
+      if (width === 1280) expect(placed.length, 'the wide plot names its reference lines').toBeGreaterThanOrEqual(limits.length)
+      if (width === 390) expect(placed, 'at phone width the close but different temperatures use their complete legend').toEqual([])
+      if (width === 320 && percent === 200) {
+        expect(placed, 'the narrow plot at double text size uses its complete legend').toEqual([])
+        const gestures = await chart.locator('svg.plot').evaluate(svg => getComputedStyle(svg).touchAction.split(' '))
+        expect(gestures, 'touching the plot allows vertical scrolling and page zoom').toEqual(expect.arrayContaining(['pan-y', 'pinch-zoom']))
+        const textBounds = await chart.evaluate(figure => {
+          const card = figure.getBoundingClientRect()
+          const elements = figure.querySelectorAll('.facts, .chart-tools summary, .chart-ends li')
+          return Array.from(elements).filter(el => el.getBoundingClientRect().width > 0).flatMap(el => {
+            const range = document.createRange()
+            range.selectNodeContents(el)
+            return Array.from(range.getClientRects()).filter(r => r.width > 0 && (r.left < card.left - 1 || r.right > card.right + 1)).map(() => el.textContent?.trim())
+          })
+        })
+        expect(textBounds, 'chart notes, series controls and legend fit the phone card at double text size').toEqual([])
+      }
+      expect(heights['1/1/5223']).toBe(heights['1/1/5224'])
+      expect(heights['1/1/5223']).toBeLessThan(heights['1/1/5225'])
+      expect(heights['1/1/5225']).toBeLessThan(heights['1/1/5222'])
+      for (const [id, name, value] of limits) {
+        const key = `1/1/${id}`
+        const row = chart.locator(`.chart-ends li[data-series="${key}"]:visible, details.series[open] .series-row[data-series="${key}"]:visible`)
+        await expect(row).toBeVisible()
+        await expect(row.locator('.key .dashed')).toHaveCount(1)
+        await expect(row.locator('.series-value')).toHaveText(new RegExp(`^${value.replace('.', '\\.')}\\s°C$`))
+        await expect(row).toContainText(await chart.locator(`.series-row[data-series="${key}"] .series-name`).innerText())
+        if (placed.length) {
+          const match = placed.filter(p => p.text === `${name} ${value}`)
+          expect(match.map(p => p.inside), `${width} px: «${name}» inside the plot`).toEqual([true])
+          const lineY = positions[key]
+          const { box, fontSize } = match[0]
+          expect(Math.max(box.top - lineY, lineY - box.bottom), `${width} px: «${name}» beside its own line`).toBeLessThan(2 * fontSize)
+          const distance = (height: number) => Math.max(box.top - height, height - box.bottom, 0)
+          for (const otherY of new Set(Object.values(positions))) {
+            if (otherY !== lineY) expect(distance(otherY), `${width} px: a different reference is closer to «${name}» or crosses it`).toBeGreaterThan(distance(lineY))
+          }
+        }
       }
       for (let i = 0; i < placed.length; i++) {
         for (let j = i + 1; j < placed.length; j++) {
@@ -1152,6 +1223,11 @@ test('F30 an unchanged limit far outside the measured values is named below the 
 })
 
 test('F30 the room setpoints are off until switched on, named below the circuit chart, and the switch survives a reload', async ({ page }) => {
+  // Reloading a database-free overview starts another recording. To qualify a value as
+  // unchanged, no gap may exceed a quarter of that window. With 11–16 seconds between
+  // readings in the Firefox trace, allow 90 seconds per window plus time for the controls.
+  const recordingWindow = 90_000
+  test.setTimeout(2 * recordingWindow + 30_000)
   await loggedIn(page, 'live')
   await boardDrawn(page, STANDARD.length)
   const chart = lineChart(page, 'Heiz-/Kühlkreis 50: Vorlauf, Rücklauf, Sollwerte und Grenzen')
@@ -1160,7 +1236,8 @@ test('F30 the room setpoints are off until switched on, named below the circuit 
   // name below the drawing; the values of the fake follow the time of day
   const heating = chart.locator('path.series[data-series="1/1/5201"], line.series.ref[data-series="1/1/5201"]')
     .or(chart.locator('p.facts[data-facts="outside"]').filter({ hasText: 'Raumtemperatur SOLL Heizen' }))
-  await expect(room).toHaveText(/^Gewünschte Raumtemperatur, unverändert: Raumtemperatur SOLL Heizen 17\.5\s°C · Raumtemperatur SOLL Kühlen 17\.5\s°C$/, { timeout: 60_000 })
+  const unchanged = /^Gewünschte Raumtemperatur, unverändert: Raumtemperatur SOLL Heizen 17\.5\s°C · Raumtemperatur SOLL Kühlen 17\.5\s°C$/
+  await expect(room).toHaveText(unchanged, { timeout: recordingWindow })
   // off by default: no line, the switch off
   await expect(chart.locator('path.series[data-series="1/1/5201"]')).toHaveCount(0)
   await expect(chart.locator('path.series[data-series="1/1/5202"]')).toHaveCount(0)
@@ -1184,10 +1261,109 @@ test('F30 the room setpoints are off until switched on, named below the circuit 
   await boardDrawn(page, STANDARD.length)
   await expect(chart.locator('label.series-row[data-series="1/1/5201"] input[role="switch"]')).toBeChecked()
   await expect(heating).toHaveCount(1, { timeout: 60_000 })
-  // a change of a room setpoint is named with its values and its time
-  await expect(room).toContainText('Gewünschte Raumtemperatur, unverändert:', { timeout: 60_000 })
+  await expect(room).toHaveText(unchanged, { timeout: recordingWindow })
+})
+
+for (const width of [1280, 320]) {
+  test(`F30 arriving readings preserve a native table press at ${width} CSS pixels`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    let hold = false
+    let resume!: () => void
+    const held = new Promise<void>(resolve => { resume = resolve })
+    let received!: () => void
+    const reading = new Promise<void>(resolve => { received = resolve })
+    await page.route(/\/api\/units\/1\/1\/datapoints\/5201$/, async route => {
+      const response = await route.fetch()
+      if (hold && (await response.json()).reading.value === 21) { received(); await held }
+      await route.fulfill({ response })
+    })
+    try {
+      await fake('panel', 'POST', { unit: '1/1', id: 5201, value: 17.5 })
+      await loggedIn(page, 'live')
+      await boardDrawn(page, STANDARD.length)
+      const chart = lineChart(page, 'Heiz-/Kühlkreis 50: Vorlauf, Rücklauf, Sollwerte und Grenzen')
+      const room = chart.locator('p.facts[data-facts="other"]')
+      await expect(chart.locator('.series-row[data-series="1/1/5201"] .series-value')).toHaveText(/^17\.5\s°C$/)
+      if (width === 320) {
+        await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
+        const series = chart.locator('details.series')
+        if (!(await series.evaluate((el: HTMLDetailsElement) => el.open))) await series.locator('summary').click()
+        await series.locator('[data-series="1/1/5222"] input').check()
+        await series.locator('summary').click()
+        const name = chart.locator('.chart-ends li[data-series="1/1/5222"] > span:not(.series-value)')
+        await expect(name).toBeVisible()
+        await expect.poll(() => name.evaluate(el => {
+          const range = document.createRange()
+          range.selectNodeContents(el)
+          return new Set(Array.from(range.getClientRects(), rect => Math.round(rect.top))).size
+        })).toBeGreaterThan(1)
+      }
+      const table = chart.locator('details.table')
+      const summary = table.locator('summary')
+      hold = true
+      await fake('panel', 'POST', { unit: '1/1', id: 5201, value: 21 })
+      await reading
+      await summary.scrollIntoViewIfNeeded()
+      const initial = (await summary.boundingBox())!
+      await page.mouse.move(initial.x + initial.width / 2, initial.y + initial.height / 2)
+      await page.mouse.down()
+      const scrollBefore = await page.evaluate(() => scrollY)
+      await page.mouse.wheel(0, 200)
+      await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(scrollBefore)
+      await page.mouse.move(2, 2)
+      await page.mouse.up()
+      await expect(table.getByRole('columnheader')).toHaveCount(0)
+      await summary.scrollIntoViewIfNeeded()
+      const before = (await summary.boundingBox())!
+      const point = { x: before.x + before.width / 2, y: before.y + before.height / 2 }
+      expect(await summary.evaluate((el, point) => el.contains(document.elementFromPoint(point.x, point.y)), point)).toBe(true)
+      await page.mouse.move(point.x, point.y)
+      await page.mouse.down()
+      const pressed = (await summary.boundingBox())!
+      // The live reader requests one datapoint at a time. The following request starts after
+      // applying the changed setpoint; the next paint includes its effects on the page.
+      const nextReading = page.waitForRequest(request => request.url().endsWith('/api/units/1/1/datapoints/5202'))
+      hold = false
+      resume()
+      await nextReading
+      await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+      const after = (await summary.boundingBox())!
+      expect(Math.abs(after.y - pressed.y), `Pressed table control moved from ${pressed.y} to ${after.y}`).toBeLessThan(1)
+      expect(await summary.evaluate((el, point) => el.contains(document.elementFromPoint(point.x, point.y)), point)).toBe(true)
+      await page.mouse.up()
+      await expect(table.getByRole('columnheader')).toHaveCount(9)
+      await expect(room).toContainText(/17\.5.*21\.0/)
+      await expect(table.getByRole('columnheader')).toHaveCount(9)
+      await summary.focus()
+      await summary.press('Space')
+      await expect(table.getByRole('columnheader')).toHaveCount(0)
+      await expect(summary).toBeFocused()
+      await summary.press('Enter')
+      await expect(table.getByRole('columnheader')).toHaveCount(9)
+      const opened = (await summary.boundingBox())!
+      await page.mouse.move(opened.x + opened.width / 2, opened.y + opened.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(opened.x + opened.width / 2, opened.y - 4)
+      await page.mouse.up()
+      await expect(table.getByRole('columnheader')).toHaveCount(9)
+    } finally {
+      hold = false
+      resume()
+      await page.mouse.up()
+    }
+  })
+}
+
+test('F30 a heating setpoint changed at the panel is shown with its previous value, new value and time', async ({ page }) => {
+  await fake('panel', 'POST', { unit: '1/1', id: 5201, value: 17.5 })
+  await loggedIn(page, 'live')
+  const chart = lineChart(page, 'Heiz-/Kühlkreis 50: Vorlauf, Rücklauf, Sollwerte und Grenzen')
+  const setpoint = chart.locator('label.series-row[data-series="1/1/5201"]')
+  await expect(setpoint.locator('.series-value')).toHaveText(/^17\.5\s°C$/, { timeout: 60_000 })
+  await inSeries(chart, async list => { await list.locator('label.series-row[data-series="1/1/5201"] input[role="switch"]').check({ timeout: 2000 }) })
   await fake('panel', 'POST', { unit: '1/1', id: 5201, value: 21 })
-  await expect(chart.locator('p.facts[data-facts="other"]').filter({ hasText: /^Gewünschte Raumtemperatur: / })).toHaveText(/^Gewünschte Raumtemperatur: Raumtemperatur SOLL Heizen von 17\.5\s°C auf 21\.0\s°C geändert, .+\d$/, { timeout: 30_000 })
+  await expect(setpoint.locator('.series-value')).toHaveText(/^21\.0\s°C$/, { timeout: 30_000 })
+  await expect(chart.locator('p.facts[data-facts="other"]').filter({ hasText: /^Gewünschte Raumtemperatur: / })).toHaveText(/^Gewünschte Raumtemperatur: Raumtemperatur SOLL Heizen von 17\.5\s°C auf 21\.0\s°C geändert, \d{2}\.\d{2}\.\d{4},?\s+\d{2}:\d{2}$/, { timeout: 30_000 })
 })
 
 test('F30 «Datenreihen» lists every series with its name and last value; a switch removes a series, the table keeps it, and the switch survives a reload', async ({ page }) => {
