@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
-import { base, card, cardRows, chooseLanguage, chooseLevel, csrf, fake, loggedIn, openEditor, overviewReady as cardsReady, reset, resetView, settled } from './stack'
+import { base, card, cardRows, chooseLanguage, chooseLevel, csrf, fake, loggedIn, openChartMenu, openChartTable, openEditor, overviewReady as cardsReady, reset, resetView, settled } from './stack'
 import { clippedFindings, contrastFindings, smallestText, tickProblems } from './audit'
 
 test.beforeEach(async () => { await reset() })
@@ -7,7 +7,8 @@ test.beforeEach(async () => { await reset() })
 const timeline = (page: Page) => page.locator('figure[data-chart="timeline"]')
 
 async function timelineTableNames (figure: Locator): Promise<string[]> {
-  const names = await figure.locator('details.table tbody th[scope="row"] > .name').allTextContents()
+  await openChartTable(figure)
+  const names = await figure.locator('.chart-options .table tbody th[scope="row"] > .name').allTextContents()
   return [...new Set(names)]
 }
 
@@ -39,7 +40,7 @@ async function changeStates (page: Page): Promise<void> {
 
 const fontSize = (locator: ReturnType<Page['locator']>): Promise<string> => locator.evaluate((e) => getComputedStyle(e).fontSize)
 
-test('F28 F30 the first daily energy report preserves a press on the series chooser at phone width', async ({ page }) => {
+test('F28 F30 the first daily energy report preserves a press on the chart menu at phone width', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await loggedIn(page, 'postgres')
   await page.goto(`${base('postgres')}/system`)
@@ -62,12 +63,12 @@ test('F28 F30 the first daily energy report preserves a press on the series choo
   })
   try {
     await page.goto(base('postgres'))
-    const list = card(page, 'chart:circuit:1/1').locator('details.series')
-    const summary = list.locator('summary')
+    const list = card(page, 'chart:circuit:1/1')
+    const summary = list.locator('[data-chart-menu]')
     const daily = card(page, 'chart:energy_day').getByRole('heading', { name: 'Energie pro Tag' })
     await cardsReady(page)
     await received
-    await expect(list).toHaveJSProperty('open', false)
+    await expect(summary).toHaveAttribute('aria-expanded', 'false')
     await expect(daily).toHaveCount(0)
     await summary.scrollIntoViewIfNeeded()
     const box = (await summary.boundingBox())!
@@ -115,9 +116,9 @@ for (const [source, action] of [['grid reading', 'open'], ['grid reading', 'drag
       if (source === 'grid reading') await expect(operatingMode).toBeVisible()
       if (source === 'cost report') await expect(costs).toHaveAttribute('data-state', 'loading')
       if (source === 'fault') await expect(alarm).toHaveCount(0)
-      const series = card(page, 'chart:circuit:1/1').locator('details.series')
-      const summary = series.locator('summary')
-      await expect(series).toHaveJSProperty('open', false)
+      const series = card(page, 'chart:circuit:1/1')
+      const summary = series.locator('[data-chart-menu]')
+      await expect(summary).toHaveAttribute('aria-expanded', 'false')
       await summary.scrollIntoViewIfNeeded()
       const box = (await summary.boundingBox())!
       const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
@@ -142,7 +143,7 @@ for (const [source, action] of [['grid reading', 'open'], ['grid reading', 'drag
       expect(await summary.evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), point)).toBe(true)
       if (action === 'drag away') await page.mouse.move(2, 2)
       await page.mouse.up()
-      await expect(series).toHaveJSProperty('open', action === 'open')
+      await expect(summary).toHaveAttribute('aria-expanded', String(action === 'open'))
       if (action === 'open') await expect(series.getByRole('switch', { name: /Vorlauftemperatur IST/ })).toBeVisible()
     } finally {
       release()
@@ -258,22 +259,21 @@ for (const width of [1280, 400]) {
     await expect(figure.locator('.timeline-rows .timeline-row:not(.timeline-axis)')).toHaveCount(2, { timeout: 60_000 })
     const names = await timelineTableNames(figure)
     expect(names.length).toBeGreaterThanOrEqual(8)
-    // the overview draws its charts anew with every round of readings, which closes the fold again: the fold is opened and every
-    // name measured in one step, repeated while a new drawing closed the fold in between, under the bound of 30 s
+    await openChartMenu(figure)
     const fold = figure.locator('details.unchanged')
     await expect(async () => {
       if (!(await fold.evaluate((el) => (el as HTMLDetailsElement).open))) await fold.locator('summary').click()
       const problems = await figure.evaluate((chart, all) => {
-        const outer = chart.getBoundingClientRect()
         const found: string[] = []
         if (!(chart.querySelector('details.unchanged') as HTMLDetailsElement | null)?.open) return ['the fold is closed']
         for (const name of all) {
           const shown = Array.from(chart.querySelectorAll('.timeline-rows .timeline-label, details.unchanged dt')).filter((e) => (e.textContent ?? '').trim() === name)
           if (shown.length !== 1) { found.push(`«${name}» stands ${shown.length} times, as a row of bars or in the fold`); continue }
           const box = shown[0].getBoundingClientRect()
+          const outer = (shown[0].closest('.popover') ?? chart).getBoundingClientRect()
           if (box.width === 0) found.push(`«${name}» has no box`)
-          if (box.left < outer.left - 0.5) found.push(`«${name}» starts left of the chart`)
-          if (box.right > outer.right + 0.5) found.push(`«${name}» ends right of the chart`)
+          if (box.left < outer.left - 0.5) found.push(`«${name}» starts outside its panel`)
+          if (box.right > outer.right + 0.5) found.push(`«${name}» ends outside its panel`)
         }
         return found
       }, names)
@@ -354,11 +354,14 @@ test('F7 F30 the text in the bars of the state timeline reaches 4.5:1 in the lig
 test('F7 the table of the state timeline has a header row in every language', async ({ page }) => {
   await loggedIn(page, 'live')
   await overviewReady(page)
-  const header = timeline(page).locator('details.table table thead th')
+  await openChartTable(timeline(page))
+  const header = timeline(page).locator('.chart-options .table table thead th')
   await expect(header).toHaveText(['Zustand', 'Wert', 'Von', 'Bis'])
-  await expect(timeline(page).locator('details.table table tbody tr').first().locator('th, td')).toHaveCount(4)
+  await expect(timeline(page).locator('.chart-options .table table tbody tr').first().locator('th, td')).toHaveCount(4)
   for (const [code, words] of [['en', ['State', 'Value', 'From', 'To']], ['fr', ['État', 'Valeur', 'De', 'À']], ['it', ['Stato', 'Valore', 'Da', 'A']]] as const) {
+    await page.keyboard.press('Escape')
     await chooseLanguage(page, code)
+    await openChartTable(timeline(page))
     await expect(header).toHaveText([...words])
   }
 })
@@ -374,8 +377,7 @@ test('F30 the state timeline draws only the rows that changed, folds the others,
   await expect(figure.locator('details.unchanged summary')).toHaveText(`Unverändert im Zeitraum: ${all.length} Zustände`)
   await expect(figure.locator('details.unchanged dt')).toHaveText(all)
   await expect(figure.locator('details.unchanged dd').first()).not.toHaveText('')
-  const table = figure.locator('details.table')
-  await table.locator('summary').click()
+  const table = figure.locator('.chart-options .table')
   const lockHeading = table.getByRole('rowheader').filter({ has: page.getByText('EVU-Sperre Status', { exact: true }) }).first()
   const definition = lockHeading.locator('.abbr-definitions')
   await expect(definition).toBeVisible()

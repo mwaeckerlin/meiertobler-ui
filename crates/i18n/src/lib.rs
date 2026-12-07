@@ -325,7 +325,7 @@ mod tests {
             ("help.circuit.5225", Unit::sub(1, 1), &[5201, 5203], &[], false),
             ("help.circuit.5801", Unit::sub(1, 1), &[5803], &[5804], false),
             ("help.circuit.5803", Unit::sub(1, 1), &[5801], &[], false),
-            ("help.circuit.5804", Unit::sub(1, 1), &[5801, 5802, 5803], &[], false),
+            ("help.circuit.5804", Unit::sub(1, 1), &[5801, 5802, 5803], &[5003], false),
             ("help.circuit.5224", Unit::sub(1, 1), &[5201, 5203, 5222, 5223, 5225], &[], false),
             ("help.circuit.5252", Unit::sub(1, 1), &[5202, 5204], &[], true),
             ("help.circuit.5256", Unit::sub(1, 1), &[5202, 5204], &[5257, 5258], true),
@@ -411,6 +411,8 @@ mod tests {
         if key == "overview.circuit_help" {
             return help_hosts("help.circuit.5003");
         }
+        if key == "help.pool_flow" { return help_hosts("help.circuit.1001"); }
+        if key == "help.pool_return" { return help_hosts("help.circuit.1002"); }
         // the help of the card «Stromnetz» names datapoints of the controller
         if key == "help.overview.grid" {
             return vec![Unit::Controller];

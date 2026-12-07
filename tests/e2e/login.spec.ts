@@ -56,7 +56,7 @@ test('F2 an idle session expires and the login says so', async ({ page }) => {
   await holdTimers(page)
   await loggedIn(page, 'expiry')
   await page.getByRole('navigation').getByRole('link', { name: 'System' }).click()
-  await expect(page.locator('[data-field="serialNumber"]')).toHaveText('10614918')
+  await expect(page.locator('[data-field="serialNumber"]')).toHaveText('42424242')
   await expect(page.locator('table.units.enabled tbody tr').first()).toBeVisible()
   // The sessions live in memory, so the test cannot move a stored time; the variant sets SESSION_IDLE_TIMEOUT=3s. A request
   // within the timeout renews the session, so the protected request is repeated every 4 s, longer than the timeout, until the

@@ -21,7 +21,7 @@ async fn main() {
     let config = FakeConfig {
         username: required("FAKE_USERNAME"),
         password: required("FAKE_PASSWORD"),
-        tls_name: std::env::var("FAKE_TLS_NAME").unwrap_or_else(|_| "6151".into()),
+        tls_name: std::env::var("FAKE_TLS_NAME").unwrap_or_else(|_| "4242".into()),
         slow: Duration::from_secs_f64(slow),
     };
     let device = tokio::net::TcpListener::bind(DEVICE).await.expect("device port");

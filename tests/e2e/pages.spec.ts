@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { base, datapointsOf, loggedIn, requests, reset, settled } from './stack'
+import { base, chooseLevel, datapointsOf, loggedIn, requests, reset, settled } from './stack'
 
 test.beforeEach(async () => { await reset() })
 
@@ -18,6 +18,7 @@ const pages = [
 
 test('F3 every unit page reads every datapoint of the catalogue', async ({ page }) => {
   await loggedIn(page, 'live')
+  await chooseLevel(page, 'expert')
   for (const p of pages) {
     await page.goto(`${base('live')}${p.path}`)
     await expect(page.getByRole('heading', { level: 1, name: p.heading })).toBeVisible()
@@ -25,7 +26,7 @@ test('F3 every unit page reads every datapoint of the catalogue', async ({ page 
     // the simulator answers 1106 of the controller with 416: that point has no row
     await expect(page.locator('tr[data-datapoint]')).toHaveCount(datapointsOf(p.unit) - (p.unit === 'controller' ? 1 : 0))
     await expect(page.locator('tr[data-datapoint] .message.error')).toHaveCount(0)
-    const read = (await requests()).filter((r) => r.method === 'GET' && r.path.includes(`/10614918/${p.unit === 'controller' ? '' : `${p.unit}/`}datapoints/`))
+    const read = (await requests()).filter((r) => r.method === 'GET' && r.path.includes(`/42424242/${p.unit === 'controller' ? '' : `${p.unit}/`}datapoints/`))
     expect(read.length).toBeGreaterThanOrEqual(datapointsOf(p.unit))
   }
 })
@@ -54,8 +55,8 @@ test('F3 values are shown with unit, range and every device quirk as a state', a
 test('F4 the system page shows identity, versions and the configuration of every unit', async ({ page }) => {
   await loggedIn(page, 'live')
   await page.getByRole('navigation').getByRole('link', { name: 'System' }).click()
-  await expect(page.locator('[data-field="serialNumber"]')).toHaveText('10614918')
-  await expect(page.locator('[data-field="globalDeviceId"]')).toHaveText('6151')
+  await expect(page.locator('[data-field="serialNumber"]')).toHaveText('42424242')
+  await expect(page.locator('[data-field="globalDeviceId"]')).toHaveText('4242')
   await expect(page.locator('[data-field="firmware"]')).toHaveText('1.15.4')
   await expect(page.locator('[data-heat-pump="1007"]')).toContainText('1007 (Panasonic Aquarea)')
   await expect(page.locator('table.units.enabled tr[data-unit="1007/1"]')).toContainText('Panasonic')

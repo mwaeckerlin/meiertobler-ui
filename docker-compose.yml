@@ -1,52 +1,7 @@
 name: meiertobler-ui
-services:
-  meiertobler-ui:
-    image: mwaeckerlin/meiertobler-ui
-    build: .
-    user: somebody:somebody
-    ports:
-      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8467}:8080"
-    environment:
-      SMARTGUARD_URL: "${SMARTGUARD_URL:-https://meier-tobler}"
-      SMARTGUARD_CERT_SHA256: "${SMARTGUARD_CERT_SHA256:-}"
-      # the address of the interface, which the start log names
-      PUBLIC_URL: "${PUBLIC_URL:-http://${BIND_ADDRESS:-127.0.0.1}:${PORT:-8467}}"
-      # the local development database below
-      MYSQL_HOST: meiertobler-ui-db
-      MYSQL_DATABASE: meiertobler
-      MYSQL_USER: meiertobler
-      MYSQL_PASSWORD: meiertobler
-    volumes:
-      # keeps the key for the login the recorder takes over from the first sign-in
-      - data:/data
-    networks:
-      - db-network
-    # the service stops while the database still starts, and the restart policy brings it back
-    depends_on:
-      - meiertobler-ui-db
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    restart: unless-stopped
-
-  meiertobler-ui-db:
-    image: mariadb
-    environment:
-      MYSQL_DATABASE: meiertobler
-      MYSQL_USER: meiertobler
-      MYSQL_PASSWORD: meiertobler
-      MYSQL_RANDOM_ROOT_PASSWORD: yes
-    volumes:
-      - db-data:/var/lib/mysql
-    networks:
-      - db-network
-    restart: unless-stopped
-
-volumes:
-  db-data:
-  data:
-
-networks:
-  db-network:
-    driver_opts:
-      encrypted: 1
+include:
+  - project_directory: .
+    path:
+      - compose/app.yml
+      # An unset or empty URL selects smartguard.yml, including when Compose reads .env.
+      - compose/${SMARTGUARD_URL:+external-}smartguard.yml

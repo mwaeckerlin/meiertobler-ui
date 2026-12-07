@@ -20,8 +20,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 
-pub const SERIAL: u64 = 10614918;
-pub const GLOBAL_DEVICE_ID: u64 = 6151;
+pub const SERIAL: u64 = 42424242;
+pub const GLOBAL_DEVICE_ID: u64 = 4242;
 pub const FIRMWARE: &str = "1.15.4";
 
 #[derive(Clone, Debug)]

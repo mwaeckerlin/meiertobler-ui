@@ -91,6 +91,10 @@ impl ApiError {
     pub fn device(error: DeviceError) -> ApiError {
         let gateway = StatusCode::BAD_GATEWAY;
         match error {
+            DeviceError::OfflineWrite => ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE, "device_unreachable",
+                "the SmartGuard is offline; the setting was not sent", json!({}),
+            ),
             DeviceError::Unreachable { detail } => ApiError::new(
                 gateway,
                 "device_unreachable",

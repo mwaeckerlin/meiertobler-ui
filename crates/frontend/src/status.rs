@@ -313,6 +313,9 @@ fn faults(discovery: &Discovery) -> (Vec<String>, bool, Option<Failure>) {
 
 /// Whether a fault is active, for the banner of the overview.
 pub fn active_faults() -> Vec<String> {
+    if crate::state::offline_target().is_some() {
+        return Vec::new();
+    }
     match units() {
         Some(Ok(discovery)) => faults(&discovery).0,
         _ => Vec::new(),
@@ -322,7 +325,14 @@ pub fn active_faults() -> Vec<String> {
 /// The status of the header.
 pub fn status() -> Status {
     TICK.with(|t| t.track());
+    let offline = crate::state::offline_target().map(|target| match target {
+        crate::state::OfflineTarget::Device => ("warning", "status.device_offline", "status.device_cache"),
+        crate::state::OfflineTarget::Backend => ("error", "status.backend_offline", "status.browser_cache"),
+    });
     let Some(Ok(discovery)) = units() else {
+        if let Some((state, label, detail)) = offline {
+            return Status { state, text: t(label), groups: vec![StatusGroup { title: t(label), rows: vec![StatusRow { state, text: t(detail) }] }], ..Status::default() };
+        }
         return Status { state: "loading", text: t("status.reading"), ..Status::default() };
     };
     let (active, known, failure) = faults(&discovery);
@@ -374,13 +384,14 @@ pub fn status() -> Status {
     if commanding {
         commands.push(StatusRow { state: "info", text: tf("grid.command", &[("value", grid_value.clone())]) });
     }
-    let (state, text) = match (fault_state, link.state) {
-        ("error", _) => ("error", tf("status.faults", &[("count", active.len().to_string())])),
-        (_, "error") => ("warning", t("status.no_connection")),
-        ("warning", _) => ("warning", t("status.faults_unread")),
-        ("loading", _) => ("loading", t("status.reading")),
+    let (state, text) = match (offline, fault_state) {
+        (Some((state, label, _)), _) => (state, t(label)),
+        (_, "error") => ("error", tf("status.faults", &[("count", active.len().to_string())])),
+        (_, "warning") => ("warning", t("status.faults_unread")),
+        (_, "loading") => ("loading", t("status.reading")),
         _ => ("ok", t("status.ok")),
     };
+    let link = offline.map_or(link, |(state, _, detail)| Connection { state, text: t(detail) });
     let mut links = vec![
         NavLink { label: t("nav.errors"), href: url("errors"), icon: Some(Icon::Errors) },
         NavLink { label: t("operating.title"), href: url(&format!("settings?{}", crate::operating::SHOW_ALL)), icon: Some(Icon::Settings) },

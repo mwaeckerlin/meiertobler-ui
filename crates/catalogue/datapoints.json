@@ -4343,7 +4343,7 @@
    "globalDeviceId": 244,
    "serialNumber": 51
   },
-  "note": "Document example values; the real device returned 1001 / 6151 / 10614918."
+  "note": "Example identity from the manufacturer documentation."
  },
  {
   "kind": "endpoint",

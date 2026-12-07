@@ -1,0 +1,65 @@
+//! Preserve a chart control across the DOM replacement caused by a fresh reading.
+use leptos::prelude::request_animation_frame;
+use std::cell::{Cell, RefCell};
+use wasm_bindgen::JsCast;
+use web_sys::{Element, HtmlElement};
+
+struct Focused {
+    previous: Element,
+    card: String,
+    control: String,
+    reading: Option<f64>,
+}
+
+thread_local! {
+    // Kept only from the data change until the next paint.
+    static FOCUS: RefCell<Option<Focused>> = const { RefCell::new(None) };
+    static RESTORING: Cell<bool> = const { Cell::new(false) };
+}
+
+fn control_key(element: &Element) -> Option<String> {
+    if let Some(key) = element.get_attribute("data-inspector") { return Some(format!("reading/{key}")); }
+    if element.has_attribute("data-chart-menu") { return Some("options".into()); }
+    element.closest(".chart-options").ok().flatten()?;
+    if let Some(key) = element.closest("[data-series]").ok().flatten().and_then(|row| row.get_attribute("data-series")) {
+        return Some(format!("series/{key}"));
+    }
+    if element.tag_name() == "BUTTON" {
+        return element.get_attribute("data-chart-focus").or_else(|| element.text_content()).map(|name| format!("action/{name}"));
+    }
+    None
+}
+
+/// Save the actual focused control before the old chart disappears. A mouse position by
+/// itself never moves keyboard focus into a chart.
+pub fn before_update() {
+    let Some(document) = web_sys::window().and_then(|w| w.document()) else { return };
+    let Some(previous) = document.active_element() else { return };
+    let Some(control) = control_key(&previous) else { return };
+    let Some(card) = previous.closest("[data-card]").ok().flatten().and_then(|e| e.get_attribute("data-card")) else { return };
+    let reading = previous.get_attribute("data-inspected-time").and_then(|time| time.parse().ok());
+    let schedule = FOCUS.with(|state| state.replace(Some(Focused { previous, card, control, reading })).is_none());
+    if schedule { request_animation_frame(restore); }
+}
+
+pub(crate) fn reading_for(inspector: &str) -> Option<f64> {
+    FOCUS.with_borrow(|state| state.as_ref().filter(|saved| saved.control.strip_prefix("reading/") == Some(inspector)).and_then(|saved| saved.reading))
+}
+
+pub(crate) fn restoring() -> bool { RESTORING.get() }
+
+fn restore() {
+    let Some(saved) = FOCUS.take() else { return };
+    let Some(document) = saved.previous.owner_document() else { return };
+    if saved.previous.is_connected() || !document.active_element().is_some_and(|e| e.tag_name() == "BODY") { return; }
+    let Ok(cards) = document.query_selector_all("[data-card]") else { return };
+    let Some(card) = (0..cards.length()).filter_map(|i| cards.item(i)?.dyn_into::<Element>().ok())
+        .find(|element| element.get_attribute("data-card").as_deref() == Some(&saved.card)) else { return };
+    let Ok(controls) = card.query_selector_all("[data-inspector], [data-chart-menu], .chart-options :is(button, input)") else { return };
+    if let Some(target) = (0..controls.length()).filter_map(|i| controls.item(i)?.dyn_into::<HtmlElement>().ok())
+        .find(|element| control_key(element).as_deref() == Some(&saved.control)) {
+        RESTORING.set(true);
+        let _ = target.focus();
+        RESTORING.set(false);
+    }
+}

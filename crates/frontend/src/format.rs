@@ -226,11 +226,49 @@ pub fn heat_pump_model(subsystem: u32) -> String {
 }
 
 /// The name of a unit: its kind, its number and, for a heat pump, the model.
+pub fn circuit_number(unit: Unit) -> String {
+    match unit {
+        Unit::Sub { instance, .. } => tf("unit.circuit", &[("number", (40 + 10 * instance).to_string())]),
+        Unit::Controller => t("unit.controller"),
+    }
+}
+
+#[cfg(test)]
+mod circuit_name_tests {
+    use super::*;
+
+    #[test]
+    fn f36_circuit_names_show_the_number_and_each_distinct_name_once() {
+        let number = "Heiz-/Kühlkreis 50";
+        assert_eq!(circuit_labels(number, None, None), number);
+        assert_eq!(circuit_labels(number, Some(number), Some(number)), number);
+        assert_eq!(circuit_labels(number, Some("Gebäude"), Some(" GEBÄUDE ")), "Heiz-/Kühlkreis 50 · Gebäude");
+        assert_eq!(circuit_labels(number, None, Some("50: Pool Anforderung extern")), "Heiz-/Kühlkreis 50 · 50: Pool Anforderung extern");
+        assert_eq!(circuit_labels(number, Some("Schwimmbad"), Some("50: Pool Anforderung extern")), "Heiz-/Kühlkreis 50 · Schwimmbad · 50: Pool Anforderung extern");
+    }
+}
+
+/// Keep the circuit designation first, then the user's and the device's distinct names.
+pub fn circuit_labels(technical: &str, personal: Option<&str>, configured: Option<&str>) -> String {
+    let mut labels = vec![technical];
+    for label in [personal, configured].into_iter().flatten().map(str::trim).filter(|v| !v.is_empty()) {
+        let folded = label.to_lowercase();
+        if !labels.iter().any(|existing| existing.to_lowercase() == folded) {
+            labels.push(label);
+        }
+    }
+    labels.join(" · ")
+}
+
+pub fn circuit_name(unit: Unit, configured: Option<&str>) -> String {
+    circuit_labels(&circuit_number(unit), crate::circuit_preferences::name(unit).as_deref(), configured)
+}
+
 pub fn unit_name(unit: Unit) -> String {
     match unit {
         Unit::Controller => t("unit.controller"),
         Unit::Sub { subsystem, instance } => match unit.kind() {
-            UnitKind::Circuit => tf("unit.circuit", &[("number", (40 + 10 * instance).to_string())]),
+            UnitKind::Circuit => circuit_name(unit, None),
             UnitKind::HeatingBuffer => t("unit.heating_buffer"),
             UnitKind::HotWater => t("unit.hot_water"),
             UnitKind::CoolingBuffer => t("unit.cooling_buffer"),

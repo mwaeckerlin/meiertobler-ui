@@ -207,8 +207,8 @@ const chartTitled = (page: Page, title: string): Locator =>
 
 /** temperatures.png, heating-curve.png and compressor.png from the Overview, with the range chosen before restored afterwards. */
 async function readmeOverview (page: Page): Promise<void> {
-  await chartTitled(page, 'Heiz-/Kühlkreis 50: Vorlauf, Rücklauf, Sollwerte und Grenzen').screenshot({ path: `${readmeDirectory}/temperatures.png` })
-  await chartTitled(page, 'Heiz-/Kühlkreis 50: Vorlauf in Abhängigkeit von der Aussentemperatur').screenshot({ path: `${readmeDirectory}/heating-curve.png` })
+  await page.locator('[data-card="chart:circuit:1/1"] figure.line-chart').screenshot({ path: `${readmeDirectory}/temperatures.png` })
+  await page.locator('[data-card="chart:curve:1/1"] figure.chart').screenshot({ path: `${readmeDirectory}/heating-curve.png` })
   const chosen = ((await page.locator('fieldset.range button[aria-pressed="true"]').first().textContent()) ?? '').trim()
   expect(chosen, 'a range is chosen on the Overview').not.toBe('')
   await page.getByRole('button', { name: '7 Tage' }).click()
@@ -248,7 +248,7 @@ async function readmeWrite (page: Page): Promise<void> {
 async function overviewReady (page: Page): Promise<void> {
   await cardsReady(page)
   await expect(page.locator('figure[data-chart="timeline"]').locator('.timeline-rows .bar, details.unchanged').first()).toBeAttached()
-  await expect(chartTitled(page, 'Heiz-/Kühlkreis 50: Vorlauf in Abhängigkeit von der Aussentemperatur').locator('circle.dot').first()).toBeVisible()
+  await expect(page.locator('[data-card="chart:curve:1/1"] figure.chart circle.dot').first()).toBeVisible()
 }
 
 /** The state timeline holds the bars of the last minutes; a screenshot waits for a few of them. */
@@ -300,20 +300,21 @@ async function recorderLoginReady (page: Page): Promise<void> {
 
 /** The energy page in any language once its results stand: the total, both charts, no message of loading. */
 async function energyLoaded (page: Page): Promise<void> {
-  await expect(page.locator('table.energy-costs tr[data-consumer="total"] [data-field="chf"]')).not.toHaveText('0.00')
+  const cost = page.locator('table.energy-costs tr[data-consumer="total"] [data-field="chf"]')
+  await expect.poll(async () => Number(await cost.getAttribute('data-value'))).toBeGreaterThan(0)
   await expect(page.locator('section.energy-page figure[data-chart]')).toHaveCount(2)
   await expect(page.locator('section.energy-page figure[data-empty="true"]')).toHaveCount(0)
   await expect(page.locator('section.energy-page .message[role="status"]')).toHaveCount(0)
 }
 
-/** F23: the heat pump heats the house and the recorder has stored samples, so every consumer row, both charts and the total have values. */
+/** F23: the recorder has readings for the heat pump and the page shows the energy consumed. */
 async function energyReady (page: Page): Promise<void> {
   await expect(page.getByRole('heading', { level: 1, name: 'Energiekosten' })).toBeVisible()
-  const house = page.locator('table.energy-costs tr[data-consumer="heating"]')
+  const energy = page.locator('table.energy-costs tr[data-consumer="total"] [data-field="kwh"]')
   // the recorder of the variant samples every 3 s; only time brings the next sample
   await expect(async () => {
     await page.reload()
-    await expect(house.locator('[data-field="kwh"]')).not.toHaveText('0.0', { timeout: 5000 })
+    expect(Number(await energy.getAttribute('data-value', { timeout: 5000 }))).toBeGreaterThan(0)
   }).toPass({ timeout: 90_000 })
   await energyLoaded(page)
 }

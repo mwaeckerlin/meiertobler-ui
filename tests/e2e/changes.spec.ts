@@ -1,21 +1,21 @@
 import { test, expect, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { base, csrf, fake, loggedIn, openPage, reset, saveSettings, settingField, settingsActions, username, writeValue } from './stack'
+import { accountMenu, base, chooseLevel, csrf, fake, loggedIn, navigation, openPage, reset, saveSettings, settingField, settingsActions, username, writeValue } from './stack'
 import { helpBlocks, helpParts } from './help'
 
 test.beforeEach(async () => { await reset() })
 
-/** The page of the settings dialog, opened from the system page. */
+/** The account menu opens all settings at every display level. */
 async function settingsDialog (page: Page): Promise<void> {
-  await openPage(page, 'System')
-  await page.getByRole('link', { name: 'Einstellungen öffnen' }).click()
+  await (await accountMenu(page)).getByRole('link', { name: 'Alle Einstellungen', exact: true }).click()
   await expect(page.getByRole('heading', { level: 1, name: 'Einstellungen' })).toBeVisible()
 }
 
 const field = settingField
 
-test('F20 System opens the settings on the first click while device and recorder details arrive', async ({ page }) => {
+test('F20 the navigation opens Settings on the first click while device and recorder details arrive on System', async ({ page }) => {
   await loggedIn(page, 'postgres')
+  await chooseLevel(page, 'expert')
   const paths = new Set(['/api/device/identity', '/api/device/versions', '/api/recorder'])
   const received = new Set<string>()
   let release!: () => void
@@ -31,7 +31,10 @@ test('F20 System opens the settings on the first click while device and recorder
   })
   try {
     await page.goto(`${base('postgres')}/system`)
-    const link = page.getByRole('link', { name: 'Einstellungen öffnen' })
+    await expect(page.locator('section.system > h1')).toBeVisible()
+    const menu = page.locator('header.top .menu-button')
+    if (await menu.isVisible()) await menu.click()
+    const link = navigation(page).getByRole('link', { name: 'Einstellungen', exact: true })
     await expect(link).toBeVisible()
     await complete
     await link.scrollIntoViewIfNeeded()
@@ -48,6 +51,31 @@ test('F20 System opens the settings on the first click while device and recorder
   } finally {
     release()
     await page.mouse.up()
+  }
+})
+
+test('F20 users reach Settings from System through the navigation or account menu at every level on phone and desktop', async ({ page }) => {
+  await loggedIn(page, 'postgres')
+  try {
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ width, height: 844 })
+      for (const level of ['expert', 'standard', 'beginner'] as const) {
+        await chooseLevel(page, level)
+        await page.goto(`${base('postgres')}/system`)
+        await expect(page.locator('section.system > h1')).toHaveText('System')
+        await expect(page.locator('section.system').getByRole('link', { name: /Einstellungen/ })).toHaveCount(0)
+        if (level === 'expert') {
+          await openPage(page, 'Einstellungen')
+        } else {
+          await (await accountMenu(page)).getByRole('link', { name: 'Alle Einstellungen', exact: true }).click()
+        }
+        await expect(page.getByRole('heading', { level: 1, name: 'Einstellungen' })).toBeVisible()
+        await expect(page.locator('.operating-field[data-setting]').first()).toBeVisible()
+        await expect(page.locator(`input[name="level-settings"][value="${level}"]`)).toBeChecked()
+      }
+    }
+  } finally {
+    await chooseLevel(page, 'expert')
   }
 })
 
@@ -279,7 +307,7 @@ test('F19 F33 the changes keep the heat pump apart from the local settings and t
   await saveSettings(page)
 })
 
-test('F33 the settings form takes no input while a save runs', async ({ page }) => {
+test('F33 service settings wait for a pending write while personal controls stay available', async ({ page }) => {
   await loggedIn(page, 'postgres')
   await page.goto(`${base('postgres')}/settings`)
   const points = field(page, 'HISTORY_MAX_POINTS')
@@ -291,8 +319,8 @@ test('F33 the settings form takes no input while a save runs', async ({ page }) 
   const actions = settingsActions(page)
   await actions.getByRole('button', { name: 'Speichern' }).click()
   await expect(points.locator('input')).toBeDisabled()
-  await expect(page.locator('input[name="level-settings"]').first()).toBeDisabled()
-  await expect(page.locator('select[name="language-settings"]')).toBeDisabled()
+  await expect(page.locator('input[name="level-settings"]').first()).toBeEnabled()
+  await expect(page.locator('select[name="language-settings"]')).toBeEnabled()
   await expect(actions.getByRole('button', { name: 'Speichern' })).toBeDisabled()
   await expect(actions.getByRole('button', { name: 'Abbrechen' })).toBeDisabled()
   release()
@@ -307,9 +335,9 @@ test('F33 the settings form takes no input while a save runs', async ({ page }) 
 test('F20 with SETTINGS_DIALOG=false the dialog is hidden and the API refuses changes', async ({ page }) => {
   await loggedIn(page, 'mysql')
   await openPage(page, 'System')
-  await expect(page.locator('section.settings-link [data-operating="off"]')).toContainText('SETTINGS_DIALOG=false')
+  await expect(page.locator('section.system [data-operating="off"]')).toContainText('SETTINGS_DIALOG=false')
   await expect(page.getByRole('link', { name: 'Einstellungen öffnen' })).toHaveCount(0)
-  await page.goto(`${base('mysql')}/settings`)
+  await settingsDialog(page)
   await expect(page.locator('[data-operating="off"][data-reason="dialog_off"]')).toBeVisible()
   await expect(page.locator('.operating-field[data-setting]')).toHaveCount(0)
   // the energy costs are no operating setting: their group stays with the dialog off

@@ -1,3 +1,18 @@
+- 2026-12-07 **1.0.10**
+    - An orange header indicator identifies a heating system outage. A red indicator identifies a server outage. The interface shows the last readings and their original times and disables heating controls until the connection returns.
+    - Run `npm start` without a SmartGuard address to try the interface with a local simulator. The demo keeps its readings and recording key in separate volumes. Set `SMARTGUARD_URL` to connect to your controller.
+    - The README screenshots show the simulator with a fictional device identity. The screenshot command checks that it captured every image referenced by the README.
+    - The heating curve labels its horizontal outdoor temperature and vertical flow temperature. A pointer or the arrow keys select a measured pair and show both temperatures below the plot. Half-degree ticks retain their decimal places on small screens.
+    - The overview keeps charts the same size across each row. The legend below a curve shows each series and its value at the selected time. The chart menu contains the series switches, explanations and data table. The selected time and keyboard focus survive a background refresh.
+    - Rename a chart by selecting its title, move it by its handle or arrow keys, and edit its measurements in the chart menu. Custom charts support several components and separate scales for different units. Personal preferences save automatically.
+    - Give each heating or cooling circuit a personal name and choose Building or Swimming pool. The circuit pages, overview and cost report keep the technical circuit number. Pool controls distinguish the pool water target, heating-water flow temperature and sensor presence. Circuit display choices do not split energy costs.
+    - When an electric immersion heater ran without a configured power rating, the report and overview mark the known totals as incomplete and link to the power setting.
+    - When hot water is inferred from a temperature rise, a tank immersion heater running during the same ten-minute comparison makes the heat source uncertain. The total retains that electricity and discloses the amount whose use is uncertain.
+    - Energy costs show consumption and cost for the selected period, including projections. Operating states identify individual circuits. When several circuits can receive heat, the summary shows their combined amount and the circuit details show each possible cost range. Select a circuit name to see the recorded states.
+    - Series exports use format version 4 and identify the possible circuits for each shared heating or cooling interval.
+    - System uses the same gutter between cards as the overview. All display levels can reach Settings from the account menu. Server and tariff changes share one Save.
+    - Update serde_json to 1.0.157, which includes the fixes for RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+
 - 2026-12-07 **1.0.9**
     - on narrow phones the overview shows the four periods in two rows. Each button keeps its full label even with wider letters.
     - with double text size on a phone, the menu stays beside the SmartGuard name. The navigation, device status and account panels fit the window, including the language selector.

@@ -190,12 +190,46 @@ async function clickWhileLoading (page: Page, scenario: 'healthy' | 'fault' | 'c
     expect(await file.failure()).toBeNull()
     expect(JSON.parse(readFileSync(await file.path(), 'utf8')).header.selection.areas).toEqual(['log'])
     expect(starts).toBe(1)
-  await expect(page.locator('section.system > .system-heading:has(> h1) + section.export')).toHaveCount(1)
+    await expect(page.locator('section.system > h1 + section.export')).toHaveCount(1)
   } finally {
     release()
     if (pointerDown) await page.mouse.up()
   }
 }
+
+test('F34 System spaces its export and equipment panels by the same gutter as the page edges', async ({ page }) => {
+  await systemPage(page, 'postgres')
+  await expect(page.locator('.system .document dl')).toHaveCount(2)
+  await expect(page.locator('.system .recorder [data-field="last_round"]')).toBeVisible()
+  for (const width of [390, 840, 1280, 1720]) {
+    await page.setViewportSize({ width, height: 900 })
+    const gaps = await page.locator('section.system').evaluate((system) => {
+      const bounds = (selector: string) => system.querySelector(selector)!.getBoundingClientRect()
+      const exportBox = bounds('.export')
+      const identity = bounds('[data-document="system.identity"]')
+      const versions = bounds('[data-document="system.versions"]')
+      const recorder = bounds('.recorder')
+      const equipment = [identity, versions, recorder]
+      const sections = [...system.querySelectorAll(':scope > section')].map(node => node.getBoundingClientRect())
+      const gaps = [document.documentElement.clientWidth - exportBox.right, exportBox.top - bounds('h1').bottom,
+        Math.min(...equipment.map(box => box.top)) - exportBox.bottom, sections[1].top - Math.max(...equipment.map(box => box.bottom))]
+      for (let i = 2; i < sections.length; i++) gaps.push(sections[i].top - sections[i - 1].bottom)
+      for (const box of equipment) {
+        const right = equipment.filter(other => Math.abs(other.top - box.top) < 1 && other.left > box.left).sort((a, b) => a.left - b.left)[0]
+        if (right) gaps.push(right.left - box.right)
+        const below = equipment.filter(other => Math.abs(other.left - box.left) < 1 && other.top > box.top).sort((a, b) => a.top - b.top)[0]
+        if (below) gaps.push(below.top - box.bottom)
+      }
+      const choices = [...system.querySelectorAll('.export-choices label')].slice(0, 4).map(label => label.getBoundingClientRect())
+      return { edge: exportBox.left, gaps, columns: new Set(equipment.map(box => Math.round(box.left))).size,
+        choiceRows: new Set(choices.map(box => Math.round(box.top))).size }
+    })
+    expect(gaps.columns, `equipment columns at ${width}px`).toBe(width === 390 ? 1 : width === 840 ? 2 : 3)
+    expect(gaps.edge).toBeGreaterThan(0)
+    if (width === 1720) expect(gaps.choiceRows, 'all four export areas fit on a single line').toBe(1)
+    for (const gap of gaps.gaps) expect(Math.abs(gap - gaps.edge), `${width}px: gap ${gap}, page edge ${gaps.edge}`).toBeLessThan(1)
+  }
+})
 
 test('F34 the choices of the page System: nothing chosen gives an instruction and no download, CSV belongs to the time series, the button follows the selection', async ({ page }) => {
   await systemPage(page, 'mariadb')
@@ -228,9 +262,11 @@ test('F34 the choices of the page System: nothing chosen gives an instruction an
     const form = element.closest('.export-form')!
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
     const top = Array.from(element.querySelectorAll('label')).slice(0, 4).map(label => label.offsetTop)
-    return { wide: form.clientWidth > 28 * rem, top }
+    return { widthInRem: form.clientWidth / rem, top }
   })
-  if (placement.wide) {
+  if (placement.widthInRem >= 58) {
+    expect(new Set(placement.top).size).toBe(1)
+  } else if (placement.widthInRem > 28) {
     expect(placement.top[0]).toBe(placement.top[1])
     expect(placement.top[2]).toBeGreaterThan(placement.top[0])
     expect(placement.top[2]).toBe(placement.top[3])
@@ -296,12 +332,12 @@ for (const variant of ['mariadb', 'postgres'] as const) {
     const exported = JSON.parse(file.bytes.toString('utf8'))
     expect(Object.keys(exported).sort()).toEqual(['config', 'current', 'format', 'header', 'integrity', 'log', 'schema_version', 'series'])
     const header = exported.header
-    expect([exported.format, exported.schema_version, exported.integrity.complete]).toEqual(['meiertobler-ui-export', 3, true])
+    expect([exported.format, exported.schema_version, exported.integrity.complete]).toEqual(['meiertobler-ui-export', 4, true])
     expect([header.time_zone, header.utc_offset, header.database]).toEqual(['UTC', '+00:00', variant === 'postgres' ? 'PostgreSQL' : 'MariaDB or MySQL'])
     expect(header.selection).toEqual({ areas: ['current', 'series', 'log', 'config'], csv: false })
     expect(header.snapshot).toContain('REPEATABLE READ')
     expect(header.catalogue.sha256).toMatch(/^[0-9a-f]{64}$/)
-    expect(header.device_serial).toBe(10614918)
+    expect(header.device_serial).toBe(42424242)
     expect([header.retention.raw_seconds, header.retention.aggregate_seconds, header.retention.changes_seconds], 'kept without limit by default').toEqual([null, null, null])
     const areaOf = (table: string): Area => (SERIES_TABLES.includes(table) ? 'series' : LOG_TABLES.includes(table) ? 'log' : 'config')
     for (const name of tables) {
@@ -392,6 +428,7 @@ test('F34 a single area is one JSON file without the others, and the time series
   }
   expect(csvRecords(files.get('history_raw.csv')!)[0]).toEqual(['series', 't', 't_iso', 'v'])
   expect(csvRecords(files.get('energy_quarter.csv')!)[0]).toEqual(['bucket', 'bucket_iso', 'consumer', 'amount', 'amount_unit', 'covered'])
+  expect(csvRecords(files.get('energy_model_topology.csv')!)[0]).toEqual(['signature', 'since_time'])
   // the log with the time series and CSV stays in the JSON file
   await choose(page, 'log')
   const withLog = unzip((await download(page)).bytes)

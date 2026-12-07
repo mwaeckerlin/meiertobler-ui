@@ -1,6 +1,6 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { amountField, base, card, chooseLanguage, fake, loggedIn, navigation, openEditor, openMenu, overviewReady, posts, reset, settled } from './stack'
+import { amountField, base, card, chooseLanguage, chooseLevel, fake, loggedIn, navigation, openEditor, openMenu, overviewReady, posts, reset, settled } from './stack'
 import { clippedFindings, contrastFindings, overlapFindings } from './audit'
 import { helpBlocks, helpParts, helpTokens } from './help'
 
@@ -471,6 +471,7 @@ test('F3 every datapoint with a help text has an (i) button that opens it in the
   const english = dictionary('en')
   await loggedIn(page, 'live')
   // the simulator answers 1106 with 416, which takes its row away; here the device offers it
+  await chooseLevel(page, 'expert')
   await fake('status', 'POST', { unit: 'controller', id: 1106 })
   const opened = new Set<string>()
   for (const { path, kind } of helpPages) {
@@ -589,7 +590,7 @@ test('F6 F28 F32 on a phone the cards stand in one column, and a value card sets
   await page.setViewportSize({ width: 400, height: 900 })
   await loggedIn(page, 'live')
   await overviewDrawn(page)
-  await expect(page.locator('h2.board-row')).toHaveText(['Jetzt', 'Räume', 'Temperaturen', 'Leistung', 'Verdichter: Laufzeit und Schaltungen pro Tag', 'Heizkurve', 'Zustände'])
+  await expect(page.locator('h2.board-row')).toHaveText(['Jetzt', 'Temperaturen', 'Räume', 'Leistung', 'Verdichter: Laufzeit und Schaltungen pro Tag', 'Heizkurve', 'Zustände'])
   // every card of every row takes the whole width of its row: one column
   const rows = await page.locator('section.board .board-cards').evaluateAll((all) => all.map((row) => {
     const style = getComputedStyle(row)
@@ -646,9 +647,9 @@ test('F4 the model instances are grouped by model in details, and every instance
   await expect(page.locator('details.model[open]')).toHaveCount(0)
   await expect(page.locator('details.model a')).toHaveCount(63)
   await expect(page.locator('details.model a').first()).toBeHidden()
-  // the installed equipment, the recording and the configuration stand above the models
+  // The installed equipment, recording and export stand above the models.
   const models1 = (await boxOf(models.first())).y
-  for (const above of ['table.units.enabled', 'section.recorder', 'section.settings-link']) {
+  for (const above of ['table.units.enabled', 'section.recorder', 'section.export']) {
     expect((await boxOf(page.locator(above))).y, `${above} stands above the models`).toBeLessThan(models1)
   }
   for (const model of await models.all()) {

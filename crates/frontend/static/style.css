@@ -5,6 +5,13 @@
 :is(.login, .shift-page, .changes-page, .errors-page, .operating-page, .energy-page) > h1 + p { color: var(--text-quiet); column-width: 36rem; column-gap: var(--wide); }
 .energy-settings-group > h2 + p { max-inline-size: 78ch; color: var(--text-quiet); }
 
+.circuit-preferences { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: var(--gap); }
+.circuit-preferences > :is(h2, p) { grid-column: 1 / -1; margin: 0; }
+.circuit-preferences fieldset { display: grid; align-content: start; gap: var(--short); min-inline-size: 0; margin: 0; padding: var(--gap); border: var(--hairline) solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.circuit-preferences legend { max-inline-size: 100%; padding-inline: var(--close); overflow-wrap: anywhere; }
+.circuit-preferences label { display: grid; grid-template-columns: minmax(0,1fr); gap: var(--close); }
+.circuit-preferences :is(input, select) { box-sizing: border-box; min-inline-size: 0; inline-size: 100%; }
+
 /* a name or value in a narrow place breaks a long compound word at a syllable of the page language */
 th, td, fieldset.energy-group > legend { hyphens: auto; }
 
@@ -31,15 +38,15 @@ details.reason p { margin: var(--close) 0; }
 
 .loading { color: var(--text-muted); }
 
-.system { container: system / inline-size; hyphens: auto; overflow-wrap: anywhere; }
+.system { container: system / inline-size; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap); hyphens: auto; overflow-wrap: anywhere; }
 .export {
   display: grid;
   grid-template-columns: minmax(13rem, 1fr) minmax(0, 2fr);
   grid-template-areas: "intro form" "privacy form";
   grid-template-rows: max-content 1fr;
   align-items: start;
-  gap: var(--gap) var(--wide);
-  padding: clamp(var(--gap), 2vw, var(--wide));
+  gap: var(--gap);
+  padding: var(--gap);
   border: var(--hairline) solid var(--line);
   border-radius: var(--radius);
   background: var(--surface);
@@ -56,10 +63,14 @@ details.reason p { margin: var(--close) 0; }
   gap: var(--short);
 }
 /* Four data areas form two pairs until either column can no longer fit a label. */
+@container export-choices (min-width: 58rem) {
+  .export .choices { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
 @container export-choices (max-width: 28rem) {
   .export .choices { grid-template-columns: minmax(0, 1fr); }
 }
 .export .choices label {
+  box-sizing: border-box;
   align-items: center;
   min-height: 2.75rem;
   padding: var(--short) var(--control-pad-x);
@@ -107,7 +118,7 @@ main.login {
 
 /* tables; a table of a page stands on a panel, the table of a chart inside its card */
 .scroll { overflow-x: auto; }
-.scroll:has(> table.datapoints-table, > table.units, > table.changes, > table.problems, > table.energy-costs) {
+.scroll:has(> table.datapoints-table, > table.units, > table.changes, > table.problems, > table.energy-grid) {
   background: var(--surface);
   border-radius: var(--radius);
 }
@@ -161,10 +172,10 @@ tr[data-revealed] > :first-child { box-shadow: inset 0.25rem 0 0 var(--accent); 
 .reading .unit { grid-column: 3; padding-left: calc(var(--control-pad-x) + var(--hairline)); color: var(--text-quiet); }
 .reading .text { grid-column: 2 / -1; }
 .reading .note { grid-column: 2 / -1; color: var(--text-quiet); font-size: var(--size-small); }
-.stale { color: var(--text-quiet); font-size: var(--size-small); margin: var(--close) 0 0; }
-.stale .read-at { font-variant-numeric: tabular-nums; }
-.stale .read-at::before { content: "("; }
-.stale .read-at::after { content: ")."; }
+.read-at { color: var(--text-quiet); font-size: var(--size-small); font-variant-numeric: tabular-nums; }
+.reported .read-at, .unit > .read-at { display: block; }
+.unit > .read-at { margin-block-end: calc(var(--gap) / 2); }
+.reading[data-state="stale"] { --state: var(--state-quiet); }
 
 .editor { display: flex; flex-wrap: wrap; align-items: center; gap: var(--short); margin-top: var(--close); }
 .confirm { background: var(--wash-info); border-radius: var(--radius-control); padding: var(--short) 0.75rem; }
@@ -195,6 +206,8 @@ nav.pages > span { color: var(--text-quiet); font-size: var(--size-small); }
 
 /* settings: the groups side by side as far as the width allows, each a panel */
 .operating { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: var(--long) var(--gap); align-items: start; margin: var(--gap) 0; }
+.operating-page { overflow-wrap: anywhere; hyphens: auto; }
+.operating-page :is(button, input, select, a.button) { min-inline-size: 0; max-inline-size: 100%; }
 .operating-group h2 { margin: 0 0 var(--short); }
 /* a group is one panel; its fields are lines of the form (ui-kit `.form-row`) without a frame of
    their own; a value stored in the dialog has an accent bar at its start */
@@ -273,8 +286,8 @@ fieldset.range button { padding: 0.25rem 0.625rem; font-size: var(--size-small);
 /* Overview controls occupy one band. The readings below remain independent of the selected
    history range, apart from the outdoor minimum and maximum. */
 /* Live readings elsewhere on a tall overview must not scroll a pressed chart control out from under the pointer. */
-html:has(.overview .chart summary:active) { overflow-anchor: none; }
-.overview .slot[data-chart-press]::before { content: ""; flex: 0 0 var(--press-height); }
+html:has(.overview .slot[data-chart-press]) { overflow-anchor: none; }
+.overview .slot[data-chart-press]::before { content: ""; grid-area: 1 / 1; block-size: var(--press-height); }
 .overview .slot[data-chart-press] > :is(.chart-frame, .chart) {
   position: absolute;
   left: var(--press-left);
@@ -317,30 +330,86 @@ html:has(.overview .chart summary:active) { overflow-anchor: none; }
 }
 .overview .board-row::after { content: ""; flex: 1; border-block-start: var(--hairline) solid var(--line); }
 
-/* The current readings form one instrument panel. Card sizes and arrangement remain editable. */
-.overview .board-cards[data-row="now"] {
-  gap: var(--hairline);
-  padding: var(--hairline);
-  background: var(--line-strong);
-  border-radius: var(--radius);
-  box-shadow: var(--elevation-rest);
+/* Four current readings fit beside the same gutters used for the room cards. */
+.overview .board-cards[data-row="now"] > .slot[data-size="s"] { flex-basis: calc((100% - 3 * var(--gap)) / 4); }
+.overview .board-cards[data-row="now"] > .slot[data-size="m"] { flex-basis: calc((100% - var(--gap)) / 2); }
+
+/* Each medium chart spans two tracks. Incomplete rows keep the same axes as full rows. */
+.overview { position: relative; container: overview-page / inline-size; }
+.overview .board {
+  display: grid;
+  gap: var(--gap);
+  grid-template-columns: repeat(var(--chart-tracks, 2), minmax(0, 1fr));
 }
-.overview .board-cards[data-row="now"] > .slot[data-size="s"] { flex-basis: calc(25% - var(--short)); }
-.overview .board-cards[data-row="now"] > .slot[data-size="m"] { flex-basis: calc(50% - var(--short)); }
+.overview .board > * { min-inline-size: 0; grid-column: 1 / -1; }
+.overview .board-group {
+  display: grid;
+  grid-template-columns: subgrid;
+  align-content: start;
+}
+.overview .board-group > * { grid-column: 1 / -1; min-inline-size: 0; }
+.overview .board-group-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--short) var(--gap); margin-block-end: var(--short); }
+.overview .board-group-head h2 { flex: 1 1 auto; min-inline-size: 0; overflow-wrap: anywhere; hyphens: auto; margin: 0; }
+.chart-add { display: inline-flex; align-items: center; max-inline-size: 100%; overflow-wrap: anywhere; font-size: var(--size-small); }
+.board .slot[data-plot] { display: grid; grid-template: auto / minmax(0, 1fr); align-content: start; }
+.slot[data-plot] > :is(.chart-frame, .chart, .chart-grip, .chart-rename) { grid-area: 1 / 1; }
+.chart-grip {
+  z-index: 1;
+  place-self: start end;
+  margin: var(--short);
+  display: grid;
+  place-items: center;
+  inline-size: 2.75rem;
+  block-size: 2.75rem;
+  min-inline-size: 0;
+  padding: 0;
+  color: var(--text-quiet);
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  cursor: grab;
+  touch-action: none;
+}
+.chart-grip svg { inline-size: 1rem; block-size: 1.25rem; }
+.chart-grip:is(:hover, :focus-visible) { color: var(--accent-strong); background: var(--hover); }
+.slot[data-dragging] .chart-grip { cursor: grabbing; }
+.slot[data-drop-target] { outline: calc(2 * var(--hairline)) solid var(--accent); border-radius: var(--radius); }
+.slot[data-drop-target="before"] { box-shadow: calc(-1 * var(--close)) 0 var(--accent); }
+.slot[data-drop-target="after"] { box-shadow: var(--close) 0 var(--accent); }
+.chart-rename {
+  position: relative; z-index: 2; align-self: start; display: flex;
+  margin: var(--short); margin-inline-end: 6.5rem; min-inline-size: 0;
+  background: var(--surface); border-radius: var(--radius);
+}
+.chart-rename input { flex: 1 0 100%; inline-size: 100%; min-inline-size: 0; box-sizing: border-box; }
+.overview .board-cards[data-row]:not([data-row="now"], [data-row="rooms"]) {
+  display: grid;
+  grid-template-columns: subgrid;
+}
+.overview .board-cards > [data-size="m"] { grid-column: span 2; }
+.overview .board-cards > [data-size="l"] { grid-column: 1 / -1; }
+/* Add a column when each plot still has about 20rem, including its labels. */
+@container overview-page (min-width: 41rem) {
+  .overview .board { --chart-tracks: 4; }
+  /* Adjacent groups of only one or two charts can share a line. A full-width choice wins. */
+  .overview .board-group:is([data-group="power"], [data-group="compressor"], [data-group="curve"], [data-group="custom"]):not(:has(.slot[data-size="l"])) {
+    grid-column: span min(var(--group-tracks), var(--chart-tracks));
+  }
+}
+@container overview-page (min-width: 63rem) { .overview .board { --chart-tracks: 6; } }
+@container overview-page (min-width: 84rem) { .overview .board { --chart-tracks: 8; } }
+@container overview-page (min-width: 104rem) { .overview .board { --chart-tracks: 10; } }
 .overview .slot:has(> article.card) { container: metric-card / inline-size; }
 .overview .slot > article.card {
   --metric-ink: var(--accent);
   padding: var(--gap);
   background: var(--surface);
+  border: var(--hairline) solid var(--line);
+  box-shadow: var(--elevation-rest);
 }
 .overview .slot[data-card="hot_water"] > article { --metric-ink: color-mix(in oklab, var(--series-2) 60%, var(--text)); }
 .overview .slot[data-card="cost"] > article { --metric-ink: color-mix(in oklab, var(--series-7) 65%, var(--text)); }
 .overview .slot > article.pump { --metric-ink: color-mix(in oklab, var(--series-3) 60%, var(--text)); }
-.overview .slot > article.circuit, .overview .slot > article.grid {
-  border: var(--hairline) solid var(--line);
-  box-shadow: var(--elevation-rest);
-}
-.overview .board-cards[data-row="now"] .card { border-radius: var(--radius-control); }
 .overview .card > header { position: relative; gap: var(--short); min-block-size: 2.5rem; margin: 0; }
 .metric-symbol {
   display: inline-grid;
@@ -365,6 +434,7 @@ html:has(.overview .chart summary:active) { overflow-anchor: none; }
 .overview .metric-quantity { white-space: nowrap; overflow-wrap: normal; }
 .overview .metric-unit { color: var(--text-quiet); font-size: var(--size-small); font-weight: 400; padding-inline-start: .15em; }
 .overview .card.figure .context { margin: 0; }
+.overview .card.figure .actions { grid-column: 1 / -1; margin: var(--short) 0 0; font-size: var(--size-small); }
 .overview .card dl { grid-template-columns: minmax(0, 1fr); gap: 0; margin-top: var(--short); }
 .overview .metric-pair { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(60%); gap: var(--short); align-items: baseline; padding-block: var(--close); }
 .overview .metric-pair + .metric-pair { border-block-start: var(--hairline) solid var(--line); }
@@ -383,8 +453,8 @@ html:has(.overview .chart summary:active) { overflow-anchor: none; }
   .overview .card.grid dl { margin: 0; }
 }
 /* Two compact columns precede the single mobile column. */
-@media (max-width: 70rem) {
-  .overview .board-cards[data-row="now"] > .slot[data-size="s"] { flex-basis: calc(50% - var(--short)); }
+@container overview-page (max-width: 68rem) {
+  .overview .board-cards[data-row="now"] > .slot[data-size="s"] { flex-basis: calc((100% - var(--gap)) / 2); }
 }
 /* Arrange the heading by its own space at the reader's chosen text size. */
 @container overview-controls (max-width: 52rem) {
@@ -393,8 +463,9 @@ html:has(.overview .chart summary:active) { overflow-anchor: none; }
   .overview .page-head .source { grid-area: 2 / 1 / 3 / -1; }
   .overview .range { grid-area: 3 / 1 / 4 / -1; justify-self: start; margin-top: var(--short); }
 }
-@media (max-width: 36rem) {
+@container overview-page (max-width: 34rem) {
   .overview .board-cards[data-row="now"] > .slot[data-size] { flex-basis: 100%; }
+  .overview .board-cards > [data-size="s"] { grid-column: 1 / -1; }
   .overview .card.figure { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: var(--short); }
   .overview .card.figure > header { grid-column: 1; }
   .overview .card.figure .value { grid-column: 2; grid-row: 1; margin: 0; text-align: end; }
@@ -438,23 +509,29 @@ html:has(.overview .chart summary:active) { overflow-anchor: none; }
   .overview .customize-label { display: inline; }
 }
 @media print {
+  .chart-grip, .chart-add, .chart-rename { display: none; }
   .overview .slot > article.card { break-inside: avoid; box-shadow: none; }
-  .overview .board-cards[data-row="now"] { box-shadow: none; background: transparent; }
-  .overview .board-cards[data-row="now"] article { border: var(--hairline) solid var(--line); }
 }
 
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 30rem), 1fr)); gap: var(--gap); }
 
-/* system page: key and value lists on panels, the models in one list */
-.system-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--short) var(--gap); margin-block-end: var(--gap); }
-.system-heading h1, .system-heading .message { margin: 0; }
-.system-heading .settings-link { min-inline-size: 0; }
-.system-heading .button { max-inline-size: 100%; white-space: normal; }
+/* The two short lists of device details share a column beside the recording status on tablets. */
+.system > h1 { margin: 0; }
+.system-facts { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap); }
+@container system (min-width: 44rem) {
+  .system-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .system-facts .recorder { grid-column: 2; grid-row: 1 / span 2; }
+}
+@container system (min-width: 64rem) {
+  .system-facts { grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.5fr); }
+  .system-facts .recorder { grid-area: auto; }
+}
 .system dl, .energy-projection dl { display: grid; grid-template-columns: fit-content(50%) minmax(0, 1fr); gap: var(--close) var(--gap); margin: 0; }
 .system dt { color: var(--text-quiet); }
 .system dd, .energy-projection dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.system .document, .system section.recorder dl { background: var(--surface); border-radius: var(--radius); padding: var(--gap); }
-.system .document h2 { margin: 0 0 var(--short); }
+.system-facts > section, .system > section:not(.export) { background: var(--surface); border-radius: var(--radius); padding: var(--gap); min-inline-size: 0; }
+.system section > h2 { margin: 0 0 var(--short); }
+.system section > :last-child { margin-block-end: 0; }
 .system section > h3 { margin: var(--long) 0 var(--short); }
 .models { list-style: none; margin: 0; padding: 0; background: var(--surface); border-radius: var(--radius); }
 .models > li + li { border-top: var(--hairline) solid var(--line); }
@@ -463,22 +540,71 @@ details.model summary { cursor: pointer; }
 .instances { display: flex; flex-wrap: wrap; gap: var(--close) 0.75rem; list-style: none; margin: var(--short) 0 var(--close); padding: 0; }
 
 /* energy costs: the report, and the tariff periods of the settings each on a panel */
+.energy-page { container: energy-page / inline-size; overflow-wrap: anywhere; hyphens: auto; }
+@container energy-page (max-width: 24rem) {
+  .energy-toolbar fieldset.range { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .energy-toolbar fieldset.range button { white-space: normal; min-inline-size: 0; overflow-wrap: anywhere; }
+}
 .energy-toolbar { margin: var(--short) 0 var(--gap); }
 .energy-picker { display: flex; flex-wrap: wrap; align-items: end; gap: var(--short); }
-.energy-picker .field { display: grid; gap: var(--close); }
+.energy-picker .field { display: grid; grid-template-columns: minmax(0, 1fr); min-inline-size: 0; max-inline-size: 100%; gap: var(--close); }
+.energy-picker input { box-sizing: border-box; min-inline-size: 0; max-inline-size: 100%; }
 .energy-picker .field > span { color: var(--text-quiet); font-size: var(--size-small); }
 .energy-coverage { display: grid; gap: var(--close); color: var(--text-quiet); font-size: var(--size-small); margin: var(--short) 0; }
 .energy-coverage p { margin: 0; }
+.energy-circuit-history { margin-block: var(--short); }
+.energy-circuit-history summary { width: fit-content; max-width: 100%; }
+.circuit-history-table { width: 100%; margin-top: var(--short); table-layout: fixed; }
+.circuit-history-table caption { text-align: start; color: var(--text-quiet); }
+.circuit-history-table th, .circuit-history-table td { text-align: start; vertical-align: top; }
+.circuit-state-list { margin: 0; padding-inline-start: 1.2em; }
+.circuit-bounds-list { display: grid; grid-template-columns: fit-content(45%) minmax(0, 1fr); align-items: baseline; gap: var(--short) var(--gap); }
+.circuit-bounds-list dt { font-weight: 600; }
+.circuit-bounds-list dd { margin: 0; font-variant-numeric: tabular-nums; }
+.circuit-bounds-list .note { display: block; }
+.energy-amount .note { display: block; white-space: normal; overflow-wrap: anywhere; }
+@container energy-page (max-width: 30em) {
+  .circuit-bounds-list { display: block; }
+  .circuit-bounds-list dd { margin-block-end: var(--short); }
+}
 .energy-projection { display: grid; gap: var(--close); }
 .energy-projection p { margin: 0; }
-table.energy-costs { min-width: max-content; }
-table.energy-costs caption { caption-side: top; text-align: start; color: var(--text-quiet); font-size: var(--size-small); padding-bottom: var(--close); }
-table.energy-costs .num { text-align: right; font-variant-numeric: tabular-nums; }
-table.energy-costs tfoot th, table.energy-costs tfoot td { font-weight: 600; border-top: 0.125rem solid var(--line-strong); border-bottom: 0; }
-table.energy-costs tbody th { font-weight: 400; }
-table.energy-costs .note { display: block; color: var(--text-quiet); font-size: var(--size-small); }
-table.energy-costs [data-state="unassigned"] { color: var(--text-quiet); font-size: var(--size-small); }
+table.energy-grid { table-layout: fixed; }
+table.energy-grid :is(thead, tbody, tfoot) th:first-child { width: 24%; }
+.energy-model-label { display: block; margin-block-start: var(--close); color: var(--text-quiet); font-size: var(--size-small); font-weight: 500; }
+table.energy-grid caption { caption-side: top; text-align: start; color: var(--text-quiet); font-size: var(--size-small); padding-bottom: var(--close); }
+.energy-group { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--close) var(--short); width: 100%; box-sizing: border-box; margin-block-start: var(--short); padding: var(--short); background: var(--surface); border-inline-start: 0.2rem solid var(--accent); color: var(--text); }
+.energy-group .group-amount { font-variant-numeric: tabular-nums; }
+.energy-group [data-field$="_share"] { color: var(--text-quiet); }
+.energy-group [data-field="kwh"], .energy-group [data-field="chf"] { font-weight: 600; }
+.energy-group .note { flex-basis: 100%; }
+.energy-breakdown { margin-block: var(--short); }
+table.energy-grid .num { text-align: right; font-variant-numeric: tabular-nums; }
+table.energy-grid tfoot th, table.energy-grid tfoot td { font-weight: 600; border-top: 0.125rem solid var(--line-strong); border-bottom: 0; }
+table.energy-grid tbody th { font-weight: 400; }
+table.energy-grid .note { display: block; color: var(--text-quiet); font-size: var(--size-small); }
+table.energy-grid [data-state="unassigned"] { color: var(--text-quiet); font-size: var(--size-small); }
 .energy-page > .grid { margin-top: var(--gap); }
+@media screen {
+  @container energy-page (max-width: 65rem) {
+    .scroll:has(> table.energy-grid) { overflow: visible; }
+    table.energy-grid { display: block; width: 100%; }
+    table.energy-grid caption { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--short); padding: var(--short) 0.75rem; }
+    table.energy-grid thead { position: absolute; inline-size: var(--hairline); block-size: var(--hairline); overflow: hidden; clip-path: inset(50%); }
+    table.energy-grid :is(tbody, tfoot) { display: block; }
+    table.energy-grid tr[data-consumer] { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(8rem, 100%), 1fr)); align-items: start; gap: var(--short) var(--gap); padding: var(--gap) 0.75rem; border-block-start: var(--hairline) solid var(--line); }
+    table.energy-grid tr[data-consumer] > :is(td, th) { width: auto; min-width: 0; padding: 0; border: 0; text-align: start; }
+    table.energy-grid tr[data-consumer] > th { order: -3; grid-column: 1/-1; font-weight: 600; }
+    table.energy-grid tr[data-consumer] > td { display: none; font-size: var(--size-small); }
+    table.energy-grid tr[data-consumer] > td[data-field],
+    table.energy-grid tr[data-consumer] > td:is([data-field="kwh"],[data-field="chf"]) { display: flex; flex-direction: column; gap: var(--close); }
+    table.energy-grid tr > td[data-field="chf"] { order: -2; }
+    table.energy-grid tr > td[data-field="kwh"] { order: -1; }
+    table.energy-grid td[data-label]::before { content: attr(data-label); color: var(--text-quiet); font-size: var(--size-small); }
+    table.energy-grid td:is([data-field="chf"],[data-field="kwh"]) > .energy-amount { font-size: 1.125rem; font-weight: 600; }
+    table.energy-grid .energy-amount { overflow-wrap: break-word; hyphens: none; }
+  }
+}
 .energy-method { color: var(--text-quiet); column-width: 36rem; column-gap: var(--wide); }
 .energy-method > * { break-inside: avoid; }
 .energy-method h2 { color: var(--text); column-span: all; }
@@ -583,16 +709,16 @@ fieldset.energy-group, fieldset.energy-period[data-section] { container-type: in
 /* Paper has no horizontal scroll control: each consumer keeps its named values below its name. */
 @media print {
   table.units { min-width: 0; }
-  .scroll:has(> table.energy-costs) { overflow: visible; }
-  table.energy-costs { display: block; min-width: 0; }
-  table.energy-costs :is(caption, tbody, tfoot, tr, th, td) { display: block; }
-  table.energy-costs thead { display: none; }
-  table.energy-costs tr { break-inside: avoid; padding: var(--short) 0.75rem; border-bottom: var(--hairline) solid var(--line); }
-  table.energy-costs :is(tbody, tfoot) :is(th, td) { padding: var(--close) 0; border: 0; text-align: start; }
-  table.energy-costs tbody th { font-weight: 600; }
-  table.energy-costs td.num { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: var(--short); }
-  table.energy-costs td:not([data-field]) { display: none; }
-  table.energy-costs td[data-label]::before { content: attr(data-label) ": "; color: var(--text-quiet); }
-  table.energy-costs .energy-amount { grid-column: 2; text-align: end; overflow-wrap: normal; hyphens: none; }
-  table.energy-costs .energy-amount .partial { display: block; color: var(--text-quiet); font-size: var(--size-small); }
+  .scroll:has(> table.energy-grid) { overflow: visible; }
+  table.energy-grid { display: block; min-width: 0; }
+  table.energy-grid :is(caption, tbody, tfoot, tr, th, td) { display: block; }
+  table.energy-grid thead { display: none; }
+  table.energy-grid tr { break-inside: avoid; padding: var(--short) 0.75rem; border-bottom: var(--hairline) solid var(--line); }
+  table.energy-grid :is(tbody, tfoot) :is(th, td) { padding: var(--close) 0; border: 0; text-align: start; }
+  table.energy-grid tbody th { font-weight: 600; }
+  table.energy-grid td.num { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: var(--short); }
+  table.energy-grid td:not([data-field]) { display: none; }
+  table.energy-grid td[data-label]::before { content: attr(data-label) ": "; color: var(--text-quiet); }
+  table.energy-grid .energy-amount { grid-column: 2; text-align: end; overflow-wrap: normal; hyphens: none; }
+  table.energy-grid .energy-amount .partial { display: block; color: var(--text-quiet); font-size: var(--size-small); }
 }

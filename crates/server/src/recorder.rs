@@ -555,7 +555,12 @@ pub struct Point {
 pub struct History {
     pub resolution: Resolution,
     pub series: BTreeMap<String, Vec<Point>>,
+    /// Series with uncovered intervals in a request for complete intervals, before thinning.
+    pub incomplete: std::collections::BTreeSet<String>,
 }
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum QuarterData { Energy, Chart, WholeIntervals }
 
 fn average(group: &[Point]) -> Point {
     let n = group.len() as f64;
@@ -966,6 +971,16 @@ impl Store {
         max_points: usize,
         timing: &Timing,
     ) -> Result<History, StoreError> {
+        self.history_in_window(series, from, to, now, raw_retention, max_points, timing, false).await
+    }
+
+    /// Whole intervals uses an exclusive end. Filter before reducing the number of points so
+    /// neither a neighbouring quarter nor an overlapping historical run colours the report.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn history_in_window(
+        &self, series: &[String], from: i64, to: i64, now: i64, raw_retention: Option<Duration>,
+        max_points: usize, timing: &Timing, whole_intervals: bool,
+    ) -> Result<History, StoreError> {
         let span = to.saturating_sub(from);
         let raw = span <= RAW_RANGE && raw_retention.is_none_or(|r| from >= now.saturating_sub(seconds(r)));
         let timings = self.timings(*timing);
@@ -973,16 +988,32 @@ impl Store {
         let mut connection = self.pool.acquire().await?;
         let aggregated_until = self.aggregated_until(&mut *connection).await?;
         let mut result = BTreeMap::new();
+        let mut incomplete = std::collections::BTreeSet::new();
         for key in series {
             let points = if raw {
                 let samples = self.series_samples(&mut *connection, key, from.saturating_sub(hold), to.saturating_add(hold + 1)).await?;
-                held_points(&samples, &timings, from, to, now).into_iter().map(|(t, v)| Point { t, v, min: None, max: None }).collect()
+                let end = if whole_intervals { to.saturating_sub(1) } else { to };
+                if whole_intervals && from < to {
+                    // A series can begin late or expire in silence without an explicit null.
+                    let mut covered_until = from;
+                    for (i, (t, v)) in samples.iter().enumerate().take_while(|(_, (t, _))| *t < to) {
+                        if v.is_none() { continue }
+                        let until = timings.held_until(*t, samples.get(i + 1).map(|s| s.0), now);
+                        if until <= from { continue }
+                        if *t > covered_until { break }
+                        covered_until = covered_until.max(until);
+                    }
+                    if covered_until < to { incomplete.insert(key.clone()); }
+                }
+                held_points(&samples, &timings, from, end, now).into_iter().map(|(t, v)| Point { t, v, min: None, max: None }).collect()
             } else {
-                self.quarter_points(&mut *connection, key, from, to, now, aggregated_until, &timings, true).await?
+                let mode = if whole_intervals { QuarterData::WholeIntervals } else { QuarterData::Chart };
+                self.quarter_points(&mut *connection, key, from, to, now, aggregated_until, &timings, mode).await?
             };
+            if whole_intervals && points.iter().any(|p| p.v.is_none()) { incomplete.insert(key.clone()); }
             result.insert(key.clone(), thin(points, max_points));
         }
-        Ok(History { resolution: if raw { Resolution::Raw } else { Resolution::Aggregate }, series: result })
+        Ok(History { resolution: if raw { Resolution::Raw } else { Resolution::Aggregate }, series: result, incomplete })
     }
 
     /// The quarters before the aggregation watermark come from storage, newer ones from raw samples.
@@ -998,7 +1029,7 @@ impl Store {
         now: i64,
         aggregated_until: i64,
         timings: &Timings,
-        chart: bool,
+        mode: QuarterData,
     ) -> Result<Vec<Point>, StoreError> {
         let stored = statement!(self, "SELECT bucket, vavg, vmin, vmax, coverage_runs FROM history_aggregate WHERE series = ? AND bucket >= ? AND bucket <= ? AND bucket < ? ORDER BY bucket")
             .bind(key.to_owned())
@@ -1008,8 +1039,11 @@ impl Store {
             .fetch_all(&mut *connection)
             .await?;
         let mut points = Vec::new();
-        let mut last_end = None;
+        let chart = mode != QuarterData::Energy;
+        let whole = mode == QuarterData::WholeIntervals;
+        let mut last_end = whole.then_some(from);
         let mut add = |start: i64, end: i64, value: Option<f64>, min, max| {
+            if whole && (start < from || end > to) { return }
             if chart && value.is_some() && let Some(t) = last_end.filter(|previous| *previous < start) {
                 points.push(Point { t, v: None, min: None, max: None });
             }
@@ -1033,10 +1067,14 @@ impl Store {
             bucket(row.try_get::<i64, _>(0)?, row.try_get(1)?, row.try_get(2)?, row.try_get(3)?, &runs);
         }
         let hold = timings.longest_hold();
-        let recent_from = aggregated_until.max(from.saturating_sub(BUCKET));
+        let recent_from = aggregated_until.max(if whole { from } else { from.saturating_sub(BUCKET) });
+        let recent_to = if whole { to } else { to.saturating_add(1) };
         let samples = self.series_samples(&mut *connection, key, recent_from.saturating_sub(hold), to.saturating_add(hold + 1)).await?;
-        for b in buckets(&samples, timings, BUCKET, recent_from, to.saturating_add(1), now) {
+        for b in buckets(&samples, timings, BUCKET, recent_from, recent_to, now) {
             bucket(b.bucket, b.avg, b.min, b.max, &b.runs);
+        }
+        if whole && let Some(t) = last_end.filter(|last| *last < to) {
+            points.push(Point { t, v: None, min: None, max: None });
         }
         Ok(points)
     }

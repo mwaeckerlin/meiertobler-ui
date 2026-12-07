@@ -5,7 +5,7 @@ use crate::state::{
     Failure, SessionInfo, UnitConfig, auth_mode, get, load_units, login_reason, post, set_login_reason, set_session, t, tf,
     unit_path, units, url,
 };
-use crate::widgets::{DatapointRow, ErrorBox};
+use crate::widgets::{DatapointRow, ErrorBox, read_time};
 use catalogue::{Catalogue, DataType, Datapoint, Unit};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -125,9 +125,15 @@ pub fn UnitView(unit: Unit) -> impl IntoView {
             crate::widgets::reveal_datapoint(id);
         }
     });
-    spawn_local(async move {
-        let result = get::<UnitConfig>(&format!("{}/config", unit_path(unit))).await;
-        let _ = config.try_set(Some(result));
+    on_connection_restored(move || {
+        refresh.update(|n| *n += 1);
+    });
+    Effect::new(move |_| {
+        let requested = refresh.get();
+        spawn_local(async move {
+            let result = get::<UnitConfig>(&format!("{}/config", unit_path(unit))).await;
+            if refresh.try_get_untracked() == Some(requested) { let _ = config.try_set(Some(result)); }
+        });
     });
     // the last change of every setting, read again after each write and each refresh
     let latest = RwSignal::new(None::<crate::state::ChangesAnswer>);
@@ -142,10 +148,10 @@ pub fn UnitView(unit: Unit) -> impl IntoView {
         });
     });
     let groups = ["group.readings", "group.states", "group.settings"];
-    let tables = groups
+    let tables = move || groups
         .into_iter()
         .filter_map(|group| {
-            let datapoints: Vec<&'static Datapoint> = catalogue.datapoints_of(unit).filter(|dp| group_of(dp) == group).collect();
+            let datapoints: Vec<&'static Datapoint> = catalogue.datapoints_of(unit).filter(|dp| group_of(dp) == group && crate::circuit_preferences::visible(unit, dp.id)).collect();
             if datapoints.is_empty() {
                 return None;
             }
@@ -191,6 +197,7 @@ pub fn UnitView(unit: Unit) -> impl IntoView {
                 <p class="message config" data-state=state data-enabled=c.enabled.to_string()>
                     {ui_kit::text::abbreviated(&tf("unit.config", &[("label", label), ("state", text)]))}
                 </p>
+                {read_time(&format!("{}/config", unit_path(unit)))}
             }
             .into_any()
         }
@@ -243,13 +250,28 @@ fn document_rows(value: &Value) -> Vec<(String, String)> {
     }
 }
 
+/// A returning server may have newer readings even while the heating system is still offline.
+pub(crate) fn on_connection_restored(f: impl Fn() + 'static) {
+    use crate::state::OfflineTarget;
+    let link = Memo::new(move |_| crate::state::offline_target());
+    Effect::new(move |previous: Option<Option<OfflineTarget>>| {
+        let current = link.get();
+        if matches!((previous.flatten(), current), (Some(_), None) | (Some(OfflineTarget::Backend), Some(OfflineTarget::Device))) {
+            f();
+        }
+        current
+    });
+}
+
 #[component]
 fn Document(title: &'static str, url: &'static str) -> impl IntoView {
     let answer = RwSignal::new(None::<Result<Value, Failure>>);
-    spawn_local(async move {
+    let load = move || spawn_local(async move {
         let result = get::<Value>(url).await;
         let _ = answer.try_set(Some(result));
     });
+    load();
+    on_connection_restored(load);
     view! {
         <section class="document" data-document=title>
             <h2>{move || t(title)}</h2>
@@ -266,6 +288,7 @@ fn Document(title: &'static str, url: &'static str) -> impl IntoView {
                             })
                             .collect_view()}
                     </dl>
+                    {move || read_time(url)}
                 }
                 .into_any(),
             }}
@@ -333,40 +356,40 @@ fn RecorderPanel(info: RwSignal<Option<Result<RecorderInfo, Failure>>>) -> impl 
                     .into_any()
                 }
             }}
+            <OperatingNotice />
         </section>
     }
 }
 
-/// The way to the settings dialog, or why it is off.
+/// Explains when the installation disables changes to the server settings.
 #[component]
-fn SettingsLink() -> impl IntoView {
+fn OperatingNotice() -> impl IntoView {
     let info = RwSignal::new(None::<Result<crate::operating::OperatingAnswer, Failure>>);
-    spawn_local(async move {
+    let load = move || spawn_local(async move {
         let result = get::<crate::operating::OperatingAnswer>("/api/operating").await;
         let _ = info.try_set(Some(result));
     });
-    view! {
-        <section class="settings-link" aria-label=move || t("operating.title")>
-            {move || match info.get() {
-                None => view! { <button type="button" class="button" disabled>{t("operating.open")}</button> }.into_any(),
-                Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
-                Some(Ok(a)) if a.enabled => view! { <a class="button" href=url(&format!("settings?{}", crate::operating::SHOW_ALL))>{t("operating.open")}</a> }.into_any(),
-                Some(Ok(a)) => {
-                    let reason = a.reason.unwrap_or_default();
-                    view! { <p class="message info" data-operating="off" data-reason=reason.clone()>{t(&format!("operating.off_{reason}"))}</p> }.into_any()
-                }
-            }}
-        </section>
+    load();
+    on_connection_restored(load);
+    move || match info.get()? {
+        Err(failure) => Some(view! { <ErrorBox failure=failure /> }.into_any()),
+        Ok(answer) if !answer.enabled => {
+            let reason = answer.reason.unwrap_or_default();
+            Some(view! { <p class="message info" data-operating="off" data-reason=reason.clone()>{t(&format!("operating.off_{reason}"))}</p> }.into_any())
+        }
+        Ok(_) => None,
     }
 }
 
 #[component]
 pub fn SystemPage() -> impl IntoView {
     let recorder = RwSignal::new(None::<Result<RecorderInfo, Failure>>);
-    spawn_local(async move {
+    let load = move || spawn_local(async move {
         let result = get::<RecorderInfo>("/api/recorder").await;
         let _ = recorder.try_set(Some(result));
     });
+    load();
+    on_connection_restored(load);
     let catalogue = Catalogue::embedded();
     let unit_list = move || match units() {
         None => view! { <p class="message info" role="status">{t("system.units_loading")}</p> }.into_any(),
@@ -380,6 +403,8 @@ pub fn SystemPage() -> impl IntoView {
                         t(if c.enabled { "unit.enabled" } else { "unit.disabled" }),
                         if c.enabled { "success" } else { "warning" },
                     ),
+                    (None, Some(e)) if crate::state::offline_target().is_some() && Failure::from(e.clone()).is_connection_loss() =>
+                        (String::new(), t("value.no_reading"), "unavailable"),
                     (None, Some(e)) => (String::new(), crate::format::failure_text(&Failure::from(e.clone())), "error"),
                     (None, None) => (String::new(), String::new(), "info"),
                 };
@@ -449,19 +474,17 @@ pub fn SystemPage() -> impl IntoView {
         .collect_view();
     view! {
         <section class="system">
-            <div class="system-heading">
-                <h1>{move || t("system.title")}</h1>
-                <SettingsLink />
-            </div>
+            <h1>{move || t("system.title")}</h1>
             <crate::export::ExportPanel database=Signal::derive(move || recorder.get().and_then(Result::ok).map(|r| r.active)) />
-            <div class="grid">
+            <div class="system-facts">
                 <Document title="system.identity" url="/api/device/identity" />
                 <Document title="system.versions" url="/api/device/versions" />
+                <RecorderPanel info=recorder />
             </div>
-            <RecorderPanel info=recorder />
             <section>
                 <h2>{move || t("system.units")}</h2>
                 <button type="button" class="refresh" on:click=move |_| load_units(true)>{move || t("system.units_reload")}</button>
+                {move || read_time("/api/units")}
                 {unit_list}
             </section>
             <section>

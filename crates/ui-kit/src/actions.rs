@@ -61,6 +61,7 @@ pub fn ActionButton(
     expanded: Signal<bool>,
     on_click: Callback<()>,
     #[prop(optional)] anchor: Option<NodeRef<html::Button>>,
+    #[prop(optional)] disabled: Option<Signal<bool>>,
 ) -> impl IntoView {
     let anchor = anchor.unwrap_or_else(NodeRef::new);
     let id = tip_id();
@@ -71,6 +72,7 @@ pub fn ActionButton(
             class="action"
             data-action=action
             node_ref=anchor
+            disabled=move || disabled.is_some_and(|signal| signal.get())
             aria-label=move || label.get()
             aria-describedby=described
             aria-expanded=move || expanded.get().to_string()

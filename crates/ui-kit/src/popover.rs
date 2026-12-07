@@ -69,12 +69,13 @@ pub fn Popover(
     on_dismiss: Callback<()>,
     label: Signal<String>,
     closable: Signal<bool>,
-    children: ChildrenFn,
+    #[prop(optional)] top_layer: bool,
+    children: Children,
 ) -> impl IntoView {
     let panel = NodeRef::<html::Div>::new();
     let body = NodeRef::<html::Div>::new();
     let place_now = move || {
-        if let (Some(anchor), Some(panel)) = (anchor.get_untracked(), panel.get_untracked()) {
+        if let (Some(anchor), Some(panel)) = (anchor.try_get_untracked().flatten(), panel.try_get_untracked().flatten()) {
             place(&anchor, &panel);
         }
     };
@@ -101,13 +102,17 @@ pub fn Popover(
     });
     Effect::new(move |was_open: Option<bool>| {
         let is_open = open.get();
+        if top_layer && let Some(panel) = panel.get() {
+            if is_open { let _ = panel.show_popover(); } else { let _ = panel.hide_popover(); }
+        }
         if is_open {
             // after the panel is shown and before it is painted
             request_animation_frame(move || {
+                if open.try_get_untracked() != Some(true) { return; }
                 place_now();
                 if was_open != Some(true) {
                     let target = panel
-                        .get_untracked()
+                        .try_get_untracked().flatten()
                         .and_then(|p| p.query_selector("[data-popover-focus]").ok().flatten())
                         .and_then(|e| e.dyn_into::<HtmlElement>().ok());
                     if let Some(target) = target {
@@ -145,6 +150,21 @@ pub fn Popover(
             place_now();
         }
     });
+    // The browser otherwise paints the top layer across the printed pages, on top of the report.
+    let print_events = top_layer.then(|| {
+        let before = window_event_listener(ev::Custom::<ev::Event>::new("beforeprint"), move |_| {
+            if open.try_get_untracked() == Some(true) && let Some(element) = panel.try_get_untracked().flatten() {
+                let _ = element.remove_attribute("popover");
+            }
+        });
+        let after = window_event_listener(ev::Custom::<ev::Event>::new("afterprint"), move |_| {
+            if let Some(element) = panel.try_get_untracked().flatten() {
+                let _ = element.set_attribute("popover", "manual");
+                if open.try_get_untracked() == Some(true) { let _ = element.show_popover(); place_now(); }
+            }
+        });
+        (before, after)
+    });
     let keyed = window_event_listener(ev::keydown, move |event| {
         if open.try_get_untracked() == Some(true) && event.key() == "Escape" {
             event.prevent_default();
@@ -168,6 +188,7 @@ pub fn Popover(
         }
     });
     on_cleanup(move || {
+        if let Some((before, after)) = print_events { before.remove(); after.remove(); }
         resized.remove();
         scrolled.remove();
         keyed.remove();
@@ -177,7 +198,7 @@ pub fn Popover(
         }
     });
     view! {
-        <div class="popover" role="group" node_ref=panel aria-label=move || label.get() hidden=move || !open.get()>
+        <div class="popover" role="group" node_ref=panel popover=top_layer.then_some("manual") aria-label=move || label.get() hidden=move || !open.get()>
             <div class="popover-body" node_ref=body>{children()}</div>
             <Show when=move || closable.get()>
                 <button type="button" class="popover-close" on:click=move |_| on_dismiss.run(())>

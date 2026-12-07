@@ -111,7 +111,7 @@ pub struct Snapshot {
 /// datapoint and counts as no failure.
 pub fn poll_reason(error: &DeviceError) -> Option<usize> {
     match error {
-        DeviceError::Unreachable { .. } => Some(0),
+        DeviceError::Unreachable { .. } | DeviceError::OfflineWrite => Some(0),
         DeviceError::Timeout { .. } => Some(1),
         DeviceError::Trust { .. } => Some(2),
         DeviceError::Unauthorized => Some(3),
@@ -123,7 +123,7 @@ pub fn poll_reason(error: &DeviceError) -> Option<usize> {
 
 /// Whether the SmartGuard answered at all: every failure but no connection, a timeout and a certificate failure.
 pub fn answered(error: &DeviceError) -> bool {
-    !matches!(error, DeviceError::Unreachable { .. } | DeviceError::Timeout { .. } | DeviceError::Trust { .. })
+    !matches!(error, DeviceError::Unreachable { .. } | DeviceError::OfflineWrite | DeviceError::Timeout { .. } | DeviceError::Trust { .. })
 }
 
 /// The snapshot the recorder fills and `/metrics` reads.

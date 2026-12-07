@@ -1,7 +1,10 @@
 //! The browser application: Leptos, rendered on the client, served by the backend.
 
 mod changes;
+mod circuit_preferences;
 mod energy;
+mod energy_history;
+mod energy_summary;
 mod errors;
 mod export;
 mod format;
@@ -66,7 +69,9 @@ fn Navigation() -> impl IntoView {
     let nav = Signal::derive(move || {
         let page = |key: &str, path: &str, symbol: Icon| NavEntry::Link(NavLink { label: t(key), href: url(path), icon: Some(symbol) });
         let level = level();
-        let mut entries = vec![page("nav.overview", "", Icon::Overview), page("shift.title", "temperature", Icon::Temperature)];
+        let mut entries = vec![page("nav.overview", "", Icon::Overview)];
+        let room_controls = units().and_then(Result::ok).is_none_or(|discovery| discovery.enabled().into_iter().any(|u| u.kind() == catalogue::UnitKind::Circuit && !circuit_preferences::pool_view(u)));
+        if room_controls { entries.push(page("shift.title", "temperature", Icon::Temperature)); }
         if level >= Level::Standard {
             let parts: Vec<NavLink> = match units() {
                 Some(Ok(discovery)) => discovery.enabled().into_iter().map(|u| NavLink { label: unit_name(u), href: unit_href(u), icon: None }).collect(),
@@ -120,6 +125,9 @@ fn take_login_error() {
 #[component]
 fn App() -> impl IntoView {
     let checked = RwSignal::new(false);
+    let online = window_event_listener(leptos::ev::online, |_| state::check_connection());
+    let offline = window_event_listener(leptos::ev::offline, |_| state::check_connection());
+    on_cleanup(move || { online.remove(); offline.remove(); });
     take_login_error();
     spawn_local(async move {
         if let Ok(auth) = get::<AuthAnswer>("/api/auth").await {

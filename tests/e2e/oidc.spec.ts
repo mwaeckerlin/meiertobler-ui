@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { base, csrf, logout, openPage, password, reset, saveSettings, settingField, settled, writeValue } from './stack'
+import { base, csrf, fake, logout, openPage, password, reset, saveSettings, settingField, settled, writeValue } from './stack'
 import { tableRows } from './archive'
 
 test.beforeEach(async () => { await reset() })
@@ -96,7 +96,7 @@ test('F16 an expired session shows the login with the reason', async ({ page }) 
   test.setTimeout(300_000)
   await signedIn(page, groupApp(), 'home-user')
   await page.getByRole('navigation').getByRole('link', { name: 'System' }).click()
-  await expect(page.locator('[data-field="serialNumber"]')).toHaveText('10614918')
+  await expect(page.locator('[data-field="serialNumber"]')).toHaveText('42424242')
   // the status of the header reads the device every few seconds, and each read renews the session (F16): the page leaves the
   // service while the session idles out
   await page.goto('about:blank')
@@ -212,6 +212,44 @@ test('F34 F18 F20 a user of the group Home exports below the base path, and the 
     expect(JSON.stringify(views[1][0].layout)).toContain('grid')
     expect(JSON.stringify(views[1][0].layout)).not.toContain('outdoor')
   } finally {
+    await other.close()
+  }
+})
+
+test('F10 F16 a cached controller reading belongs to its confirmed session, including after a change of user in the same tab', async ({ page, browser }) => {
+  const outdoor = page.locator('tr[data-datapoint="1115"]')
+  const other = await browser.newContext()
+  try {
+    await signedIn(page, app(), 'home-user')
+    await fake('values', 'POST', { unit: 'controller', id: 1115, value: 12.7 })
+    await page.goto(`${app()}controller`)
+    await expect(outdoor.locator('.reading')).toHaveText('12.7 °C')
+    const first = await (await page.request.get(`${app()}api/session`)).json()
+    await fake('status', 'POST', { unit: 'controller', id: 1115, status: 503 })
+    await signedIn(await other.newPage(), app(), 'admin-user')
+    const second = await (await other.request.get(`${app()}api/session`)).json()
+    expect(first.username).toBe('home-user')
+    expect(second.username).toBe('admin-user')
+    expect(first.cache_scope).toMatch(/^[a-f0-9]{64}$/)
+    expect(second.cache_scope).toMatch(/^[a-f0-9]{64}$/)
+    expect(second.cache_scope).not.toBe(first.cache_scope)
+
+    await page.goto('about:blank')
+    const secondSession = (await other.cookies(app())).filter(cookie => cookie.name === 'sid')
+    expect(secondSession).toHaveLength(1)
+    await page.context().addCookies(secondSession)
+    await page.goto(`${app()}controller`)
+    await expect(page.locator('header.top .account-button')).toContainText('admin-user')
+    await expect(outdoor.locator('.message.error')).toBeVisible()
+    await expect(outdoor.locator('.reading')).toHaveCount(0)
+
+    // A reload without a session must return to sign-in even when this tab holds cached readings.
+    await page.context().clearCookies()
+    await page.reload()
+    await expect(page.getByRole('link', { name: 'Anmelden' })).toBeVisible()
+    await expect(page.locator('tr[data-datapoint]')).toHaveCount(0)
+  } finally {
+    await fake('status', 'POST', { unit: 'controller', id: 1115 })
     await other.close()
   }
 })

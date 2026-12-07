@@ -1,5 +1,28 @@
 import { readFileSync } from 'node:fs'
 import { expect, type Locator, type Page } from '@playwright/test'
+// @ts-expect-error the stack module is plain JavaScript
+import { compose, stackState } from '../stack.mjs'
+
+export async function postgresSql (statement: string): Promise<string> {
+  const result = await compose(stackState(), ['exec', '-T', 'postgres', 'psql', '-qAt', '-v', 'ON_ERROR_STOP=1', '-U', 'recorder', '-d', 'history'], { input: statement, quiet: true })
+  if (result.code !== 0) throw new Error(result.output)
+  return result.output.trim()
+}
+
+export async function openChartMenu (chart: Locator): Promise<void> {
+  const trigger = chart.locator('button[data-chart-menu]')
+  if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click()
+  const back = chart.locator('[data-chart-series]')
+  if (await back.isVisible()) await back.click()
+  await expect(chart.locator('.chart-config')).toBeVisible()
+}
+
+export async function openChartTable (chart: Locator): Promise<void> {
+  if (await chart.locator('.chart-options .table table').isVisible()) return
+  await openChartMenu(chart)
+  await chart.locator('button[data-chart-table]').click()
+  await expect(chart.locator('.chart-options .table table')).toBeVisible()
+}
 
 type Stack = { ports: Record<string, number>, username: string, password: string, pin: string, metricsToken: string }
 

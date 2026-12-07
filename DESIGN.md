@@ -10,7 +10,7 @@ Use semantic HTML and ordinary document elements. Give fields visible labels, se
 
 ## Hierarchy
 
-Make the main task and its next action easy to find. Use position, alignment and spacing to group related content. Give one action the strongest emphasis; secondary actions and explanations remain subordinate. Use the accent colour for primary actions and active navigation, and consistent icons for controls and status. Show the actual heating/cooling circuits and other consumers directly, with unassigned energy visible separately. Make their amounts and the total easy to compare. Distinguish an unknown circuit share from zero consumption, and give values more prominence than explanatory labels.
+Make the main task and its next action easy to find. Use position, alignment and spacing to group related content. Give one action the strongest emphasis; secondary actions and explanations remain subordinate. Use the accent colour for primary actions and active navigation, and consistent icons for controls and status. Give each heating or cooling circuit its own row. Show estimated amounts and the range supported by the recorded operation beside that circuit. Count electricity shared by several circuits once in the total. Make their amounts and the total easy to compare. Distinguish an unknown circuit share from zero consumption, and give values more prominence than explanatory labels.
 
 Use at most three font sizes throughout the interface, including charts:
 
@@ -30,13 +30,13 @@ Use body line height as the spacing base. Derive a small set of named spacing st
 
 Use relative units such as `rem`, `em` and container-relative units for fonts, spacing, icons, borders, radii and layout dimensions. Define the values through a small set of shared tokens. Size text-related elements from the font and larger areas from their container. Keep icon dimensions relative to adjacent text. A pixel-unit exception requires a framework constraint documented in a code comment.
 
-Use the available width without large empty areas. The header and main content have the same small gutter in `rem`; do not make the margin a percentage of the window. Cards fill their rows, charts fill their containers, and related settings can use adjacent columns.
+Use one gutter between adjacent cards, between rows of cards and at both edges of the page. It scales with the base font. Keep equal-size charts on the same column grid across rows. The last chart in a group keeps the width of its peers.
 
 Keep text lines readable, approximately 45–90 characters where practical. Use columns or a different arrangement when content needs more space. A short form still needs appropriately sized fields; full page width does not require every field to span the page. The login form remains a compact centred panel.
 
 Use named, commented breakpoints when an arrangement no longer fits. Adapt the columns to the content and available width while preserving reading and keyboard order. Retain paired compact readings where both remain readable; stack larger charts and forms as needed. Keep controls visible and recalculate chart geometry when crossing a breakpoint. Do not solve overflow by reducing text below the shared size levels.
 
-Wrap long names, translations and messages. Use language-aware hyphenation where appropriate. User names, values, errors and actions must remain fully available; do not hide important information behind clipping or an ellipsis. Reserve horizontal scrolling for data that genuinely needs it, such as a wide comparison table.
+Wrap long names, translations and messages. Use language-aware hyphenation where appropriate. User names, values, errors and actions must remain fully available; do not hide important information behind clipping or an ellipsis. Keep the circuit name, recorded cost and energy visible together on a phone. Allow long names to wrap. Use horizontal scrolling for secondary data tables only when readers can already see the values they came to compare.
 
 Use headings and space for ordinary groups. A border, background panel, shadow or strong colour must distinguish something that needs particular attention. Interactive surfaces are the exception: use `--elevation-rest` for the shadow of a control at rest, an inset shadow while pressed, and `--elevation-panel` for a panel above the page. Each framed area beyond one in the visible view needs a specific functional reason. Do not frame every group or nest decorative frames. Reuse the same border, radius and transition tokens wherever that treatment is needed.
 
@@ -76,37 +76,31 @@ At narrow widths, stack suitable table rows with their field names. Preserve eac
 
 ## Charts
 
-Place the plot immediately below the title and give it the full width of the card. Draw end values inside the plot where they fit. If an end value moves away from its curve to make room for another, connect it to its curve. Place reference labels only where their full text fits without overlap. When space runs out, keep the names and values together in the legend below the plot.
+Give every closed overview chart the same card width and height at its breakpoint. Keep this grid through the last row. Give the title, plot and legend their own space. Let long legend entries wrap and scroll within their area. Keep mixed units on their own scales, with a common time range. A custom chart may contain measurements from different components.
 
-Below the plot, show each series with its colour, full name, latest value and unit. Opening **Data series** adds switches to that information. Hovering over a series or focusing it with the keyboard identifies its curve. Use the same colour throughout the chart, tooltip and table. Wrap long names and let a long list of switches scroll within the card.
+Keep the title at the top left. In the overview, the title opens the name editor. The menu and move handle sit at the top right. Give each action a keyboard equivalent. The menu holds the series switches, data table, explanations, chart editor and removal action. It stays within the viewport when text is enlarged.
 
-Keep every required series and its data available. User choices take priority over automatic simplification. A hidden or combined line retains its individual table values and a clear action to show it. Preserve measurement gaps, recorded minima and maxima, reference limits, projections and uncertainty information.
+Draw measurements and reference lines on a full-width plot. Reserve numeric tick labels for the axes. Put a compact, always-visible legend directly below the plot. Each selected row carries a colour or line marker, its full name, value and unit. As the user points, taps or steps through a time series, update that legend at the chosen time. Keep zero distinct from a missing measurement. A recording gap breaks the stroke. A single measured sample remains visible as a point.
 
-Only classify recorded series as unchanged under the coverage and equality rules in F30 of [FEATURES.md](FEATURES.md). A single reading, a gap or changed aggregate extrema must not imply constancy. Use named dashed references for qualifying series. List references outside the measured range below the chart and provide Show all limits. Include all requested references in the scale when that action is selected.
+Qualify an unchanged series using the coverage, extrema and equality rules in [FEATURES.md](FEATURES.md). Draw it as a dashed reference. List out-of-scale references in the menu and include them in the scale when the reader selects **Show all limits**. Room targets start hidden and remain individually selectable. For a changed target, keep its old and new values and the observation time in the menu.
 
-Combine similar hot water curves only under the documented paired-reading criterion and configured temperature threshold. Name both sensors, explain the criterion and provide Show separately. Keep both readings in the tooltip and table.
+Two hot water sensors may share a curve under the documented paired-reading criterion and threshold. Retain both names and values in the legend and table and offer **Show separately**. A stacked chart distinguishes projections by fill and outline, puts credits below zero and gives each series its period total. Inspecting a column shows the amount for that interval. Show every timeline state in its table, including those that stayed unchanged.
 
-Keep room targets selectable even when initially hidden. Explain a changed target with its old and new values and observed time. Group unchanged timeline states in an expandable list while retaining every state in the table.
-
-For stacked charts, show each series name, unit and total clearly. Distinguish projected amounts with a dashed pattern as well as colour. Positive and negative values must remain readable on their respective sides of zero. Preserve incomplete-price notices and the qualification of estimates; a model range must not imply a guaranteed outcome.
-
-Size the plot, tick labels and tooltips from the width and font of their own card. Keep the full tooltip inside the card and wrap long names. Draw labels above the curves so a line crossing a label leaves the words legible.
-
-Let people scroll the page and zoom with two fingers when they touch a chart. Keep a pressed chart control under the pointer while new readings change the cards above it. Releasing over the control activates it. Dragging off cancels the click. A new reading or a change in window size must preserve the series selection and any open table. In print, keep each chart together where it fits, expand the series list and omit pointer tooltips. Check the result in the browser and on paper.
+Touch interaction supports vertical scrolling and two-finger zoom. The selected series, an open menu and the inspected reading survive routine redraws. A pressed control stays under the pointer while readings arrive. A release over the control activates it; dragging off cancels the operation. Print the complete legend and include a table the reader opened. Printed rows may continue on the next page.
 
 ## Forms and messages
 
 Keep Download in the same place before, during and after an export. Disable the button from the first click through transfer. Show which operation is running beside it. Use a determinate progress bar when the service reports a total and a named waiting state while the total is unknown. A returning user can follow the same job on System.
 
-Put series search beside the chart builder's choices. Keep the selections when a search changes, show how many more series fit, and keep the action to add the chart within reach even when the installation has a long list of sensors.
+In the chart editor, keep the available and selected series distinct. Preserve the selection as the search term changes. Name each series and its unit, and provide controls to remove or reorder it. The action to create a chart stays reachable on a phone.
 
 Group fields by the user's task. Keep labels, ranges, units and relevant help beside the control. A placeholder supplements a label. Give fields enough space for valid values and local decimal formats.
 
-Use one Save action for each local-settings form. Combine its server-recorded field changes in one change-log entry. Device settings retain their individual write confirmation and result. Use compact Edit and History controls beside device values. Keep display-level guidance and last-change details in help or a disclosure.
+Save personal display choices as they change. This includes language, display level, chart order, selections, circuit names and circuit use. State whether preferences follow the sign-in or stay in the browser. Confirm restoring the default overview or removing a chart as appropriate to the action.
 
-Make the primary action recognisable and explain why an action is unavailable. Save remains inactive while an edited device value equals its current value. Confirmation shows the actual old and proposed values. Keep distinct controls for saving, cancelling and restoring defaults.
+Use a shared Save for server settings and tariffs, with one log entry for the changed fields. Show a validation error beside its field and keep valid entries available. A real device change requires an explicit action. Show the current and proposed values and the device's read-back. Keep compact Edit and History controls beside writable datapoints.
 
-Customization edits a draft. Save reports the actual persistence result; failure keeps the draft and entered values available for correction or retry. Cancel discards only that draft. Restoring an overview changes its arrangement, not device settings, tariffs or recorded data. State clearly whether the view is stored for the sign-in or only in this browser.
+Use **Building** and **Swimming pool** as the circuit uses. Keep the circuit number visible beside a personal name. The installation determines which part of the building or pool a circuit serves. Distinguish the target temperature of the pool water from the flow temperature of the water that heats it. The circuit name and display settings have no bearing on electricity allocation.
 
 Messages explain the measured cause and what the user can do next. Use the customer's terms, expand unfamiliar abbreviations and name the relevant control or setting. Keep validation errors beside their field. Separate fault reports, connection failures, unavailable data and failed saves so one successful operation cannot hide another failure.
 

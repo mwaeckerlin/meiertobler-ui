@@ -1,5 +1,6 @@
 //! The state every page shares: language, session, units, and the calls to the backend.
 
+mod read_cache;
 use catalogue::{Reading, Unit, UnitKind};
 use gloo_net::http::{Request, RequestBuilder};
 use i18n::Lang;
@@ -90,6 +91,8 @@ pub fn tf(key: &str, args: &[(&str, String)]) -> String {
 pub struct SessionInfo {
     pub csrf: String,
     pub username: String,
+    #[serde(default)]
+    pub cache_scope: Option<String>,
 }
 
 pub fn session() -> Option<SessionInfo> {
@@ -114,7 +117,7 @@ pub fn is_current(generation: u64) -> bool {
 }
 
 pub fn set_session(info: Option<SessionInfo>) {
-    let changed = SESSION.with(|s| s.with_untracked(|now| now.as_ref().map(|n| n.csrf.clone()) != info.as_ref().map(|i| i.csrf.clone())));
+    let changed = SESSION.with(|s| s.with_untracked(|now| now != &info));
     if changed {
         GENERATION.with(|g| g.set(g.get() + 1));
         UNITS.with(|u| u.set(None));
@@ -122,7 +125,12 @@ pub fn set_session(info: Option<SessionInfo>) {
         UNSUPPORTED.with(|u| u.borrow_mut().clear());
         FAILED.with(|f| f.set(Default::default()));
         CONNECTION.with(|c| c.set(Connection::default()));
+        REACHABILITY.with(|c| c.set(Reachability::default()));
+        PROBING.with(|p| p.set(false));
         ui_kit::view::forget();
+    }
+    if changed || info.is_none() {
+        read_cache::switch(info.as_ref().and_then(|s| s.cache_scope.as_deref()));
     }
     SESSION.with(|s| s.set(info));
 }
@@ -153,6 +161,24 @@ pub enum Failure {
 }
 
 impl Failure {
+    pub fn is_connection_loss(&self) -> bool {
+        self.offline_target().is_some()
+    }
+
+    fn invalidates_cache(&self) -> bool {
+        matches!(self, Self::Api { status: 401 | 403 | 404 | 410 | 416, .. }) ||
+            matches!(self, Self::Api { body, .. } if matches!(body.code.as_str(),
+                "tls_trust" | "device_forbidden" | "device_not_available" | "device_not_found" | "device_not_implemented" | "invalid_response"))
+    }
+
+    fn offline_target(&self) -> Option<OfflineTarget> {
+        match self {
+            Self::Offline | Self::Unreachable(_) => Some(OfflineTarget::Backend),
+            Self::Api { body, .. } if matches!(body.code.as_str(), "device_unreachable" | "device_timeout") => Some(OfflineTarget::Device),
+            Self::Api { status: 502..=504, body } if body.code == "service_unreachable" => Some(OfflineTarget::Backend),
+            _ => None,
+        }
+    }
     pub fn code(&self) -> String {
         match self {
             Failure::Offline => "offline".into(),
@@ -191,30 +217,195 @@ fn with_timeout(request: RequestBuilder) -> RequestBuilder {
     request.abort_signal(Some(&signal))
 }
 
-async fn finish<T: DeserializeOwned>(request: Result<gloo_net::http::Request, gloo_net::Error>, started: u64) -> Result<T, Failure> {
-    let online = web_sys::window().map(|w| w.navigator().on_line()).unwrap_or(true);
-    if !online {
-        return Err(Failure::Offline);
-    }
-    let request = request.map_err(|e| Failure::Unreachable(e.to_string()))?;
-    let response = request.send().await.map_err(|e| Failure::Unreachable(e.to_string()))?;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OfflineTarget {
+    Backend,
+    Device,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Reachability {
+    backend_offline: bool,
+    device_offline: bool,
+}
+
+thread_local! {
+    static REACHABILITY: ArcRwSignal<Reachability> = ArcRwSignal::new(Reachability::default());
+    static PROBING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static REQUEST_ORDER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static LAST_BACKEND_CHECK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static LAST_DEVICE_CHECK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+pub fn offline_target() -> Option<OfflineTarget> {
+    REACHABILITY.with(|r| r.with(|r| if r.backend_offline { Some(OfflineTarget::Backend) } else if r.device_offline { Some(OfflineTarget::Device) } else { None }))
+}
+
+fn next_request() -> u64 {
+    REQUEST_ORDER.with(|counter| { let next = counter.get() + 1; counter.set(next); next })
+}
+
+fn reachability(target: OfflineTarget, offline: bool, order: u64) {
+    let last = match target { OfflineTarget::Backend => &LAST_BACKEND_CHECK, OfflineTarget::Device => &LAST_DEVICE_CHECK };
+    if !last.with(|last| { if order < last.get() { false } else { last.set(order); true } }) { return; }
+    REACHABILITY.with(|r| {
+        let mut next = r.get_untracked();
+        match target {
+            OfflineTarget::Backend => next.backend_offline = offline,
+            OfflineTarget::Device => next.device_offline = offline,
+        }
+        if next != r.get_untracked() { r.set(next); }
+    });
+}
+
+pub fn cached_path_at(path: &str) -> Option<f64> { read_cache::cached_at(path) }
+pub fn last_path_at(path: &str) -> Option<f64> { read_cache::last_at(path) }
+pub fn cached_at(unit: Unit, id: u32) -> Option<f64> { cached_path_at(&format!("{}/datapoints/{id}", unit_path(unit))) }
+
+struct Wire {
+    body: String,
+    observed_at: f64,
+    cached: Option<Failure>,
+    device_live: bool,
+}
+
+fn connection_failure(error: gloo_net::Error) -> Failure {
+    if web_sys::window().is_some_and(|w| !w.navigator().on_line()) { Failure::Offline } else { Failure::Unreachable(error.to_string()) }
+}
+
+fn device_failure(code: &str) -> Failure {
+    Failure::Api { status: 503, body: ErrorBody { code: code.into(), message: String::new(), params: Value::Null } }
+}
+
+fn invalid_body(detail: String) -> Failure {
+    Failure::Api { status: 200, body: ErrorBody { code: "invalid_response".into(), message: detail, params: Value::Null } }
+}
+
+async fn receive(request: Result<gloo_net::http::Request, gloo_net::Error>, started: u64) -> Result<Wire, Failure> {
+    // navigator.onLine is a hint about the network adapter; localhost can still answer.
+    let response = request.map_err(connection_failure)?.send().await.map_err(connection_failure)?;
     let status = response.status();
-    let text = response.text().await.map_err(|e| Failure::Unreachable(e.to_string()))?;
+    let text = response.text().await.map_err(connection_failure)?;
     if (200..300).contains(&status) {
-        let text = if text.is_empty() { "null".to_owned() } else { text };
-        return serde_json::from_str(&text).map_err(|e| Failure::Unreachable(format!("{e}: {text}")));
+        let headers = response.headers();
+        let source = headers.get("x-smartguard-source");
+        let cache = source.as_deref() == Some("cache");
+        let observed = headers.get("x-smartguard-observed-at").and_then(|at| at.parse::<f64>().ok()).filter(|at| at.is_finite() && *at > 0.0);
+        if cache && observed.is_none() {
+            return Err(invalid_body("cached reading without observation time".into()));
+        }
+        let error = headers.get("x-smartguard-error");
+        let cached = cache.then(|| {
+            let mut failure = device_failure(error.as_deref().unwrap_or("device_unreachable"));
+            if let Failure::Api { body, .. } = &mut failure
+                && let Some(seconds) = headers.get("x-smartguard-timeout-seconds").and_then(|s| s.parse::<f64>().ok()).filter(|s| s.is_finite()) {
+                body.params = serde_json::json!({ "seconds": seconds });
+            }
+            failure
+        });
+        return Ok(Wire {
+            body: if text.is_empty() { "null".into() } else { text },
+            observed_at: observed.unwrap_or_else(|| js_sys::Date::now() / 1000.0),
+            cached,
+            device_live: source.as_deref() == Some("live"),
+        });
     }
     let body: ErrorBody = serde_json::from_str(&text).unwrap_or(ErrorBody {
         code: "service_unreachable".into(),
         message: format!("HTTP {status}: {}", text.chars().take(200).collect::<String>()),
         params: Value::Null,
     });
+    if is_current(started) && matches!(body.code.as_str(), "tls_trust" | "device_forbidden") {
+        read_cache::switch(None);
+        KNOWN.with(|k| k.borrow_mut().clear());
+    }
     // only an answer of the session of the page ends it; a late answer of an earlier one does not
-    if SESSION_ENDED.contains(&body.code.as_str()) && session().is_some() && is_current(started) {
-        set_login_reason(Some(body.code.clone()));
+    if SESSION_ENDED.contains(&body.code.as_str()) && is_current(started) {
+        if session().is_some() { set_login_reason(Some(body.code.clone())); }
         set_session(None);
     }
     Err(Failure::Api { status, body })
+}
+
+const IDENTITY: &str = "/api/device/identity";
+
+fn observe(path: &str, answer: &Result<Wire, Failure>, started: u64, order: u64) {
+    if !is_current(started) || SESSION.with(|s| s.with_untracked(Option::is_none)) { return; }
+    let failure = match answer { Err(f) => Some(f), Ok(wire) => wire.cached.as_ref() };
+    let offline = failure.and_then(Failure::offline_target);
+    reachability(OfflineTarget::Backend, offline == Some(OfflineTarget::Backend), order);
+    if let Ok(wire) = answer && wire.device_live {
+        reachability(OfflineTarget::Device, false, order);
+    }
+    if path == IDENTITY && offline == Some(OfflineTarget::Device) {
+        reachability(OfflineTarget::Device, true, order);
+    }
+}
+
+/// Only a failed identity check confirms that the device is down. A single slow or refused
+/// datapoint can fail while other addresses on the same device are still usable.
+fn verify_connection(started: u64) {
+    if !is_current(started) || SESSION.with(|s| s.with_untracked(Option::is_none)) || PROBING.with(|p| p.replace(true)) { return; }
+    leptos::task::spawn_local(async move {
+        loop {
+            if REACHABILITY.with(|r| r.get_untracked().backend_offline) {
+                let order = next_request();
+                let confirmed = receive(with_timeout(Request::get(&url("/api/session"))).build(), started).await;
+                if !is_current(started) { return; }
+                observe("/api/session", &confirmed, started, order);
+                match confirmed {
+                    Ok(reply) => match serde_json::from_str::<SessionInfo>(&reply.body) {
+                        Ok(info) if SESSION.with(|s| s.with_untracked(|old| old.as_ref() != Some(&info))) => {
+                            set_session(Some(info));
+                            load_units(false);
+                            return;
+                        }
+                        Ok(_) => (),
+                        Err(_) => { set_session(None); return; }
+                    },
+                    Err(error) if error.is_connection_loss() => {
+                        gloo_timers::future::TimeoutFuture::new(5_000).await;
+                        if !is_current(started) { return; }
+                        continue;
+                    }
+                    Err(_) => { set_session(None); return; }
+                }
+            }
+            let order = next_request();
+            let result = receive(with_timeout(Request::get(&url(IDENTITY))).build(), started).await;
+            if !is_current(started) { return; }
+            observe(IDENTITY, &result, started, order);
+            if result.as_ref().is_ok_and(|wire| wire.cached.is_none()) {
+                reachability(OfflineTarget::Device, false, order);
+                if read_cache::cached_at("/api/units").is_some() || UNITS.with(|u| u.with_untracked(|answer|
+                    matches!(answer, Some(Err(failure)) if failure.is_connection_loss()))) {
+                    load_units(true);
+                }
+            }
+            if !result.as_ref().map_or_else(Failure::is_connection_loss, |wire| wire.cached.is_some()) { break; }
+            gloo_timers::future::TimeoutFuture::new(5_000).await;
+            if !is_current(started) { return; }
+        }
+        PROBING.with(|p| p.set(false));
+    });
+}
+
+/// Network events trigger a real probe: the local HTTP service may work even when the
+/// browser reports that its network adapter is offline.
+pub fn check_connection() { verify_connection(generation()); }
+
+fn track(path: &str, result: &Result<Wire, Failure>, started: u64, order: u64) {
+    observe(path, result, started, order);
+    if result.as_ref().map_or_else(Failure::is_connection_loss, |wire| wire.cached.is_some()) {
+        verify_connection(started);
+    }
+}
+
+async fn finish<T: DeserializeOwned>(request: Result<gloo_net::http::Request, gloo_net::Error>, started: u64) -> Result<T, Failure> {
+    let order = next_request();
+    let result = receive(request, started).await;
+    track("", &result, started, order);
+    serde_json::from_str(&result?.body).map_err(|e| invalid_body(e.to_string()))
 }
 
 /// How long a read lost in the network waits before it is sent once more.
@@ -235,15 +426,59 @@ fn lost_in_network(failure: &Failure) -> bool {
 /// Reads `path` of this service, for example `/api/units`, below the base path. A read lost in
 /// the network is sent once more after a second; it changes nothing on the device.
 pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, Failure> {
+    get_observed(path).await.map(|(value, _, _)| value)
+}
+
+async fn get_observed<T: DeserializeOwned>(path: &str) -> Result<(T, f64, Option<Failure>), Failure> {
     let started = generation();
-    let first = finish(with_timeout(Request::get(&url(path))).build(), started).await;
-    match first {
-        Err(failure) if lost_in_network(&failure) => {
-            gloo_timers::future::TimeoutFuture::new(RETRY_AFTER_MS).await;
-            finish(with_timeout(Request::get(&url(path))).build(), started).await
+    let request = || receive(with_timeout(Request::get(&url(path))).build(), started);
+    let mut order = next_request();
+    let mut result = request().await;
+    if result.as_ref().err().is_some_and(lost_in_network) {
+        gloo_timers::future::TimeoutFuture::new(RETRY_AFTER_MS).await;
+        if is_current(started) {
+            order = next_request();
+            result = request().await;
         }
-        other => other,
     }
+    if !is_current(started) {
+        return Err(result.err().unwrap_or_else(|| Failure::Api {
+            status: 401, body: ErrorBody { code: "session_expired".into(), message: String::new(), params: Value::Null }
+        }));
+    }
+    track(path, &result, started, order);
+    let eligible = is_current(started) && SESSION.with(|s| s.with_untracked(Option::is_some)) && read_cache::cacheable(path);
+    let (entry, failure) = match result {
+        Ok(wire) => (read_cache::Entry { body: wire.body, observed_at: wire.observed_at }, wire.cached),
+        Err(failure) if eligible && failure.is_connection_loss() => {
+            let Some(entry) = read_cache::get(path) else { return Err(failure) };
+            let value = serde_json::from_str(&entry.body).map_err(|e| {
+                read_cache::forget(path);
+                invalid_body(e.to_string())
+            })?;
+            read_cache::served(path, Some(entry.observed_at));
+            return Ok((value, entry.observed_at, Some(failure)));
+        }
+        Err(failure) => {
+            if eligible {
+                if failure.invalidates_cache() { read_cache::forget(path); } else { read_cache::served(path, None); }
+            }
+            return Err(failure);
+        }
+    };
+    let entry = if eligible && failure.is_some() && read_cache::last_at(path).is_some_and(|at| at > entry.observed_at) {
+        read_cache::get(path).unwrap_or(entry)
+    } else { entry };
+    let value = serde_json::from_str(&entry.body).map_err(|e| {
+        if eligible { read_cache::forget(path); }
+        invalid_body(e.to_string())
+    })?;
+    let at = entry.observed_at;
+    if eligible {
+        read_cache::served(path, failure.as_ref().map(|_| at));
+        read_cache::store(path, entry);
+    }
+    Ok((value, at, failure))
 }
 
 pub async fn post<T: DeserializeOwned>(path: &str, body: &Value) -> Result<T, Failure> {
@@ -305,6 +540,16 @@ pub fn units() -> Option<Result<Discovery, Failure>> {
     UNITS.with(|u| u.get())
 }
 
+/// The name configured on the controller for this unit, without copying the discovery response.
+pub fn configured_unit_label(unit: Unit) -> Option<String> {
+    UNITS.with(|discovery| discovery.with(|answer| {
+        let units = &answer.as_ref()?.as_ref().ok()?.units;
+        let config = units.iter().find(|item| item.unit() == Some(unit))?.config.as_ref()?;
+        let name = config.label.as_deref()?.trim();
+        (!name.is_empty()).then(|| name.to_owned())
+    }))
+}
+
 /// Reads the configuration of every unit once per session; `force` reads it again.
 pub fn load_units(force: bool) {
     let loaded = UNITS.with(|u| u.get_untracked().is_some());
@@ -350,12 +595,12 @@ pub fn last_known(unit: Unit, id: u32) -> Option<(DatapointAnswer, f64)> {
 }
 
 /// Keeps what the device answered last for a datapoint, with the time of that answer.
-fn remember(unit: Unit, id: u32, answer: DatapointAnswer) {
-    let now = js_sys::Date::now() / 1000.0;
-    KNOWN.with(|k| k.borrow_mut().insert(known_key(unit, id), (answer, now)));
+fn remember(unit: Unit, id: u32, answer: DatapointAnswer, at: f64, live: bool) {
+    KNOWN.with(|k| k.borrow_mut().insert(known_key(unit, id), (answer, at)));
+    if !live { return; }
     CONNECTION.with(|c| c.update(|c| {
         c.answers += 1;
-        c.last_answer = Some(now);
+        c.last_answer = Some(at);
         c.failure = None;
     }));
 }
@@ -402,17 +647,20 @@ pub fn read_failure(unit: Unit, id: u32) -> Option<(Failure, f64)> {
 
 pub async fn read(unit: Unit, id: u32) -> Result<DatapointAnswer, Failure> {
     let started = generation();
-    let result = get::<DatapointAnswer>(&format!("{}/datapoints/{id}", unit_path(unit))).await;
+    let result = get_observed::<DatapointAnswer>(&format!("{}/datapoints/{id}", unit_path(unit))).await;
     if !is_current(started) {
-        return result;
+        return result.map(|(answer, _, _)| answer);
     }
     let key = known_key(unit, id);
     match &result {
-        Ok(answer) => {
-            remember(unit, id, answer.clone());
+        Ok((answer, at, failure)) => {
+            remember(unit, id, answer.clone(), *at, failure.is_none());
             UNSUPPORTED.with(|u| u.borrow_mut().remove(&key));
             FAILED.with(|f| {
-                if f.with_untracked(|f| f.contains_key(&key)) {
+                if let Some(failure) = failure {
+                    let now = js_sys::Date::now() / 1000.0;
+                    f.update(|f| { f.insert(key.clone(), (failure.clone(), now)); });
+                } else if f.with_untracked(|f| f.contains_key(&key)) {
                     f.update(|f| {
                         f.remove(&key);
                     });
@@ -421,6 +669,7 @@ pub async fn read(unit: Unit, id: u32) -> Result<DatapointAnswer, Failure> {
         }
         // a datapoint the installation does not offer is no failed read: it has no value to miss
         Err(failure) if failure.code() == "device_not_available" => {
+            KNOWN.with(|k| k.borrow_mut().remove(&key));
             UNSUPPORTED.with(|u| u.borrow_mut().insert(key.clone()));
             FAILED.with(|f| {
                 if f.with_untracked(|f| f.contains_key(&key)) {
@@ -431,6 +680,9 @@ pub async fn read(unit: Unit, id: u32) -> Result<DatapointAnswer, Failure> {
             });
         }
         Err(failure) => {
+            if failure.invalidates_cache() {
+                KNOWN.with(|k| k.borrow_mut().remove(&key));
+            }
             let now = js_sys::Date::now() / 1000.0;
             if !crate::format::is_refused(failure) {
                 let failure = failure.clone();
@@ -442,7 +694,7 @@ pub async fn read(unit: Unit, id: u32) -> Result<DatapointAnswer, Failure> {
             }));
         }
     }
-    result
+    result.map(|(answer, _, _)| answer)
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -539,6 +791,11 @@ pub struct ChangesAnswer {
 /// Writes a value. The read-back of the device, also one that differs from the value sent, is the
 /// newest answer of the datapoint; the value sent is never kept where no read-back arrived.
 pub async fn write(unit: Unit, id: u32, value: Value) -> Result<WriteAnswer, Failure> {
+    match offline_target() {
+        Some(OfflineTarget::Backend) => return Err(Failure::Offline),
+        Some(OfflineTarget::Device) => return Err(device_failure("device_unreachable")),
+        None => (),
+    }
     let started = generation();
     let result = post::<WriteAnswer>(&format!("{}/datapoints/{id}", unit_path(unit)), &serde_json::json!({ "value": value })).await;
     if !is_current(started) {
@@ -546,7 +803,12 @@ pub async fn write(unit: Unit, id: u32, value: Value) -> Result<WriteAnswer, Fai
     }
     if let Ok(answer) = &result {
         if let Some(reading) = &answer.reading {
-            remember(unit, id, DatapointAnswer { reading: reading.clone(), raw: Value::Null });
+            let at = js_sys::Date::now() / 1000.0;
+            let known = DatapointAnswer { reading: reading.clone(), raw: Value::Null };
+            let path = format!("{}/datapoints/{id}", unit_path(unit));
+            read_cache::served(&path, None);
+            read_cache::store(&path, read_cache::Entry { body: serde_json::json!({"reading": reading, "raw": null}).to_string(), observed_at: at });
+            remember(unit, id, known, at, true);
         }
     }
     result

@@ -3,7 +3,6 @@
 ## Open work
 
 - Check the current release's native amd64 and arm64 results and its published multi-architecture image in the [release workflow](.github/workflows/docker.yml).
-- Identify what circuits 50 and 60 serve using the hydraulic diagram or the installer's circuit labels. If separate heat meters are installed, compare the heat delivered by each circuit over the same period. The available recordings contain operating states and temperatures and lack a flow measurement for either circuit. The [energy guide](README.md#energy-costs) explains how shared electricity consumption appears.
 - Marc reviews the Meier-Tobler interface on his installation, including the overview, chart settings and phone layout. After his acceptance, apply the shared `ui-kit` design to `vistapool-ui`.
 - The development/coder deployment has a separate manual step to connect its Prometheus service to the protected metrics endpoint. The [monitoring guide](README.md#monitoring) describes the port and bearer token.
 

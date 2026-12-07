@@ -6,7 +6,9 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
+pub mod circuit_model;
 pub mod energy;
+pub mod circuit_label;
 pub mod graphs;
 pub mod levels;
 pub mod network_operator;
@@ -417,7 +419,7 @@ mod tests {
 
     #[test]
     fn unit_paths() {
-        assert_eq!(Unit::Controller.datapoint_path(10614918, 1101), "/api/v1/1001/10614918/datapoints/1101");
+        assert_eq!(Unit::Controller.datapoint_path(42424242, 1101), "/api/v1/1001/42424242/datapoints/1101");
         assert_eq!(Unit::sub(1007, 1).config_path(51), "/api/v1/1001/51/1007/1/config");
         assert_eq!(Unit::parse("1/2"), Some(Unit::sub(1, 2)));
         assert_eq!(Unit::parse("controller"), Some(Unit::Controller));

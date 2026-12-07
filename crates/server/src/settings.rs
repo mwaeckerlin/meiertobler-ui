@@ -477,10 +477,10 @@ mod tests {
 
     #[test]
     fn removed_variables_are_named_and_do_not_stop_the_start() {
-        let s = settings(&[("SMARTGUARD_CA_FILE", "/ca.pem"), ("SMARTGUARD_TLS_NAME", "6151")]).unwrap();
+        let s = settings(&[("SMARTGUARD_CA_FILE", "/ca.pem"), ("SMARTGUARD_TLS_NAME", "4242")]).unwrap();
         assert_eq!(s.removed_variables, vec!["SMARTGUARD_CA_FILE", "SMARTGUARD_TLS_NAME"]);
         assert_eq!(s.cert_sha256, None);
-        let s = settings(&[("SMARTGUARD_TLS_NAME", "6151")]).unwrap();
+        let s = settings(&[("SMARTGUARD_TLS_NAME", "4242")]).unwrap();
         assert_eq!(s.removed_variables, vec!["SMARTGUARD_TLS_NAME"]);
     }
 

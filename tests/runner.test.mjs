@@ -97,6 +97,7 @@ function fixture (t, scenario = {}) {
     'tests/i18n.mjs': I18N,
     'tests/cause.test.mjs': STUB_TEST,
     'tests/runner.test.mjs': STUB_TEST,
+    'tests/sample-compose.test.mjs': STUB_TEST,
     'tests/ci/protocol.test.mjs': STUB_TEST,
     'tests/ci/metadata_test.py': 'pass\n',
     'tests/ci/audit_tool_test.py': 'pass\n',

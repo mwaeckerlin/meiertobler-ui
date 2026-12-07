@@ -79,6 +79,12 @@ pub struct Projection {
 /// What a projected report needs beside the buckets of its range.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Context {
+    /// Empirical shares of recorded electricity, separate from the load forecasts.
+    pub circuit_model: Option<std::sync::Arc<crate::circuit_model::CircuitModel>>,
+    /// Independent fits keyed by their canonical 28-day block. A quarter belongs to exactly one.
+    pub circuit_models: BTreeMap<i64, std::sync::Arc<crate::circuit_model::CircuitModel>>,
+    /// Shares of measured partial quarters, valid only for these exact report boundaries.
+    pub partial_circuit_shares: BTreeMap<(i64, i64), [(Consumer, f64); 2]>,
     /// The stored and fresh buckets of the last `FIT_DAYS` days before now.
     pub fit: Vec<EnergyRow>,
     /// The mean recorded outdoor temperature 1115 in °C of each hour, by the UTC start of the
@@ -89,6 +95,10 @@ pub struct Context {
 }
 
 impl Context {
+    pub fn circuit_model_at(&self, time: i64) -> Option<&crate::circuit_model::CircuitModel> {
+        self.circuit_models.get(&crate::circuit_model::block_start(time)).or(self.circuit_model.as_ref()).map(std::sync::Arc::as_ref)
+    }
+
     /// The outdoor temperature of the hour starting at `hour`, and whether it is the climate
     /// normal of its local month, for want of a recorded value.
     pub fn temperature(&self, hour: i64) -> (f64, bool) {
@@ -317,7 +327,7 @@ mod tests {
         (0..hours * 4)
             .map(|q| {
                 let bucket = start + q * QUARTER;
-                EnergyRow { bucket, consumer, amount: power(bucket - bucket.rem_euclid(HOUR)) * 0.25, covered: QUARTER }
+                EnergyRow { bucket, consumer, candidates: None, amount: power(bucket - bucket.rem_euclid(HOUR)) * 0.25, covered: QUARTER }
             })
             .collect()
     }
@@ -371,13 +381,13 @@ mod tests {
         assert_eq!((future.total.projected_seconds, future.total.forecast_seconds), (0, 0));
         assert!(future.projection.methods.values().all(|method| *method == Method::None));
         let past = report_projected(&legacy, &settings(false), d - 2, d - 1, Step::Day, midnight(d), &context);
-        assert!(close(past.total.kwh, 96.0) && close(past.total.consumers["pool"].kwh, 96.0));
+        assert!(close(past.total.kwh, 96.0) && close(past.total.shared_kwh, 96.0));
         let mut mixed = legacy.clone();
         mixed.extend(quarters(CIRCUIT, from, 48, |_| 1.0));
         let mixed_context = Context { fit: mixed.clone(), ..context.clone() };
         assert!(models(&mixed_context).values().all(|model| model.method == Method::None), "the whole mixed interval is excluded from fitting");
         let past = report_projected(&mixed, &settings(false), d - 2, d - 1, Step::Day, midnight(d), &mixed_context);
-        assert!(close(past.total.kwh, 144.0) && close(past.total.consumers["pool"].kwh, 96.0) && close(past.total.consumers["circuit_1_1"].kwh, 48.0));
+        assert!(close(past.total.kwh, 144.0) && close(past.total.shared_kwh, 96.0) && close(past.total.consumers["circuit_1_1"].kwh, 48.0));
         let zero = Context { fit: quarters(CIRCUIT, from, 4, |_| 0.0), ..Context::default() };
         assert_eq!(models(&zero)[&CIRCUIT].method, Method::Mean, "actual zero-power coverage remains a valid basis");
     }

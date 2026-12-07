@@ -18,8 +18,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 /// The part of the change log entries for the energy settings.
 pub const ENERGY_UNIT: &str = "energy";
 
-/// Older buckets may allocate by temperature alone or classify mixed circuit modes as heating.
-pub const ENERGY_CALCULATION: i64 = 5;
+/// Version 6 also retains possible circuits for shared intervals and accounts for the tank heater
+/// during temperature-based hot-water estimates.
+pub const ENERGY_CALCULATION: i64 = 6;
 
 /// The buckets are computed and written one day at a time.
 const CHUNK: i64 = 86400;
@@ -31,10 +32,11 @@ fn circuit_keys(id: u32) -> Vec<String> {
     FIXED_UNITS.into_iter().filter(|u| u.kind() == UnitKind::Circuit).map(|u| Series::new(u, id).key()).collect()
 }
 
-pub(super) const SCHEMA: [&str; 2] = [
+pub(super) const SCHEMA: [&str; 3] = [
     "CREATE TABLE IF NOT EXISTS energy_quarter (bucket BIGINT NOT NULL, consumer VARCHAR(32) NOT NULL, amount DOUBLE PRECISION NOT NULL, covered BIGINT NOT NULL, PRIMARY KEY (bucket, consumer))",
     // the row `options` holds the allocation of the fees and the assignment, a row `period:<date>` each tariff period
     "CREATE TABLE IF NOT EXISTS energy_settings (name VARCHAR(64) NOT NULL PRIMARY KEY, document TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS energy_model_topology (id INTEGER NOT NULL PRIMARY KEY, signature VARCHAR(96) NOT NULL, since_time BIGINT NOT NULL)",
 ];
 
 /// The energy settings in effect and the state of the calculation, beside the store.
@@ -210,8 +212,8 @@ impl Store {
         rows.iter()
             .map(|r| {
                 let code: String = r.try_get(1)?;
-                let consumer = Consumer::parse(&code).ok_or_else(|| StoreError { message: format!("energy_quarter holds the unknown consumer {code}") })?;
-                Ok(EnergyRow { bucket: r.try_get(0)?, consumer, amount: r.try_get(2)?, covered: r.try_get(3)? })
+                let (consumer, candidates) = EnergyRow::parse_storage_code(&code).ok_or_else(|| StoreError { message: format!("energy_quarter holds the unknown consumer {code}") })?;
+                Ok(EnergyRow { bucket: r.try_get(0)?, consumer, candidates, amount: r.try_get(2)?, covered: r.try_get(3)? })
             })
             .collect()
     }
@@ -224,7 +226,7 @@ impl Store {
         for row in rows {
             statement!(self, "INSERT INTO energy_quarter (bucket, consumer, amount, covered) VALUES (?, ?, ?, ?)")
                 .bind(row.bucket)
-                .bind(row.consumer.code().to_owned())
+                .bind(row.storage_code())
                 .bind(row.amount)
                 .bind(row.covered)
                 .execute(&mut *tx)
@@ -304,7 +306,7 @@ impl Store {
         let mut sums: BTreeMap<i64, (f64, u32)> = BTreeMap::new();
         for (from, to) in joined {
             let from = from - from.rem_euclid(HOUR);
-            for point in self.quarter_points(&mut *connection, &key, from, to, now, aggregated_until, timings, false).await? {
+            for point in self.quarter_points(&mut *connection, &key, from, to, now, aggregated_until, timings, super::QuarterData::Energy).await? {
                 let bucket = point.t - super::BUCKET / 2;
                 if let (Some(v), true) = (point.v, bucket >= from && bucket < to) {
                     let sum = sums.entry(bucket - bucket.rem_euclid(HOUR)).or_default();
@@ -461,9 +463,11 @@ impl Store {
             _ => first_bucket,
         };
         let covered = |rows: &[EnergyRow]| {
-            let mut seconds: BTreeMap<i64, i64> = BTreeMap::new();
+            let mut seconds: BTreeMap<(i64, Consumer), i64> = BTreeMap::new();
             for row in rows {
-                let entry = seconds.entry(row.bucket).or_default();
+                // Coverage of a heater switch cannot replace missing electrical-power readings.
+                let source = if row.consumer.heater() { row.consumer } else { Consumer::Other };
+                let entry = seconds.entry((row.bucket, source)).or_default();
                 *entry = (*entry).max(row.covered);
             }
             seconds
@@ -475,7 +479,7 @@ impl Store {
             let stored = self.energy_rows(from, to).await?;
             let (before, after) = (covered(&stored), covered(&fresh));
             let keep: BTreeSet<i64> =
-                before.iter().filter(|(bucket, seconds)| after.get(*bucket).copied().unwrap_or(0) < **seconds).map(|(bucket, _)| *bucket).collect();
+                before.iter().filter(|(key, seconds)| after.get(*key).copied().unwrap_or(0) < **seconds).map(|((bucket, _), _)| *bucket).collect();
             let rows: Vec<EnergyRow> =
                 fresh.into_iter().filter(|r| !keep.contains(&r.bucket)).chain(stored.into_iter().filter(|r| keep.contains(&r.bucket))).collect();
             self.replace_energy(from, to, &rows, false).await?;
@@ -515,7 +519,8 @@ impl Store {
     /// lists the circuits of `enabled` and every circuit with a stored state.
     pub async fn energy_report(&self, from_day: i64, to_day: i64, step: Step, now: i64, timing: Timing, enabled: &[Unit]) -> Result<Report, StoreError> {
         let settings = self.energy_settings();
-        let (rows, context) = self.energy_inputs(&settings, zurich::midnight(from_day), zurich::midnight(to_day + 1), now, timing, enabled).await?;
+        let (start, end) = (zurich::midnight(from_day), zurich::midnight(to_day + 1));
+        let (rows, context) = self.energy_inputs(&settings, start, end, now, timing, enabled).await?;
         Ok(energy::report_projected(&rows, &settings, from_day, to_day, step, now, &context))
     }
 
@@ -542,7 +547,8 @@ impl Store {
             let part = self.compute_energy(&plan, end_bucket.max(start), end).await?;
             edges.push(energy::edge(end_bucket, stored(end_bucket), &whole, part));
         }
-        Ok(energy::report_window(&energy::clip(rows, edges, end), &settings, start, end, now, &context))
+        let rows = energy::clip(rows, edges, end);
+        Ok(energy::report_window(&rows, &settings, start, end, now, &context))
     }
 
     /// The buckets of `[from, end)` up to now and the context of their projection, as
@@ -591,7 +597,7 @@ impl Store {
                 (rows.clone(), rows, outdoor)
             }
         };
-        Ok((rows, Context { fit, outdoor, circuits: self.report_circuits(enabled).await? }))
+        Ok((rows, Context { fit, outdoor, circuits: self.report_circuits(enabled).await?, ..Default::default() }))
     }
 
     /// Removes the buckets and the settings; only the tests call it, through `clear`.
@@ -599,6 +605,7 @@ impl Store {
         for statement in [
             "DELETE FROM energy_quarter",
             "DELETE FROM energy_settings",
+            "DELETE FROM energy_model_topology",
             "DELETE FROM history_meta WHERE name = 'energy_until'",
             "DELETE FROM history_meta WHERE name = 'energy_calculation'",
         ] {

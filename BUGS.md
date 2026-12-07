@@ -1,5 +1,15 @@
 # Bugs
 
+## Fixed in 1.0.10
+
+### The heat pump appeared to be heating the hot water while the tank heater was on
+
+On heat pumps without an explicit hot water status, the cost report used the rise in tank temperature to infer the use of the heat pump. The tank’s electric immersion heater can also cause that rise. When it was on during the temperature comparison, the heat pump electricity now appears under Unassigned. Its consumption stays in the total.
+
+### A background refresh interrupted keyboard use in a chart
+
+When a new history response replaced the chart, the selected time jumped back to the latest reading and a focused series switch lost focus. The chart now restores the selected time and focused control if the refresh replaced that control while it was in use.
+
 ## Fixed in 1.0.9
 
 ### The phone menu and SmartGuard name took separate rows with a wider system font
@@ -122,7 +132,7 @@ The F34 browser tests in `tests/e2e/export.spec.ts` cover a dropped start confir
 
 ### Unsupported house/pool allocation and apparent zero circuit consumption
 
-Energy costs grouped consumers as house and pool and offered a house-baseload split. Simultaneous circuit shares also used temperature differences without measured volume flow. The report now retains common energy as unassigned and lists circuits directly. Historical rows and settings remain readable. A circuit without an assigned share shows unknown consumption; known fixed fees remain visible with their own label.
+Earlier reports grouped circuits as house and pool and offered a house-baseload split. They also treated temperature differences as measured shares without a flow measurement. The report lists each circuit individually. A recorded operating state can identify a single active circuit. For simultaneous operation the report shows the possible range and, where the historical measurements support it, a separate estimate. Fixed fees retain their own allocation. Historical data and settings remain readable.
 
 Regression: catalogue, API/database and browser cases preserve every total, reject temperature-only circuit shares, preserve historical configuration and distinguish unknown consumption from a genuine zero.
 

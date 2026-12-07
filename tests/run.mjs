@@ -16,7 +16,7 @@ const option = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i 
 const flag = (name) => args.includes(name)
 
 const RUST = ['Cargo.toml', 'Cargo.lock', 'Dockerfile', '.dockerignore', 'crates/', 'vendor/']
-const STACK = [...RUST, 'docker-compose.yml', 'tests/compose.yml', 'tests/stack.mjs', 'tests/authentik/']
+const STACK = [...RUST, 'docker-compose.yml', 'compose/', 'tests/compose.yml', 'tests/stack.mjs', 'tests/authentik/']
 
 function files () {
   const listed = spawnSync('git', ['ls-files', '-co', '--exclude-standard'], { cwd: root, encoding: 'utf8' })
@@ -89,6 +89,8 @@ async function composeContract () {
   if (config.code !== 0) throw new Error(`the delivered compose file is invalid: ${failure(config)}`)
   // the host port of the delivered compose file: 8467 by default, onto 8080 in the container
   if (!/target: 8080\s+published: "?8467"?/.test(config.output)) throw new Error(`the default host port is not 8467:\n${config.output}`)
+  const sample = await run(process.execPath, ['--test', 'tests/sample-compose.test.mjs'], { quiet: true })
+  if (sample.code !== 0) throw new Error(sample.output)
   return true
 }
 
@@ -234,7 +236,7 @@ const cases = [
   { id: 'ci:metadata', inputs: ['tests/ci/metadata.py', 'tests/ci/metadata_test.py'], run: async () => ok('python3', ['tests/ci/metadata_test.py']) },
   { id: 'ci:audit-tool', inputs: ['audit-tool.py', 'tests/ci/audit_tool_test.py'], run: async () => ok('python3', ['tests/ci/audit_tool_test.py']) },
   { id: 'i18n', inputs: ['crates/i18n/', 'crates/frontend/', 'tests/i18n.mjs'], run: async () => ok('node', ['tests/i18n.mjs']) },
-  { id: 'compose', inputs: ['docker-compose.yml', 'tests/compose.yml', 'tests/run.mjs', 'tests/stack.mjs'], run: composeContract },
+  { id: 'compose', inputs: ['docker-compose.yml', 'compose/', 'tests/sample-compose.test.mjs', 'tests/compose.yml', 'tests/run.mjs', 'tests/stack.mjs'], run: composeContract },
   { id: 'audit:npm', inputs: ['package.json', 'package-lock.json'], run: async () => ok('npm', ['audit']), always: true },
   { id: 'audit:cargo', inputs: ['Cargo.lock', 'Dockerfile', 'audit-tool.py'], run: async () => (await buildImage(['--target', 'audit', '--build-arg', `AUDIT_RUN=${Date.now()}`, '.'])).code === 0, always: true },
   { id: 'rust:unit', inputs: RUST, run: async () => (await buildImage(['--target', 'test', '.'])).code === 0 },

@@ -1,15 +1,15 @@
 //! Charts drawn as SVG by the components themselves. Colours come from the theme tokens of the
 //! stylesheet through the classes `s1` … `s11` and `ref`; text always wears text tokens.
 //!
-//! Full-width plots retain compact endpoint values; full names and values share the controls
-//! below them. Unchanged series retain named references; «Datenreihen» keeps every series
-//! selectable and each table retains the underlying values.
+//! The chart keeps the measured curve clear and shows names, units and values in its live legend.
+//! The menu contains series switches, reference settings and the data table.
 
 use crate::format::{date_time, number, tick};
 use crate::icons::{Icon, icon};
 use crate::text::{abbr_title, abbreviated, t, table_label, tf};
 use crate::view::{layout, update_layout};
 use leptos::prelude::*;
+pub use crate::chart_focus::before_update as preserve_chart_focus;
 
 /// Fallback before a chart measures its own card, in logical units at a 16-unit root font.
 const W: f64 = 640.0;
@@ -20,22 +20,15 @@ const MR: f64 = 16.0;
 const MT: f64 = 42.0;
 const UNIT_BASELINE: f64 = 20.0;
 const MB: f64 = 30.0;
-/// Space above the horizontal axis reserved below the last endpoint label.
-const END_BOTTOM: f64 = 6.0;
 /// The heating curve names its axes in wrapping HTML above and below the drawing.
 const MB_SCATTER: f64 = MB;
 /// The width of a character of the labels at the size of their text (`--size-tick`, 0.875rem,
 /// 14 viewBox units), in viewBox units: the estimate where no browser measures the text.
 const CHAR: f64 = 7.6;
-/// The height of a line of a label.
-const LINE: f64 = 15.0;
-/// One value occupies about 20 viewBox units at the standard font size.
-/// Space the baselines by 28 so equal readings remain easy to distinguish.
-const LABEL_GAP: f64 = 13.0;
 /// Point budget for a continuous line. Readouts and tables use the recorded samples.
 const MAX_POINTS: usize = 800;
 /// Most rows in the table view of a chart.
-const MAX_ROWS: usize = 300;
+pub(crate) const MAX_ROWS: usize = 300;
 /// A reference line that widens the measured range by more than this share is named below the
 /// drawing instead, so the plot keeps the scale of what was measured.
 const REFERENCE_REACH: f64 = 0.25;
@@ -46,7 +39,7 @@ const TOGETHER_SHARE: f64 = 0.95;
 pub struct Line {
     /// The stable key of the series, for its switch and the stored choice.
     pub key: String,
-    /// The full name: tooltip, table, «Reihen» and the accessible name.
+    /// The full name in the legend, table, series selector and accessible description.
     pub label: String,
     /// The name at the end of the line, written out.
     pub short: String,
@@ -70,7 +63,7 @@ impl Line {
         Line { key, label, short, slot, points, bounds: None, default_off: false, gaps: Vec::new(), explicit_gaps: false }
     }
 
-    fn last(&self) -> Option<f64> {
+    pub(crate) fn last(&self) -> Option<f64> {
         self.points.last().map(|p| p.1)
     }
 }
@@ -201,7 +194,8 @@ fn drawing_size() -> (NodeRef<leptos::html::Div>, RwSignal<f64>) {
                 .map(|style| ["padding-left", "padding-right"].iter().map(|name| style.get_property_value(name).ok()
                     .and_then(|v| v.trim_end_matches("px").parse::<f64>().ok()).unwrap_or(0.0)).sum::<f64>()).unwrap_or(0.0);
             let measured = (element.get_bounding_client_rect().width() - inset) / font_scale();
-            if measured > ML + MR && (width.get_untracked() - measured).abs() > 0.5 {
+            if measured > ML + MR && width.try_get_untracked().is_some_and(|previous| (previous - measured).abs() > 0.5) {
+                preserve_chart_focus();
                 width.set(measured);
             }
         };
@@ -297,14 +291,15 @@ pub fn nice_ticks(min: f64, max: f64, count: f64) -> (f64, f64, Vec<f64>) {
     (low, high, ticks)
 }
 
-/// The decimals with which every label of a tick list differs from the others.
+/// Keep each scale value exact, including half steps such as 32.5 °C or −0.025 kW.
 fn tick_decimals(ticks: &[f64], least: usize) -> usize {
-    (least..=4)
-        .find(|d| {
-            let labels: std::collections::HashSet<String> = ticks.iter().map(|v| number(*v, *d)).collect();
-            labels.len() == ticks.len()
+    (least..=10).find(|&digits| {
+        let factor = 10f64.powi(digits as i32);
+        ticks.iter().all(|value| {
+            let scaled = value * factor;
+            (scaled - scaled.round()).abs() <= 8. * f64::EPSILON * scaled.abs().max(1.)
         })
-        .unwrap_or(4)
+    }).unwrap_or(10)
 }
 
 /// The ticks of a time axis at whole steps of the local clock, and the step.
@@ -449,7 +444,7 @@ fn path(points: &[(f64, f64)], gaps: &[f64], scale: &Scale, explicit_gaps: bool)
 }
 
 /// Only report a value at a time when this particular series has a reading.
-fn reading_at(line: &Line, time: f64) -> Option<f64> {
+pub(crate) fn reading_at(line: &Line, time: f64) -> Option<f64> {
     line.points.binary_search_by(|point| point.0.total_cmp(&time)).ok().map(|i| line.points[i].1)
 }
 
@@ -477,7 +472,7 @@ fn pointer_x(ev: &web_sys::PointerEvent, w: f64) -> Option<f64> {
 }
 
 /// A number with the unit of its chart, in one piece.
-fn with_unit(value: f64, unit: &str) -> String {
+pub(crate) fn with_unit(value: f64, unit: &str) -> String {
     let decimals = if value.fract() == 0.0 && unit != "°C" && unit != "K" { 0 } else { 1 };
     let text = number(value, decimals);
     if unit.is_empty() { text } else { format!("{text}\u{a0}{unit}") }
@@ -519,14 +514,6 @@ fn text_width(text: &str, bold: bool) -> f64 {
         .unwrap_or_else(|| text.chars().count() as f64 * CHAR)
 }
 
-/// SVG text boxes include ascent and descent, also when the visible letters have no descender.
-fn reference_font() -> (f64, f64) {
-    text_metrics("Hg", false).map(|(metrics, scale)| (
-        (metrics.font_bounding_box_ascent() / scale).ceil().max(LINE),
-        (metrics.font_bounding_box_descent() / scale).ceil().max(5.0),
-    )).unwrap_or((LINE, 5.0))
-}
-
 /// The soft hyphen of a name: where the text of the language allows a word to break, at a compound
 /// boundary or after a whole syllable. A label breaks a word nowhere else.
 const SOFT_HYPHEN: char = '\u{ad}';
@@ -536,219 +523,112 @@ fn plain(text: &str) -> String {
     text.chars().filter(|c| *c != SOFT_HYPHEN).collect()
 }
 
-/// The lines of `text` that each `fits`: broken at a space, after a colon where `colon` is set, and
-/// at a soft hyphen of a word, where the line takes as many of its syllables as fit with the hyphen
-/// shown. A word without a soft hyphen, and a syllable too wide for a line of its own, stays whole:
-/// no word breaks anywhere else. No line holds a soft hyphen.
-fn break_lines(text: &str, fits: &impl Fn(&str) -> bool, colon: bool) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    let mut current = String::new();
-    for word in text.split(' ') {
-        let mut syllables: Vec<&str> = word.split(SOFT_HYPHEN).collect();
-        loop {
-            let joined = |piece: &str| if current.is_empty() { piece.to_owned() } else { format!("{current} {piece}") };
-            let rest = syllables.concat();
-            let after_colon = colon && current.ends_with(':');
-            if !after_colon && fits(&joined(&rest)) {
-                current = joined(&rest);
-                break;
-            }
-            // the most syllables that fit on this line, with the hyphen
-            let take = if after_colon { None } else { (1..syllables.len()).rev().find(|k| fits(&joined(&format!("{}-", syllables[..*k].concat())))) };
-            match take {
-                Some(k) => {
-                    lines.push(joined(&format!("{}-", syllables[..k].concat())));
-                    current = String::new();
-                    syllables.drain(..k);
-                }
-                None if !current.is_empty() => lines.push(std::mem::take(&mut current)),
-                None if syllables.len() == 1 => {
-                    current = rest;
-                    break;
-                }
-                None => {
-                    lines.push(format!("{}-", syllables[0]));
-                    syllables.drain(..1);
-                }
-            }
+/// Supplied by the overview for each card. Other pages offer only chart actions.
+#[derive(Clone)]
+pub struct BoardChartActions(pub String);
+
+#[derive(Clone)]
+pub(crate) struct ChartMenu {
+    key: String,
+    anchor: NodeRef<leptos::html::Button>,
+    open: RwSignal<bool>,
+    table: RwSignal<bool>,
+    board: bool,
+    band: bool,
+}
+
+impl ChartMenu {
+    pub(crate) fn new(id: &str, band: bool, initially_open: bool) -> Self {
+        let board = use_context::<BoardChartActions>();
+        let key = match &board { Some(card) => format!("{}:{id}", card.0), None => id.to_owned() };
+        Self {
+            open: RwSignal::new(is_open(&format!("{key}:options"), initially_open)),
+            table: RwSignal::new(is_open(&format!("{key}:table"), false)),
+            key, anchor: NodeRef::new(), board: board.is_some() && !band, band,
         }
     }
-    lines.push(current);
-    lines
-}
 
-
-/// The lines of a label of `width` units: the name broken after a colon or at a space where it
-/// is too long, a word wider than `width` at a soft hyphen with a hyphen shown, and the value on the
-/// last line where it fits, else on a line of its own. No line holds a soft hyphen.
-fn label_lines(name: &str, value: &str, width: f64) -> Vec<(String, bool)> {
-    let fits = |text: &str| text_width(text, true) <= width;
-    let mut out: Vec<(String, bool)> = break_lines(name, &fits, true).into_iter().map(|l| (l, false)).collect();
-    // a broken name takes the value on its last line where it fits there: «Austritt 36.7 °C»
-    let last = out.last().map(|l| l.0.clone()).unwrap_or_default();
-    if out.len() > 1 && fits(&format!("{last} {value}")) {
-        out.pop();
-        out.push((format!("{last} \u{0}{value}"), true));
-    } else {
-        out.push((value.to_owned(), true));
-    }
-    out
-}
-
-/// One label at the end of a line: its lines and the y of the end of its line.
-struct EndLabel {
-    slot: usize,
-    lines: Vec<(String, bool)>,
-    anchor: f64,
-    top: f64,
-}
-
-/// Places the labels in the order of their lines, at least a line apart, inside the plot height.
-fn place_labels(mut labels: Vec<EndLabel>, top: f64, bottom: f64) -> Vec<EndLabel> {
-    labels.sort_by(|a, b| a.anchor.total_cmp(&b.anchor));
-    let height = |l: &EndLabel| l.lines.len() as f64 * LINE;
-    let mut floor = top;
-    for label in labels.iter_mut() {
-        label.top = (label.anchor - LINE / 2.0).max(floor);
-        floor = label.top + height(label) + LABEL_GAP;
-    }
-    // where the last label leaves the plot, the labels move up from the end
-    let mut ceiling = bottom;
-    for label in labels.iter_mut().rev() {
-        if label.top + height(label) > ceiling {
-            label.top = ceiling - height(label);
-        }
-        ceiling = label.top - LABEL_GAP;
-    }
-    labels
-}
-
-/// The height of a line chart whose labels at the line ends have these numbers of lines: `H`, or
-/// more where their labels would run into the time axis. Keep the top inset and the
-/// clearance above the horizontal axis used by `place_labels`.
-fn drawing_height(lines: impl Iterator<Item = usize>) -> f64 {
-    let (count, total) = lines.fold((0_usize, 0_usize), |(c, t), n| (c + 1, t + n));
-    let needed = total as f64 * LINE + count.saturating_sub(1) as f64 * LABEL_GAP;
-    H.max(needed + 4.0 + MB + END_BOTTOM)
-}
-
-/// The lines of a text in `width` units: broken at a space, a word wider than `width` at a soft
-/// hyphen with a hyphen shown; no line holds a soft hyphen.
-fn text_lines(text: &str, width: f64, bold: bool) -> Vec<String> {
-    break_lines(text, &|t: &str| text_width(t, bold) <= width, false)
-}
-
-#[derive(Clone, Copy)]
-struct LabelBox {
-    left: f64,
-    right: f64,
-    top: f64,
-    bottom: f64,
-}
-
-struct ReferenceLabel {
-    x: f64,
-    baseline: f64,
-    leading: f64,
-    lines: Vec<String>,
-}
-
-/// Try the requested height first, then the free edges nearest to the reference line.
-/// If a name cannot fit, the complete set of names and values is shown in the HTML legend.
-fn place_reference_labels(names: Vec<(f64, String)>, bottom: f64, plot_right: f64) -> Vec<ReferenceLabel> {
-    const GAP: f64 = 4.0;
-    let (left, right) = (ML + 6.0, plot_right - 6.0);
-    let (ascent, descent) = reference_font();
-    let leading = ascent + descent + 2.0;
-    let mut boxes: Vec<LabelBox> = Vec::new();
-    let mut labels = Vec::new();
-    let heights: Vec<_> = names.iter().map(|(y, _)| *y).collect();
-    // The uppermost labels have least room above their line. Place them before lower
-    // labels can occupy that space, then restore the series order for the SVG.
-    let mut ordered: Vec<_> = names.into_iter().enumerate().collect();
-    ordered.sort_by(|(_, a), (_, b)| a.0.total_cmp(&b.0));
-    for (index, (line_y, text)) in ordered {
-        let lines = text_lines(&text, right - left, false);
-        let width = lines.iter().map(|line| text_width(line, false)).fold(0.0, f64::max);
-        let height = ascent + descent + lines.len().saturating_sub(1) as f64 * leading;
-        let top = MT + GAP;
-        let lowest = bottom - GAP - height;
-        if left + width > right || lowest < top {
-            return Vec::new();
-        }
-        let target = (line_y - GAP - height).clamp(top, lowest);
-        let mut rows = vec![target, line_y + GAP, line_y - height / 2.0, top, lowest];
-        for &other in &heights {
-            if other != line_y {
-                rows.extend([other + GAP + 1.0, other - GAP - 1.0 - height]);
-            }
-        }
-        for other in &boxes {
-            rows.extend([other.bottom + GAP, other.top - GAP - height]);
-        }
-        // A label detached from its line would suggest another temperature.
-        rows.retain(|&y| {
-            let distance = |line: f64| (y - line).max(line - y - height).max(0.0);
-            let own = distance(line_y);
-            (top..=lowest).contains(&y) && own <= leading &&
-                heights.iter().all(|&other| other == line_y || distance(other) > own + GAP)
+    fn set(&self, open: bool, table: bool) {
+        OPEN.with(|states| {
+            let mut states = states.borrow_mut();
+            states.insert(format!("{}:options", self.key), open);
+            states.insert(format!("{}:table", self.key), table);
         });
-        rows.sort_by(|a, b| (a - target).abs().total_cmp(&(b - target).abs()));
-        let mut columns = vec![left, right - width];
-        for other in &boxes {
-            columns.extend([other.right + GAP, other.left - GAP - width]);
+        self.table.set(table);
+        self.open.set(open);
+        if open {
+            let anchor = self.anchor;
+            request_animation_frame(move || {
+                use wasm_bindgen::JsCast;
+                let selector = if table { "[data-chart-series]" } else { ".chart-config input, .chart-config button" };
+                let target = anchor.try_get_untracked().flatten().and_then(|button| button.closest("figure").ok().flatten())
+                    .and_then(|chart| chart.query_selector(selector).ok().flatten())
+                    .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok());
+                if let Some(target) = target { let _ = target.focus(); }
+            });
         }
-        columns.retain(|&x| x >= left && x + width <= right);
-        columns.sort_by(f64::total_cmp);
-        let free = rows.iter().find_map(|&y| columns.iter().find_map(|&x| {
-            let area = LabelBox { left: x, right: x + width, top: y, bottom: y + height };
-            boxes.iter().all(|other| area.left >= other.right + GAP || area.right <= other.left - GAP
-                || area.top >= other.bottom + GAP || area.bottom <= other.top - GAP).then_some(area)
-        }));
-        let Some(area) = free else { return Vec::new() };
-        boxes.push(area);
-        labels.push((index, ReferenceLabel { x: area.left, baseline: area.top + ascent, leading, lines }));
     }
-    labels.sort_by_key(|(index, _)| *index);
-    labels.into_iter().map(|(_, label)| label).collect()
-}
 
-/// Cover just the ink of a label so a measurement or grid line cannot run through its letters.
-fn label_background(x: f64, baseline: f64, width: f64) -> impl IntoView {
-    let (ascent, descent) = text_metrics("ÀHg", false)
-        .map(|(metrics, scale)| (metrics.actual_bounding_box_ascent() / scale, metrics.actual_bounding_box_descent() / scale))
-        .unwrap_or((12.0, 3.0));
-    view! { <rect class="label-background" x={at(x - 1.5)} y={at(baseline - ascent - 1.0)} width={at(width + 3.0)} height={at(ascent + descent + 2.0)} /> }
-}
+    pub(crate) fn heading(&self, title: &str) -> AnyView {
+        if self.band {
+            return view! { <figcaption class="band-heading"><h4>{abbreviated(title)}</h4></figcaption> }.into_any();
+        }
+        let menu = self.clone();
+        let open = self.open;
+        let name = if self.board {
+            view! { <button type="button" data-board-action="rename" title=plain(title)>{abbreviated(title)}</button> }.into_any()
+        } else { abbreviated(title).into_any() };
 
-/// Broken reference names keep one text node with a separate measured background for each line.
-fn reference_label(ReferenceLabel { x, baseline, leading, lines }: ReferenceLabel) -> AnyView {
-    let title = abbr_title(&lines.join(" ")).map(|title| view! { <title>{title}</title> });
-    let backgrounds = lines.iter().enumerate().map(|(i, line)| label_background(x, baseline + i as f64 * leading, text_width(line, false))).collect_view();
-    view! {
-        <g>
-            {backgrounds}
-            <text class="label ref-label" x={at(x)} y={at(baseline)}>
-                {lines.into_iter().enumerate().map(|(i, line)| view! { <tspan x={at(x)} dy=if i == 0 { "0".to_owned() } else { at(leading) }>{line}</tspan> }).collect_view()}
-            </text>
-            {title}
-        </g>
-    }.into_any()
-}
+        view! {
+            <figcaption class="chart-heading" class:board-actions=self.board>
+                <h3>{name}</h3>
+                <button type="button" class="chart-menu-button" data-chart-menu="" node_ref=self.anchor
+                    aria-label=format!("{} · {}", t("ui.chart.options"), title) title=t("ui.chart.options")
+                    aria-expanded=move || open.get().to_string() on:click=move |_| menu.set(!open.get_untracked(), false)>
+                    {icon(Icon::Menu)}
+                </button>
+            </figcaption>
+        }.into_any()
+    }
 
-/// The text of a label line: a line with the value carries it as a quiet tspan after the name. SVG
-/// has no `<abbr>`: a name with an abbreviation of the glossary stands in a group whose `<title>`,
-/// after the text so the text keeps its own content, holds the expansion.
-fn label_line(text: &str, value: bool, x: f64, y: f64) -> AnyView {
-    let (name, figure) = match (value, text.split_once('\u{0}')) {
-        (true, Some((name, figure))) => (name.to_owned(), Some(figure.to_owned())),
-        (true, None) => (String::new(), Some(text.to_owned())),
-        (false, _) => (text.to_owned(), None),
-    };
-    let width = text_width(&name, true) + figure.as_deref().map(|value| text_width(value, false)).unwrap_or_default();
-    let figure = figure.map(|figure| view! { <tspan class="number">{figure}</tspan> });
-    let title = abbr_title(text).map(|title| view! { <title>{title}</title> });
-    view! { <g>{label_background(x, y, width)}<text class="label end" x={at(x)} y={at(y)}>{name}{figure}</text>{title}</g> }.into_any()
+    fn empty_heading(&self, title: &str) -> AnyView {
+        if self.band { return self.heading(title); }
+        if self.board {
+            return view! { {self.heading(title)}{self.panel(().into_any(), None)} }.into_any();
+        }
+        view! { <figcaption class="chart-heading"><h3>{abbreviated(title)}</h3></figcaption> }.into_any()
+    }
+
+    pub(crate) fn panel(&self, options: AnyView, table: Option<AnyView>) -> AnyView {
+        let dismiss = self.clone();
+        let switch = self.clone();
+        let back = self.clone();
+        let board = self.board;
+        let configure = self.clone();
+        let remove = self.clone();
+        let mode = self.table;
+        let open = self.open;
+        let has_table = table.is_some();
+        view! {
+            <div class="chart-options" data-print-table=move || (open.get() && mode.get()).then_some("true")>
+                <crate::popover::Popover anchor=self.anchor open=open.into() on_dismiss=Callback::new(move |()| dismiss.set(false, false))
+                    label=Signal::derive(|| t("ui.chart.options")) closable=Signal::derive(|| true) top_layer=true>
+                    <div class="chart-config" hidden=move || mode.get()>
+                        {options}
+                        {has_table.then(|| view! { <button type="button" data-chart-table="" on:click=move |_| switch.set(true, true)>{t("ui.chart.table")}</button> })}
+                        {board.then(|| view! {
+                            <button type="button" data-board-action="configure" on:click=move |_| configure.set(false, false)>{t("ui.chart.configure")}</button>
+                            <button type="button" data-board-action="remove" on:click=move |_| remove.set(false, false)>{t("ui.chart.remove")}</button>
+                        })}
+                    </div>
+                    <div class="table" hidden=move || !mode.get()>
+                        <button type="button" data-chart-series="" on:click=move |_| back.set(true, false)>{t("ui.chart.options")}</button>
+                        {table}
+                    </div>
+                </crate::popover::Popover>
+            </div>
+        }.into_any()
+    }
 }
 
 /// A text of a drawing, such as the name of a reference line, a tick with words or the unit of an
@@ -762,7 +642,7 @@ fn svg_text(class: &'static str, x: f64, y: f64, anchor: Option<&'static str>, t
 
 /// A series colour marker: a solid/dashed line, or a filled swatch for a stacked part.
 #[component]
-fn SeriesKey(colour: usize, dashed: bool, #[prop(optional)] filled: bool, #[prop(optional)] projected: bool) -> impl IntoView {
+pub(crate) fn SeriesKey(colour: usize, dashed: bool, #[prop(optional)] filled: bool, #[prop(optional)] projected: bool) -> impl IntoView {
     view! {
         <svg class="key" viewBox="0 0 24 8" aria-hidden="true">
             {if filled {
@@ -774,7 +654,7 @@ fn SeriesKey(colour: usize, dashed: bool, #[prop(optional)] filled: bool, #[prop
     }
 }
 
-/// Lines over time on one axis, with a crosshair, a tooltip, the list «Reihen» and a table view.
+/// Time series sharing one scale, with an inspectable legend, individual switches and a data table.
 /// `chart` is the stable key of the chart: the switches of its series and the choice to show the
 /// series that run together one by one are stored with the overview of the user. `facts` are
 /// lines of text below the drawing that the application adds, such as values of another quantity.
@@ -787,6 +667,8 @@ pub fn LineChart(
     #[prop(optional)] chart: Option<String>,
     #[prop(optional)] together: Vec<Together>,
     #[prop(optional)] facts: Vec<(String, String)>,
+    #[prop(optional)] band: bool,
+    #[prop(optional)] selection_key: Option<String>,
     #[prop(optional)] series_open: bool,
     /// The period the user chose, from and to in seconds; a series counts as unchanged only
     /// against it.
@@ -794,22 +676,23 @@ pub fn LineChart(
 ) -> impl IntoView {
     let (frame, drawing_width) = drawing_size();
     let focused = RwSignal::new(None::<String>);
-    let lines: Vec<Line> = lines.into_iter().filter(|l| !l.points.is_empty()).collect();
     let id = title.to_lowercase().replace(|c: char| !c.is_alphanumeric(), "-");
+    let chart_key = chart.unwrap_or_else(|| id.clone());
+    let menu = ChartMenu::new(&chart_key, band, series_open);
     if lines.is_empty() {
         return view! {
             <figure class="chart" data-chart=id>
-                <figcaption><h3>{abbreviated(&title)}</h3></figcaption>
+                {menu.empty_heading(&title)}
                 <p class="empty">{t("ui.chart.no_data")}</p>
             </figure>
         }
         .into_any();
     }
-    let chart_key = chart.unwrap_or_else(|| id.clone());
+    let selection_key = selection_key.unwrap_or_else(|| chart_key.clone());
     let default_off: Vec<String> = lines.iter().filter(|l| l.default_off).map(|l| l.key.clone()).collect();
     // the series not drawn: switched off, or off by default and not switched on
     let off = {
-        let chart_key = chart_key.clone();
+        let chart_key = selection_key.clone();
         Memo::new(move |_| {
             let layout = layout();
             let switched_on = layout.series_on.get(&chart_key).cloned().unwrap_or_default();
@@ -827,23 +710,10 @@ pub fn LineChart(
         Memo::new(move |_| layout().references.contains(&chart_key))
     };
     let toggle = {
-        let chart_key = chart_key.clone();
+        let chart_key = selection_key;
         move |key: String, on: bool, off_by_default: bool| {
             focused.set(None);
-            update_layout(|l| {
-                let off = l.series_off.entry(chart_key.clone()).or_default();
-                off.retain(|k| *k != key);
-                if !on && !off_by_default {
-                    off.push(key.clone());
-                }
-                let switched_on = l.series_on.entry(chart_key.clone()).or_default();
-                switched_on.retain(|k| *k != key);
-                if on && off_by_default {
-                    switched_on.push(key.clone());
-                }
-                l.series_off.retain(|_, v| !v.is_empty());
-                l.series_on.retain(|_, v| !v.is_empty());
-            });
+            update_layout(|l| l.set_series_visible(&chart_key, &key, on, off_by_default));
         }
     };
     let show_single = {
@@ -856,12 +726,7 @@ pub fn LineChart(
     };
     let pointer_key = chart_key.clone();
     let table_lines = lines.clone();
-    let rows: Vec<f64> = {
-        let mut ts: Vec<f64> = table_lines.iter().flat_map(|line| line.points.iter().rev().take(MAX_ROWS).map(|q| q.0)).collect();
-        ts.sort_by(|a, b| a.total_cmp(b));
-        ts.dedup();
-        ts.into_iter().rev().take(MAX_ROWS).collect()
-    };
+    let rows = crate::multi_chart::table_times(table_lines.iter());
     // the period the user chose decides what counts as unchanged; without one, the readings' own span
     let (p0, p1) = range.unwrap_or_else(|| lines.iter().flat_map(|l| l.points.iter().map(|p| p.0)).fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), t| (a.min(t), b.max(t))));
     let constant_keys: Vec<String> = lines.iter().filter(|l| unchanged_with_source(&l.points, l.bounds, &l.gaps, p0, p1, l.explicit_gaps)).map(|l| l.key.clone()).collect();
@@ -869,16 +734,99 @@ pub fn LineChart(
     let all_lines = StoredValue::new(lines.clone());
     let figure_unit = unit.clone();
     let drawing_title = title.clone();
+    let list_unit = unit.clone();
+    let list_lines = lines.clone();
+    let series_list = move || {
+        let excluded = off.get();
+        list_lines
+            .iter()
+            .map(|l| {
+                let key = l.key.clone();
+                let toggle = toggle.clone();
+                let on = !excluded.contains(&l.key);
+                let by_default = l.default_off;
+                let value = l.last().map(|v| with_unit(v, &list_unit)).unwrap_or_else(|| t("ui.chart.no_reading"));
+                let hover_key = key.clone();
+                let focus_key = key.clone();
+                view! {
+                    <label class="series-row" data-series=l.key.clone()
+                        on:pointerenter=move |_| { if !off.get().contains(&hover_key) { focused.set(Some(hover_key.clone())); } }
+                        on:pointerleave=move |_| focused.set(None)
+                        on:focusin=move |_| { if !off.get().contains(&focus_key) { focused.set(Some(focus_key.clone())); } }
+                        on:focusout=move |_| focused.set(None)>
+                        <input type="checkbox" role="switch" prop:checked=on on:change=move |ev| toggle(key.clone(), event_target_checked(&ev), by_default) />
+                        <SeriesKey colour=l.slot dashed=list_constant.contains(&l.key) />
+                        <span class="series-name">{abbreviated(&l.label)}</span>
+                        <span class="series-value">{abbreviated(&value)}</span>
+                    </label>
+                }
+            })
+            .collect_view()
+    };
+    let table_view = move || view! { <div class="scroll">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th scope="col">{t("ui.chart.time")}</th>
+                                {table_lines.iter().map(|l| view! { <th scope="col">{table_label(&l.label)}</th> }).collect_view()}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {rows
+                                .iter().copied()
+                                .map(|t| {
+                                    view! {
+                                        <tr>
+                                            <th scope="row">{date_time(t).replace('\u{a0}', " ")}</th>
+                                            {table_lines
+                                                .iter()
+                                                .map(|line| {
+                                                    let v = reading_at(line, t).map(|v| number(v, 1)).unwrap_or_default();
+                                                    view! { <td data-label=line.label.clone()>{v}</td> }
+                                                })
+                                                .collect_view()}
+                                        </tr>
+                                    }
+                                })
+                                .collect_view()}
+                        </tbody>
+                    </table>
+                </div> }.into_any();
+    let chart_menu = menu.clone();
+    let descriptions = move || view! {
+        {note.as_ref().map(|n| view! { <p class="note">{abbreviated(n)}</p> })}
+        {facts.iter().map(|(head, text)| view! { <p class="facts" data-facts="other"><strong>{abbreviated(head)}</strong>" "{abbreviated(text)}</p> }).collect_view()}
+    };
+    let panel = move |notes: AnyView| {
+        if band { return ().into_any(); }
+        chart_menu.panel(view! {
+            <fieldset class="series"><legend>{t("ui.chart.series")}</legend><div class="series-list">{series_list.clone()}</div></fieldset>
+            {notes}{descriptions()}
+        }.into_any(), Some(table_view()))
+    };
     let drawing = move || {
         let off = off.get();
         let lines = all_lines.get_value();
         let shown: Vec<&Line> = lines.iter().filter(|l| !off.contains(&l.key)).collect();
         if shown.is_empty() {
-            return view! { <p class="empty chart-no-series">{t("ui.chart.select_series")}</p> }.into_any();
+            return view! {
+                <p class="empty chart-no-series">{t("ui.chart.select_series")}</p>
+                {panel(().into_any())}
+            }.into_any();
+        }
+        let sampled: Vec<&Line> = shown.iter().copied().filter(|l| !l.points.is_empty()).collect();
+        if sampled.is_empty() {
+            return view! {
+                <p class="empty">{t("ui.chart.no_data")}</p>
+                <div class="live-legend"><ul class="chart-ends">{shown.iter().map(|l| view! {
+                    <li data-series=l.key.clone()><SeriesKey colour=l.slot dashed=false /><span>{abbreviated(&l.label)}</span><span class="series-value">{t("ui.chart.no_reading")}</span></li>
+                }).collect_view()}</ul></div>
+                {panel(().into_any())}
+            }.into_any();
         }
         let is_constant = |l: &Line| constant_keys.contains(&l.key);
         // a chart of unchanged series only draws them as they are
-        let (constant, measured): (Vec<&Line>, Vec<&Line>) = shown.iter().copied().partition(|l| is_constant(l) && shown.iter().any(|m| !is_constant(m)));
+        let (constant, measured): (Vec<&Line>, Vec<&Line>) = sampled.iter().copied().partition(|l| is_constant(l) && sampled.iter().any(|m| !is_constant(m)));
         // the second of two series that run together is named below the drawing
         let mut folded: Vec<(String, String, String, f64)> = Vec::new();
         if !single.get() {
@@ -898,7 +846,7 @@ pub fn LineChart(
         let mut references: Vec<&Line> = Vec::new();
         for line in &constant {
             let v = line.last().unwrap_or_default();
-            if drawn.is_empty() || all_references.get() || (v >= m0 - reach && v <= m1 + reach) {
+            if band || drawn.is_empty() || all_references.get() || (v >= m0 - reach && v <= m1 + reach) {
                 references.push(line);
             } else if v > m1 {
                 above.push((plain(&line.short), v));
@@ -911,7 +859,7 @@ pub fn LineChart(
         let in_scale: Vec<&Line> = drawn.iter().chain(references.iter()).copied().collect();
         let times = in_scale.iter().flat_map(|l| l.points.iter().map(|p| p.0));
         let (x0, x1) = times.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), t| (a.min(t), b.max(t)));
-        let (x0, x1) = if !x0.is_finite() { (0.0, 1.0) } else if x1 - x0 < 60.0 { (x0 - 60.0, x1 + 60.0) } else { (x0, x1) };
+        let (x0, x1) = if band && p0.is_finite() && p1 > p0 { (p0, p1) } else if !x0.is_finite() { (0.0, 1.0) } else if x1 - x0 < 60.0 { (x0 - 60.0, x1 + 60.0) } else { (x0, x1) };
         let values = in_scale.iter().flat_map(|l| l.points.iter().map(|p| p.1));
         let (v0, v1) = values.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
         let (v0, v1) = if v0.is_finite() { (v0, v1) } else { (0.0, 1.0) };
@@ -921,37 +869,12 @@ pub fn LineChart(
         // values remain inside the drawing, with the series colour and collision spacing.
         let gutter = MR;
         let unit = figure_unit.clone();
-        let texts: Vec<(usize, f64, Vec<(String, bool)>)> = drawn.iter().filter_map(|line| {
-            let value = line.last()?;
-            let lines = label_lines("", &with_unit(value, &unit), w - ML - MR).into_iter().filter(|(text, _)| !text.is_empty()).collect();
-            Some((line.slot, value, lines))
-        }).collect();
-        let h = drawing_height(texts.iter().map(|(_, _, lines)| lines.len()));
+        let h = H;
         let scale = Scale { right: gutter, h, ..Scale::new(w, x0, x1, y0, y1) };
         let (x_ticks, x_step) = time_ticks(x0, x1, most_ticks(scale.plot_right() - ML));
         let y_decimals = tick_decimals(&y_ticks, usize::from((y1 - y0) < 10.0));
         let span = x1 - x0;
-        let labels = place_labels(
-            texts.into_iter().filter(|(_, _, lines)| lines.iter().all(|(text, _)| text_width(text, false) + 8.0 <= scale.plot_right() - ML)).map(|(slot, v, lines)| EndLabel { slot, lines, anchor: scale.y(v), top: 0.0 }).collect(),
-            4.0,
-            h - MB - END_BOTTOM,
-        );
-        // Reference names use the left of the plot, leaving room for the endpoint values.
-        // Their full names and values remain below the plot when that text would not fit.
-        let endpoint_width = drawn.iter().filter_map(|line| line.last()).map(|value| text_width(&with_unit(value, &unit), false)).fold(0.0, f64::max);
-        let reference_right = scale.plot_right() - endpoint_width - 16.0;
-        let reference_labels = place_reference_labels(
-            references
-                .iter()
-                .map(|l| {
-                    let v = l.last().unwrap_or_default();
-                    (scale.y(v), format!("{} {}", l.short, number(v, 1)))
-                })
-                .collect(),
-            h - MB,
-            reference_right,
-        );
-        // the crosshair and its tooltip, over the drawn lines and the folded ones
+        // The cursor identifies measurements of drawn and combined series.
         let hover_lines: Vec<Line> = drawn
             .iter()
             .chain(references.iter())
@@ -960,11 +883,15 @@ pub fn LineChart(
             .cloned()
             .collect();
         let all_times = inspection_times(&shown, x0, x1);
+        if all_times.is_empty() {
+            return view! { <p class="empty">{t("ui.chart.no_data")}</p>{panel(().into_any())} }.into_any();
+        }
         let kept = POINTERS.with(|p| p.borrow().get(&pointer_key).copied());
         let active = web_sys::window().and_then(|window| window.document()).and_then(|document| document.active_element())
             .filter(|element| element.get_attribute("data-inspector").as_deref() == Some(&pointer_key));
         let inspected = active.as_ref().and_then(|element| element.get_attribute("data-inspected-time"))
-            .and_then(|text| text.parse::<f64>().ok()).and_then(|time| scale.nearest_time(&all_times, scale.x(time)));
+            .and_then(|text| text.parse::<f64>().ok()).or_else(|| crate::chart_focus::reading_for(&pointer_key))
+            .and_then(|time| scale.nearest_time(&all_times, scale.x(time)));
         let hover = RwSignal::new(inspected.or_else(|| kept.and_then(|fraction| scale.nearest_time(&all_times, fraction * w))));
         let slider = NodeRef::<leptos::html::Div>::new();
         if active.is_some() {
@@ -1014,16 +941,6 @@ pub fn LineChart(
         // The readout covers every selected series, including references outside the plot.
         // Keep markers restricted to readings that can actually be drawn at this timestamp.
         let selected_lines = StoredValue::new(shown.iter().map(|&line| (line.clone(), is_constant(line))).collect::<Vec<_>>());
-        let readout_unit = unit.clone();
-        let readout = move || hover.get().map(|time| {
-            let entries = selected_lines.with_value(|lines| lines.iter().map(|(line, constant)| {
-                view! {
-                    <dt><SeriesKey colour=line.slot dashed=*constant /><span class="tooltip-text">{abbreviated(&line.label)}</span></dt>
-                    <dd>{inspected_reading(line, time, &readout_unit)}</dd>
-                }
-            }).collect_view());
-            view! { <div class="chart-tooltip" class:at-end={time < (x0 + x1) / 2.0} aria-hidden="true"><p>{date_time(time)}</p><dl>{entries}</dl></div> }
-        });
         let crosshair = move || {
             hover.get().map(|t| {
                 let scale = Scale { right: gutter, h, ..Scale::new(w, x0, x1, y0, y1) };
@@ -1052,23 +969,39 @@ pub fn LineChart(
         });
         let folded_facts = folded
             .iter()
-            .map(|(_, label, other, threshold)| {
+            .map(|(series, label, other, threshold)| {
                 let text = tf("ui.chart.together_text", &[("name", label.clone()), ("threshold", with_unit(*threshold, &unit)), ("other", other.clone())]);
                 view! {
                     <p class="facts" data-facts="together">
                         <strong>{t("ui.chart.together")}</strong>" "{abbreviated(&text)}" "
-                        <button type="button" class="link" on:click=show_single.clone()>{t("ui.chart.show_single")}</button>
+                        <button type="button" class="link" data-chart-focus=series.clone() on:click=show_single.clone()>{t("ui.chart.show_single")}</button>
                     </p>
                 }
             })
             .collect_view();
         let plot_right = scale.plot_right();
         let names_below = view! {
-            <ul class="chart-ends">
-                {shown.iter().map(|line| view! {
-                    <li data-series=line.key.clone() on:pointerenter={let key = line.key.clone(); move |_| focused.set(Some(key.clone()))} on:pointerleave=move |_| focused.set(None)><SeriesKey colour=line.slot dashed=is_constant(line) /><span>{abbreviated(&line.label)}</span><span class="series-value">{line.last().map(|v| with_unit(v, &unit))}</span></li>
-                }).collect_view()}
-            </ul>
+            <div class="live-legend" aria-label=t("ui.chart.legend")>
+                {move || hover.get().map(|time| view! { <time class="legend-time">{date_time(time)}</time> })}
+                <ul class="chart-ends">
+                    {shown.iter().map(|line| {
+                        let line = (*line).clone();
+                        let row_key = line.key.clone();
+                        let highlight = row_key.clone();
+                        let constant = is_constant(&line);
+                        let slot = line.slot;
+                        let label = abbreviated(&line.label);
+                        let readout_unit = unit.clone();
+                        view! {
+                            <li data-series=row_key on:pointerenter=move |_| focused.set(Some(highlight.clone())) on:pointerleave=move |_| focused.set(None)>
+                                <SeriesKey colour=slot dashed=constant /><span>{label}</span>
+                                <span class="series-value">{move || hover.get().map(|time| inspected_reading(&line, time, &readout_unit))
+                                    .unwrap_or_else(|| line.last().map(|v| with_unit(v, &readout_unit)).unwrap_or_else(|| t("ui.chart.no_reading")))}</span>
+                            </li>
+                        }
+                    }).collect_view()}
+                </ul>
+            </div>
         };
         let spoken_unit = unit.clone();
         let spoken_value = move || {
@@ -1083,7 +1016,7 @@ pub fn LineChart(
         view! {
             <div class="chart-drawing" role="slider" tabindex="0" node_ref=slider data-inspector=pointer_key.clone() data-inspected-time=move || hover.get().map(|time| time.to_string()) aria-label=format!("{} · {}", drawing_title, t("ui.chart.time"))
                 aria-valuemin="1" aria-valuemax=times.with_value(Vec::len).to_string() aria-valuenow=move || (selected() + 1).to_string() aria-valuetext=spoken_value
-                on:keydown=inspect on:focus=move |_| { if hover.get_untracked().is_none() { hover.set(times.with_value(|v| v.last().copied())); } } on:blur=move |_| hover.set(None)>
+                on:keydown=inspect on:focus=move |_| { if !crate::chart_focus::restoring() && hover.get_untracked().is_none() { hover.set(times.with_value(|v| v.last().copied())); } } on:blur=move |_| hover.set(None)>
             <svg
                 class="plot" font-size="14"
                 viewBox=format!("0 0 {w} {h}")
@@ -1140,108 +1073,18 @@ pub fn LineChart(
                     })
                     .collect_view()}
                 {crosshair}
-                {reference_labels.into_iter().map(reference_label).collect_view()}
-                {labels
-                    .into_iter()
-                    .map(|label| {
-                        let first = label.top + LINE - 3.0;
-                        let label_x = plot_right - 8.0 - label.lines.iter().map(|(text, _)| text_width(text, false)).fold(0.0, f64::max);
-                        let moved = (first - 4.0 - label.anchor).abs() > 1.0;
-                        view! {
-                            <g class=format!("end-label s{}", label.slot)>
-                                {moved.then(|| view! { <line class="leader" x1={at(plot_right + 3.0)} y1={at(label.anchor)} x2={at(plot_right - 4.0)} y2={at(first - 4.0)} /> })}
-                                {label.lines.iter().enumerate().map(|(i, (text, value))| label_line(text, *value, label_x, first + LINE * i as f64)).collect_view()}
-                            </g>
-                        }
-                    })
-                    .collect_view()}
             </svg>
-            {readout}
             </div>
             {names_below}
-            {facts_above}
-            {folded_facts}
+            {panel(view! { {facts_above}{folded_facts} }.into_any())}
         }
         .into_any()
-    };
-    let list_lines = lines.clone();
-    let series_list = move || {
-        let excluded = off.get();
-        list_lines
-            .iter()
-            .map(|l| {
-                let key = l.key.clone();
-                let toggle = toggle.clone();
-                let on = !excluded.contains(&l.key);
-                let by_default = l.default_off;
-                let value = l.last().map(|v| with_unit(v, &unit)).unwrap_or_default();
-                let hover_key = key.clone();
-                let focus_key = key.clone();
-                view! {
-                    <label class="series-row" data-series=l.key.clone()
-                        on:pointerenter=move |_| { if !off.get().contains(&hover_key) { focused.set(Some(hover_key.clone())); } }
-                        on:pointerleave=move |_| focused.set(None)
-                        on:focusin=move |_| { if !off.get().contains(&focus_key) { focused.set(Some(focus_key.clone())); } }
-                        on:focusout=move |_| focused.set(None)>
-                        <input type="checkbox" role="switch" prop:checked=on on:change=move |ev| toggle(key.clone(), event_target_checked(&ev), by_default) />
-                        <SeriesKey colour=l.slot dashed=list_constant.contains(&l.key) />
-                        <span class="series-name">{abbreviated(&l.label)}</span>
-                        <span class="series-value">{abbreviated(&value)}</span>
-                    </label>
-                }
-            })
-            .collect_view()
     };
     view! {
         <div class="chart-frame" node_ref=frame>
         <figure class="chart line-chart" data-chart=id.clone()>
-            <figcaption>
-                <h3>{abbreviated(&title)}</h3>
-                {note.map(|n| view! { <p class="note">{abbreviated(&n)}</p> })}
-            </figcaption>
+            {menu.heading(&title)}
             {drawing}
-            {facts.into_iter().map(|(head, text)| view! { <p class="facts" data-facts="other"><strong>{abbreviated(&head)}</strong>" "{abbreviated(&text)}</p> }).collect_view()}
-            <div class="chart-tools">
-            <details class="series" data-disclosure=format!("{id}:series") open=is_open(&format!("{id}:series"), series_open) on:toggle=remember_open>
-                <summary>{icon(Icon::Settings)}<span class="series-title">{t("ui.chart.series")}</span><span class="series-count" aria-hidden="true">{move || {
-                    let off = off.get();
-                    all_lines.with_value(|lines| format!("{}/{}", lines.iter().filter(|line| !off.contains(&line.key)).count(), lines.len()))
-                }}</span></summary>
-                <div class="series-list">{series_list}</div>
-            </details>
-            <details class="table" data-disclosure=format!("{id}:table") open=is_open(&format!("{id}:table"), false) on:toggle=remember_open>
-                <summary>{t("ui.chart.table")}</summary>
-                <div class="scroll">
-                    <table>
-                        <thead>
-                            <tr>
-                                <th scope="col">{t("ui.chart.time")}</th>
-                                {table_lines.iter().map(|l| view! { <th scope="col">{table_label(&l.label)}</th> }).collect_view()}
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {rows
-                                .into_iter()
-                                .map(|t| {
-                                    view! {
-                                        <tr>
-                                            <th scope="row">{date_time(t)}</th>
-                                            {table_lines
-                                                .iter()
-                                                .map(|line| {
-                                                    let v = reading_at(line, t).map(|v| number(v, 1)).unwrap_or_default();
-                                                    view! { <td>{v}</td> }
-                                                })
-                                                .collect_view()}
-                                        </tr>
-                                    }
-                                })
-                                .collect_view()}
-                        </tbody>
-                    </table>
-                </div>
-            </details>
-            </div>
         </figure>
         </div>
     }
@@ -1253,7 +1096,7 @@ fn bar_path(x: f64, y: f64, w: f64, base: f64) -> String {
     format!("M{x:.1},{base:.1} V{:.1} Q{x:.1},{y:.1} {:.1},{y:.1} H{:.1} Q{:.1},{y:.1} {:.1},{:.1} V{base:.1} Z", y + r, x + r, x + w - r, x + w, x + w, y + r)
 }
 
-/// Columns per category, value at the cap, a tooltip per column and a table view.
+/// Columns per category, with the selected value in the legend and all values in the table.
 #[component]
 pub fn BarChart(title: String, unit: String, bars: Vec<(String, f64)>, series: usize) -> impl IntoView {
     responsive_chart(move |w| bar_drawing(title.clone(), unit.clone(), bars.clone(), series, w))
@@ -1261,10 +1104,11 @@ pub fn BarChart(title: String, unit: String, bars: Vec<(String, f64)>, series: u
 
 fn bar_drawing(title: String, unit: String, bars: Vec<(String, f64)>, series: usize, w: f64) -> AnyView {
     let id = title.to_lowercase().replace(|c: char| !c.is_alphanumeric(), "-");
+    let menu = ChartMenu::new(&id, false, false);
     if bars.is_empty() {
         return view! {
             <figure class="chart" data-chart=id>
-                <figcaption><h3>{abbreviated(&title)}</h3></figcaption>
+                {menu.empty_heading(&title)}
                 <p class="empty">{t("ui.chart.no_data")}</p>
             </figure>
         }
@@ -1281,15 +1125,13 @@ fn bar_drawing(title: String, unit: String, bars: Vec<(String, f64)>, series: us
     let label_width = bars.iter().map(|(name, _)| text_width(name, false)).fold(0.0, f64::max) + 12.0;
     let fitted = ((w - ML - MR) / label_width).floor().max(1.0) as usize;
     let every = bars.len().div_ceil(fitted).max(1);
-    let value_width = bars.iter().map(|(_, value)| text_width(&number(*value, 0), false)).fold(0.0, f64::max) + 8.0;
-    let caps = ((w - ML - MR) / value_width).floor().max(1.0) as usize;
-    let cap_every = bars.len().div_ceil(caps).max(1);
+    let hovered = RwSignal::new(None::<usize>);
     let table = bars.clone();
     let table_unit = unit.clone();
     view! {
         <figure class="chart" data-chart=id>
-            <figcaption><h3>{abbreviated(&title)}</h3></figcaption>
-            <svg class="plot" font-size="14" viewBox=format!("0 0 {w} {H}") data-drawing=drawing_kind(w) role="img" aria-label=title.clone()>
+            {menu.heading(&title)}
+            <svg class="plot" on:pointerleave=move |_| hovered.set(None) font-size="14" viewBox=format!("0 0 {w} {H}") data-drawing=drawing_kind(w) role="img" aria-label=title.clone()>
                 <rect class="plot-ground" x={at(ML)} y={at(MT)} width={at(w - ML - MR)} height={at(H - MT - MB)} />
                 <g class="gridlines">
                     {ticks
@@ -1311,11 +1153,8 @@ fn bar_drawing(title: String, unit: String, bars: Vec<(String, f64)>, series: us
                         let x = ML + band * i as f64 + (band - width) / 2.0;
                         let y = scale.y(*value);
                         view! {
-                            <g class="bar">
-                                <path class=format!("fill s{series}") d=bar_path(x, y, width, H - MB)>
-                                    <title>{format!("{label}: {} {unit}", number(*value, 1))}</title>
-                                </path>
-                                {(bars.len() <= 14 && i % cap_every == 0).then(|| view! { <text class="label" x={at(x + width / 2.0)} y={at(y - 4.0)} text-anchor="middle">{number(*value, 0)}</text> })}
+                            <g class="bar" tabindex="0" on:pointerenter=move |_| hovered.set(Some(i)) on:focus=move |_| hovered.set(Some(i)) on:blur=move |_| hovered.set(None)>
+                                <path class=format!("fill s{series}") d=bar_path(x, y, width, H - MB) aria-label=format!("{label}: {} {unit}", number(*value, 1)) />
                                 {(i % every == 0).then(|| {
                                     let (at_x, anchor) = x_label_place(x + width / 2.0, label, w - MR);
                                     svg_text("tick", at_x, H - 10.0, Some(anchor), label.clone())
@@ -1326,32 +1165,32 @@ fn bar_drawing(title: String, unit: String, bars: Vec<(String, f64)>, series: us
                     .collect_view()}
                 <line class="axis" x1={at(ML)} x2={at(w - MR)} y1={at(H - MB)} y2={at(H - MB)} />
             </svg>
-            <details class="table" data-disclosure=format!("{title}:table") open=is_open(&format!("{title}:table"), false) on:toggle=remember_open>
-                <summary>{t("ui.chart.table")}</summary>
-                <div class="scroll">
+            <ul class="chart-ends">{move || {
+                let index = hovered.get().unwrap_or(bars.len() - 1);
+                let (label, value) = &bars[index];
+                view! { <li><SeriesKey colour=series dashed=false filled=true /><span>{abbreviated(label)}</span><span class="series-value">{with_unit(*value, &unit)}</span></li> }
+            }}</ul>
+            {menu.panel(().into_any(), Some(view! { <div class="scroll">
                     <table>
                         <thead><tr><th scope="col">{t("ui.chart.day")}</th><th scope="col">{abbreviated(&table_unit)}</th></tr></thead>
                         <tbody>
                             {table.into_iter().map(|(label, value)| view! { <tr><th scope="row">{abbreviated(&label)}</th><td>{number(value, 1)}</td></tr> }).collect_view()}
                         </tbody>
                     </table>
-                </div>
-            </details>
+                </div> }.into_any()))}
         </figure>
     }
     .into_any()
 }
 
-/// Dots of y against x with horizontal reference lines. A reference line within a quarter of the
-/// measured range of y stands in the drawing with its name; the others are named below it with
-/// «Alle Grenzen zeigen», which draws every one of them. With a `chart` key that choice is kept
-/// with the overview of the user.
+/// Each (time, x, y) sample is one selectable dot. The two axis readings always belong to it.
+/// Reference values outside the measured range can be included from the chart menu.
 #[component]
 pub fn Scatter(
     title: String,
     x_unit: String,
     y_unit: String,
-    points: Vec<(f64, f64)>,
+    points: Vec<(f64, f64, f64)>,
     references: Vec<(String, f64)>,
     #[prop(optional)] unit: String,
     #[prop(optional)] chart: Option<String>,
@@ -1361,23 +1200,25 @@ pub fn Scatter(
         let key = key.clone();
         Memo::new(move |_| layout().references.contains(&key))
     };
-    responsive_chart(move |w| scatter_drawing(title.clone(), x_unit.clone(), y_unit.clone(), points.clone(), references.clone(), unit.clone(), key.clone(), all_references.get(), w))
+    let selected_time = RwSignal::new(crate::chart_focus::reading_for(&key));
+    responsive_chart(move |w| scatter_drawing(title.clone(), x_unit.clone(), y_unit.clone(), points.clone(), references.clone(), unit.clone(), key.clone(), all_references.get(), selected_time, w))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn scatter_drawing(title: String, x_unit: String, y_unit: String, points: Vec<(f64, f64)>, references: Vec<(String, f64)>, unit: String, key: String, show_all: bool, w: f64) -> AnyView {
+fn scatter_drawing(title: String, x_unit: String, y_unit: String, points: Vec<(f64, f64, f64)>, references: Vec<(String, f64)>, unit: String, key: String, show_all: bool, selected_time: RwSignal<Option<f64>>, w: f64) -> AnyView {
     let id = title.to_lowercase().replace(|c: char| !c.is_alphanumeric(), "-");
+    let menu = ChartMenu::new(&key, false, false);
     if points.is_empty() {
         return view! {
             <figure class="chart" data-chart=id>
-                <figcaption><h3>{abbreviated(&title)}</h3></figcaption>
+                {menu.empty_heading(&title)}
                 <p class="empty">{t("ui.chart.no_data")}</p>
             </figure>
         }
         .into_any();
     }
-    let (xa, xb) = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.0), b.max(p.0)));
-    let (pa, pb) = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.1), b.max(p.1)));
+    let (xa, xb) = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &(_, x, _)| (a.min(x), b.max(x)));
+    let (pa, pb) = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &(_, _, y)| (a.min(y), b.max(y)));
     let reach = (pb - pa).abs().max(1.0) * REFERENCE_REACH;
     let mut inside: Vec<(String, f64)> = Vec::new();
     let mut above: Vec<(String, f64)> = Vec::new();
@@ -1393,19 +1234,80 @@ fn scatter_drawing(title: String, x_unit: String, y_unit: String, points: Vec<(f
     }
     above.sort_by(|a, b| b.1.total_cmp(&a.1));
     below.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let ys = points.iter().map(|p| p.1).chain(inside.iter().map(|r| r.1));
+    let ys = points.iter().map(|p| p.2).chain(inside.iter().map(|r| r.1));
     let (ya, yb) = ys.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
     let (x0, x1, x_ticks) = nice_ticks(xa, xb, most_ticks(w - ML - MR));
     let (y0, y1, y_ticks) = nice_ticks(ya, yb, 5.0);
     let (x_decimals, y_decimals) = (tick_decimals(&x_ticks, 0), tick_decimals(&y_ticks, 0));
     let scale = Scale { bottom: MB_SCATTER, w, ..Scale::new(w, x0, x1, y0, y1) };
-    let shown: Vec<(f64, f64)> = if points.len() > 2000 { points.iter().step_by(points.len() / 2000 + 1).copied().collect() } else { points.clone() };
-    let labels = place_reference_labels(inside.iter().map(|(name, v)| (scale.y(*v), format!("{name} {}", number(*v, 1)))).collect(), H - MB_SCATTER, scale.plot_right());
-    let named_references = (labels.is_empty() && !inside.is_empty()).then(|| view! {
+    // Centre the labels under their temperatures. The separate baseline lets
+    // both end labels use the margins below the plot when text is enlarged.
+    let candidates: Vec<_> = x_ticks.iter().map(|&value| {
+        let label = number(value, x_decimals);
+        let half = text_width(&label, false) / 2.;
+        let x = scale.x(value).max(half + 2.).min(w - half - 2.);
+        (label, x, half)
+    }).collect();
+    let mut x_labels = Vec::new();
+    if let (Some(first), Some(last)) = (candidates.first(), candidates.last()) {
+        let gap = 3.;
+        let right_limit = last.1 - last.2 - gap;
+        if first.1 + first.2 > right_limit {
+            x_labels.push(&candidates[candidates.len() / 2]);
+        } else {
+            let mut next_left = f64::NEG_INFINITY;
+            for candidate in &candidates[..candidates.len()-1] {
+                let (_, x, half) = candidate;
+                if x - half >= next_left && x + half <= right_limit {
+                    x_labels.push(candidate);
+                    next_left = x + half + gap;
+                }
+            }
+            x_labels.push(last);
+        }
+    }
+    let mut shown: Vec<_> = points.iter().step_by(points.len().div_ceil(2000)).copied().collect();
+    if let Some(&latest) = points.last().filter(|point| shown.last() != Some(*point)) {
+        shown.push(latest);
+    }
+    let samples = StoredValue::new(shown);
+    let last = samples.with_value(|p| p.len() - 1);
+    let selected = move || selected_time.get().and_then(|time| samples.with_value(|p| p.binary_search_by(|s| s.0.total_cmp(&time)).ok())).unwrap_or(last);
+    let sample = move || samples.with_value(|p| p[selected()]);
+    let inspect = move |event: leptos::ev::KeyboardEvent| {
+        let index = match event.key().as_str() {
+            "Home" => 0,
+            "End" => last,
+            "ArrowLeft" | "ArrowDown" => selected().saturating_sub(1),
+            "ArrowRight" | "ArrowUp" => (selected() + 1).min(last),
+            "Escape" => { selected_time.set(None); return; }
+            _ => return,
+        };
+        event.prevent_default();
+        selected_time.set(Some(samples.with_value(|p| p[index].0)));
+    };
+    let inspector_key = key.clone();
+    let x_axis = t("ui.chart.horizontal_axis");
+    let y_axis = t("ui.chart.vertical_axis");
+    let spoken = {
+        let x = format!("{x_axis} · {x_unit}");
+        let y = format!("{y_axis} · {y_unit}");
+        let unit = unit.clone();
+        move || { let (_, a, b) = sample(); format!("{x} {}, {y} {}", with_unit(a, &unit), with_unit(b, &unit)) }
+    };
+    let legend = view! {
         <ul class="chart-ends">
+            {[(x_unit.clone(), x_axis, true), (y_unit.clone(), y_axis, false)].into_iter().map(|(label, axis, x)| {
+                let unit = unit.clone();
+                let shaft = if x { "M2 8h13m-5-5 5 5-5 5" } else { "M8 15V2M3 7l5-5 5 5" };
+                view! { <li data-axis={if x {"x"} else {"y"}}>
+                    <svg class="key axis-key" viewBox="0 0 17 17" aria-hidden="true"><path d=shaft /></svg>
+                    <span><span class="axis-direction">{axis}" · "</span>{abbreviated(&label)}</span>
+                    <span class="series-value">{move || { let (_,a,b) = sample(); with_unit(if x { a } else { b }, &unit) }}</span></li> }
+            }).collect_view()}
             {inside.iter().map(|(name, value)| view! { <li><SeriesKey colour=0 dashed=true /><span>{abbreviated(name)}</span><span class="series-value">{with_unit(*value, &unit)}</span></li> }).collect_view()}
         </ul>
-    });
+    };
     let list = |items: &[(String, f64)]| items.iter().map(|(n, v)| format!("{n} {}", with_unit(*v, &unit))).collect::<Vec<_>>().join(" · ");
     let outside = (!above.is_empty() || !below.is_empty()).then(|| {
         let show_references = move |_| {
@@ -1425,11 +1327,17 @@ fn scatter_drawing(title: String, x_unit: String, y_unit: String, points: Vec<(f
             </p>
         }
     });
+    let column_heading = |name: &str| if unit.is_empty() { name.to_string() } else { format!("{name} ({unit})") };
     view! {
         <figure class="chart" data-chart=id>
-            <figcaption><h3>{abbreviated(&title)}</h3></figcaption>
-            <p class="chart-axis-unit">{abbreviated(&y_unit)}</p>
-            <svg class="plot" font-size="14" viewBox=format!("0 0 {w} {H}") data-drawing=drawing_kind(w) role="img" aria-label=title.clone()>
+            {menu.heading(&title)}
+            <div class="chart-drawing" role="slider" tabindex="0" data-inspector=inspector_key data-inspected-time=move || selected_time.get().map(|time| time.to_string())
+                aria-label=title.clone() aria-valuemin="1" aria-valuemax=(last + 1).to_string() aria-valuenow=move || (selected() + 1).to_string() aria-valuetext=spoken
+                on:keydown=inspect on:blur=move |_| selected_time.set(None)>
+            <svg class="plot" on:pointerleave=move |event: web_sys::PointerEvent| {
+                // Touch leaves the element as soon as the finger lifts. Keep the tapped pair.
+                if event.pointer_type() == "mouse" { selected_time.set(None); }
+            } font-size="14" viewBox=format!("0 0 {w} {H}") data-drawing=drawing_kind(w) role="img" aria-label=title.clone()>
                 <rect class="plot-ground" x={at(ML)} y={at(MT)} width={at(w - MR - ML)} height={at(H - MB_SCATTER - MT)} />
                 <g class="gridlines">
                     {y_ticks
@@ -1442,12 +1350,9 @@ fn scatter_drawing(title: String, x_unit: String, y_unit: String, points: Vec<(f
                             }
                         })
                         .collect_view()}
-                    {x_ticks
-                        .iter()
-                        .map(|v| {
-                            let label = number(*v, x_decimals);
-                            let (x, anchor) = x_label_place(scale.x(*v), &label, w - MR);
-                            view! { <text class="tick" x={at(x)} y={at(H - MB_SCATTER + 16.0)} text-anchor=anchor>{label}</text> }
+                    {x_labels.into_iter()
+                        .map(|(label,x,_)| {
+                            view! { <text class="tick" x={at(*x)} y={at(H - MB_SCATTER + 24.0)} text-anchor="middle">{label.clone()}</text> }
                         })
                         .collect_view()}
                     <line class="axis" x1={at(ML)} x2={at(w - MR)} y1={at(H - MB_SCATTER)} y2={at(H - MB_SCATTER)} />
@@ -1456,32 +1361,26 @@ fn scatter_drawing(title: String, x_unit: String, y_unit: String, points: Vec<(f
                     let y = scale.y(*v);
                     view! { <line class="series ref dashed" x1={at(ML)} x2={at(w - MR)} y1={at(y)} y2={at(y)} /> }
                 }).collect_view()}
-                {shown
-                    .iter()
-                    .map(|(x, y)| {
+                {samples.with_value(|p| p.iter().map(|&(time, x, y)| {
+                        let select = move |_| selected_time.set(Some(time));
                         view! {
-                            <circle class="dot s1" cx={at(scale.x(*x))} cy={at(scale.y(*y))} r="4">
-                                <title>{format!("{} {x_unit} → {} {y_unit}", number(*x, 1), number(*y, 1))}</title>
-                            </circle>
+                            <circle class="dot s1" on:pointerenter=select on:pointerdown=select cx={at(scale.x(x))} cy={at(scale.y(y))} r="4" />
                         }
-                    })
-                    .collect_view()}
-                {labels.into_iter().map(reference_label).collect_view()}
+                    }).collect_view())}
+                {move || selected_time.get().map(|_| { let (_, x, y) = sample(); view! {
+                    <circle class="scatter-selection" cx={at(scale.x(x))} cy={at(scale.y(y))} r="7" />
+                } })}
             </svg>
-            <p class="chart-axis-unit x">{abbreviated(&x_unit)}</p>
-            {named_references}
-            {outside}
-            <details class="table" data-disclosure=format!("{title}:table") open=is_open(&format!("{title}:table"), false) on:toggle=remember_open>
-                <summary>{t("ui.chart.table")}</summary>
-                <div class="scroll">
+            </div>
+            {legend}
+            {menu.panel(outside.into_any(), Some(view! { <div class="scroll">
                     <table>
-                        <thead><tr><th scope="col">{abbreviated(&x_unit)}</th><th scope="col">{abbreviated(&y_unit)}</th></tr></thead>
+                        <thead><tr><th scope="col">{abbreviated(&column_heading(&x_unit))}</th><th scope="col">{abbreviated(&column_heading(&y_unit))}</th></tr></thead>
                         <tbody>
-                            {points.iter().rev().take(MAX_ROWS).map(|(x, y)| view! { <tr><td>{number(*x, 1)}</td><td>{number(*y, 1)}</td></tr> }).collect_view()}
+                            {points.iter().rev().take(MAX_ROWS).map(|(_, x, y)| view! { <tr><td>{number(*x, 1)}</td><td>{number(*y, 1)}</td></tr> }).collect_view()}
                         </tbody>
                     </table>
-                </div>
-            </details>
+                </div> }.into_any()))}
         </figure>
     }
     .into_any()
@@ -1537,10 +1436,11 @@ pub fn properties(values: Vec<(&'static str, String)>) -> NodeRef<leptos::html::
 #[component]
 pub fn Timeline(title: String, rows: Vec<TimelineRow>, from: f64, to: f64) -> impl IntoView {
     let rows: Vec<TimelineRow> = rows.into_iter().filter(|r| !r.segments.is_empty()).collect();
+    let menu = ChartMenu::new("timeline", false, false);
     if rows.is_empty() {
         return view! {
             <figure class="chart" data-chart="timeline">
-                <figcaption><h3>{abbreviated(&title)}</h3></figcaption>
+                {menu.empty_heading(&title)}
                 <p class="empty">{t("ui.chart.no_data")}</p>
             </figure>
         }
@@ -1614,7 +1514,7 @@ pub fn Timeline(title: String, rows: Vec<TimelineRow>, from: f64, to: f64) -> im
     view! {
         <div class="chart-frame">
         <figure class="chart timeline" data-chart="timeline" data-from=from.to_string() data-to=to.to_string()>
-            <figcaption><h3>{abbreviated(&title)}</h3></figcaption>
+            {menu.heading(&title)}
             {any_changed.then(|| view! {
                 <div class="timeline-rows" role="img" aria-label=title.clone()>
                     {bars}
@@ -1624,10 +1524,12 @@ pub fn Timeline(title: String, rows: Vec<TimelineRow>, from: f64, to: f64) -> im
                     </div>
                 </div>
             })}
-            {folded}
-            <details class="table" data-disclosure=format!("{title}:table") open=is_open(&format!("{title}:table"), false) on:toggle=remember_open>
-                <summary>{t("ui.chart.table")}</summary>
-                <div class="scroll">
+            <ul class="chart-ends">
+                {rows.iter().filter_map(|row| row.segments.last().map(|segment| view! {
+                    <li><SeriesKey colour=segment.slot dashed=false filled=true /><span>{abbreviated(&row.label)}</span><span class="series-value">{abbreviated(&segment.label)}</span></li>
+                })).collect_view()}
+            </ul>
+            {menu.panel(folded.into_any(), Some(view! { <div class="scroll">
                     <table>
                         <thead>
                             <tr>
@@ -1645,8 +1547,7 @@ pub fn Timeline(title: String, rows: Vec<TimelineRow>, from: f64, to: f64) -> im
                                 .collect_view()}
                         </tbody>
                     </table>
-                </div>
-            </details>
+                </div> }.into_any()))}
         </figure>
         </div>
     }
@@ -1672,7 +1573,7 @@ fn stack_class(slot: usize, projected: bool) -> String {
     if projected { format!("fill s{slot} projected") } else { format!("fill s{slot}") }
 }
 
-/// A column per period with the series stacked in it, a tooltip per part and a table view whose
+/// A column per period with the series stacked in it, a legend for the inspected column and a table whose
 /// last column, `total`, sums each row. A column without any value stays empty, so a gap in the
 /// data shows as a gap; `empty` is the sentence when no column has a value.
 #[component]
@@ -1684,10 +1585,11 @@ pub fn StackedBarChart(title: String, unit: String, labels: Vec<String>, stacks:
 fn stacked_drawing(title: String, unit: String, labels: Vec<String>, stacks: Vec<Stack>, decimals: usize, empty: String, total: String, w: f64) -> AnyView {
     let id = title.to_lowercase().replace(|c: char| !c.is_alphanumeric(), "-");
     let value = |s: &Stack, i: usize| s.values.get(i).copied().flatten();
+    let menu = ChartMenu::new(&id, false, false);
     if !stacks.iter().any(|s| (0..labels.len()).any(|i| value(s, i).is_some())) {
         return view! {
             <figure class="chart" data-chart=id data-empty="true">
-                <figcaption><h3>{abbreviated(&title)}</h3></figcaption>
+                {menu.empty_heading(&title)}
                 <p class="empty">{empty}</p>
             </figure>
         }
@@ -1717,23 +1619,7 @@ fn stacked_drawing(title: String, unit: String, labels: Vec<String>, stacks: Vec
     let label_width = labels.iter().map(|name| text_width(name, false)).fold(0.0, f64::max) + 12.0;
     let fitted = ((plot_right - ML) / label_width).floor().max(1.0) as usize;
     let every = labels.len().div_ceil(fitted).max(1);
-    // A label at a column belongs to that interval. The legend gives the sums for the full period.
-    let last_column = totals.iter().enumerate().rev().find_map(|(index, total)| total.map(|sum| (index, sum)));
-    let cap = last_column.and_then(|(index, sum)| {
-        let text = format!("{}\u{a0}{unit}", number(sum, decimals));
-        let text_width = text_width(&text, false);
-        if text_width > plot_right - ML { return None; }
-        let centre = ML + band * (index as f64 + 0.5);
-        let x = (centre - text_width / 2.0).clamp(ML, plot_right - text_width);
-        let top = stacked(index, true);
-        let edge = if top > 0.0 || sum >= 0.0 { scale.y(top) - 6.0 } else { scale.y(stacked(index, false)) + LINE };
-        let y = edge.clamp(LINE, h - MB - 3.0);
-        Some(view! {
-            <g class="end-label" data-column=index.to_string()>
-                {label_line(&text, true, x, y)}
-            </g>
-        })
-    });
+    let hovered = RwSignal::new(None::<usize>);
     let columns = (0..labels.len())
         .map(|i| {
             let x = ML + band * i as f64 + (band - width) / 2.0;
@@ -1751,9 +1637,7 @@ fn stacked_drawing(title: String, unit: String, labels: Vec<String>, stacks: Vec
                         None => text,
                     };
                     Some(view! {
-                        <rect class=stack_class(s.slot, s.projected) data-value=v.to_string() data-projected=s.projected.then_some("true") x={at(x)} y={at(from.min(to))} width={at(width)} height={at((from - to).abs())}>
-                            <title>{title}</title>
-                        </rect>
+                        <rect class=stack_class(s.slot, s.projected) aria-label=title data-value=v.to_string() data-projected=s.projected.then_some("true") x={at(x)} y={at(from.min(to))} width={at(width)} height={at((from - to).abs())} />
                     })
                 })
                 .collect_view();
@@ -1761,32 +1645,34 @@ fn stacked_drawing(title: String, unit: String, labels: Vec<String>, stacks: Vec
                 let (at_x, anchor) = x_label_place(x + width / 2.0, &labels[i], plot_right);
                 svg_text("tick", at_x, h - 10.0, Some(anchor), labels[i].clone())
             });
-            view! { <g class="bar" data-column=i.to_string()>{parts}{label}</g> }
+            view! { <g class="bar" data-column=i.to_string() tabindex="0" on:pointerenter=move |_| hovered.set(Some(i)) on:focus=move |_| hovered.set(Some(i)) on:blur=move |_| hovered.set(None)>{parts}{label}</g> }
         })
         .collect_view();
     let rows = (0..labels.len())
         .map(|i| {
-            let cells = stacks.iter().map(|s| view! { <td>{value(s, i).map(|v| number(v, decimals)).unwrap_or_default()}</td> }).collect_view();
+            let cells = stacks.iter().map(|s| view! { <td data-label=s.label.clone()>{value(s, i).map(|v| number(v, decimals)).unwrap_or_default()}</td> }).collect_view();
             view! {
                 <tr>
                     <th scope="row">{abbreviated(&labels[i])}</th>
                     {cells}
-                    <td>{totals[i].map(|v| number(v, decimals)).unwrap_or_default()}</td>
+                    <td data-label=total.clone()>{totals[i].map(|v| number(v, decimals)).unwrap_or_default()}</td>
                 </tr>
             }
         })
         .collect_view();
     let names_below = view! {
         <ul class="chart-ends">
-            {stacks.iter().filter(|stack| stack.values.iter().flatten().any(|value| *value != 0.0)).map(|stack| view! {
-                <li class="series-total"><SeriesKey colour=stack.slot dashed=false filled=true projected=stack.projected /><span>{abbreviated(&stack.label)}</span><span class="series-value">{abbreviated(&format!("{}\u{a0}{unit}", number(stack.values.iter().flatten().sum(), decimals)))}</span></li>
+            {stacks.iter().filter(|stack| stack.values.iter().flatten().any(|value| *value != 0.0)).map(|stack| {
+                let values = stack.values.clone();
+                let unit = unit.clone();
+                view! { <li class="series-total"><SeriesKey colour=stack.slot dashed=false filled=true projected=stack.projected /><span>{abbreviated(&stack.label)}</span><span class="series-value">{move || { let reading = match hovered.get() { Some(i) => values.get(i).copied().flatten(), None => Some(values.iter().flatten().sum()) }; reading.map(|v| abbreviated(&format!("{}\u{a0}{unit}", number(v, decimals)))) }}</span></li> }
             }).collect_view()}
         </ul>
     };
     view! {
         <figure class="chart" data-chart=id>
-            <figcaption><h3>{abbreviated(&title)}</h3></figcaption>
-            <svg class="plot" font-size="14" viewBox=format!("0 0 {w} {h}") data-drawing=drawing_kind(w) role="img" aria-label=title.clone()>
+            {menu.heading(&title)}
+            <svg class="plot" on:pointerleave=move |_| hovered.set(None) font-size="14" viewBox=format!("0 0 {w} {h}") data-drawing=drawing_kind(w) role="img" aria-label=title.clone()>
                 <rect class="plot-ground" x={at(ML)} y={at(MT)} width={at(plot_right - ML)} height={at(h - MB - MT)} />
                 <g class="gridlines">
                     {ticks
@@ -1803,13 +1689,9 @@ fn stacked_drawing(title: String, unit: String, labels: Vec<String>, stacks: Vec
                 {svg_text("tick unit", 4.0, UNIT_BASELINE, None, unit.clone())}
                 {columns}
                 <line class="axis" data-zero="true" x1={at(ML)} x2={at(plot_right)} y1={at(zero)} y2={at(zero)} />
-                {cap}
             </svg>
-            {stacks.iter().any(|stack| stack.values.iter().flatten().any(|value| *value != 0.0)).then(|| view! { <p class="period-totals">{t("ui.chart.period_totals")}</p> })}
             {names_below}
-            <details class="table" data-disclosure=format!("{title}:table") open=is_open(&format!("{title}:table"), false) on:toggle=remember_open>
-                <summary>{t("ui.chart.table")}</summary>
-                <div class="scroll">
+            {menu.panel(view! { <p class="period-totals">{t("ui.chart.period_totals")}</p> }.into_any(), Some(view! { <div class="scroll">
                     <table>
                         <thead>
                             <tr>
@@ -1820,8 +1702,7 @@ fn stacked_drawing(title: String, unit: String, labels: Vec<String>, stacks: Vec
                         </thead>
                         <tbody>{rows}</tbody>
                     </table>
-                </div>
-            </details>
+                </div> }.into_any()))}
         </figure>
     }
     .into_any()
@@ -1829,6 +1710,15 @@ fn stacked_drawing(title: String, unit: String, labels: Vec<String>, stacks: Vec
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn axis_labels_preserve_the_scale_values_on_either_side_of_zero() {
+        for (from, to, places) in [(31., 42., 1), (-42., -31., 1), (-0.006, 0.006, 4), (-4., 4., 0)] {
+            let (_, _, values) = super::nice_ticks(from, to, 5.);
+            assert_eq!(super::tick_decimals(&values, 0), places, "{values:?}");
+        }
+        assert_eq!(super::tick_decimals(&[1., 2.], 1), 1);
+    }
+
     use super::{Segment, TimelineRow, unchanged};
 
     const DAY: f64 = 86400.0;
@@ -1942,104 +1832,11 @@ mod tests {
     }
 
     #[test]
-    fn f30_a_word_wider_than_the_label_column_breaks_at_its_soft_hyphen() {
-        // without a browser the width is estimated with CHAR: 94 units hold 12 characters
-        let lines = super::label_lines("Vorlauf bei Auslegungs\u{ad}temperatur", "45.0\u{a0}°C", 94.0);
-        let texts: Vec<&str> = lines.iter().map(|(t, _)| t.as_str()).collect();
-        assert_eq!(texts, ["Vorlauf bei", "Auslegungs-", "temperatur", "45.0\u{a0}°C"]);
-        // a word that fits keeps no soft hyphen and breaks nowhere
-        let wide = super::label_lines("Vorlauf bei Auslegungs\u{ad}temperatur", "45.0\u{a0}°C", 400.0);
-        assert_eq!(wide[0].0, "Vorlauf bei Auslegungstemperatur");
-    }
-
-    #[test]
-    fn f30_a_word_without_a_soft_hyphen_never_breaks_inside() {
-        let lines = super::label_lines("Auslegungstemperatur", "1", 94.0);
-        assert_eq!(lines[0].0, "Auslegungstemperatur");
-        // a syllable wider than the column stays whole too
-        let lines = super::break_lines("Aus\u{ad}legungstemperatur", &|t: &str| t.chars().count() <= 12, false);
-        assert_eq!(lines, ["Aus-", "legungstemperatur"]);
-    }
-
-    #[test]
-    fn f30_reference_names_break_at_their_soft_hyphen_and_stay_inside_a_narrow_plot() {
-        // a plot from ML to 250: 182 units hold 23 characters at the estimate of CHAR
-        let names = ["Vorlauf bei Auslegungs\u{ad}temperatur 45.0", "Vorlauf Min. normal 55.0", "Vorlauf Max. 55.0", "Vorlauf Min. reduziert 52.5"];
-        let bottom = super::H - super::MB;
-        let placed = super::place_reference_labels(names.iter().zip([228., 174., 132., 88.]).map(|(n, y)| (y, (*n).to_owned())).collect(), bottom, 250.0);
-        assert_eq!(placed[0].lines, ["Vorlauf bei Auslegungs-", "temperatur 45.0"]);
-        for label in &placed {
-            assert!(label.x >= super::ML + 6.0 - 1e-9);
-            for (i, line) in label.lines.iter().enumerate() {
-                assert!(!line.contains('\u{ad}'));
-                assert!(label.x + super::text_width(line, false) <= 250.0 - 6.0 + 1e-9, "«{line}» beyond the right of the plot");
-                let base = label.baseline + label.leading * i as f64;
-                assert!(base - 15.0 >= super::MT && base + 4.1 <= bottom, "«{line}» at {base} outside the height of the plot");
-            }
-        }
-    }
-
-    #[test]
-    fn crowded_reference_names_either_fit_or_use_the_visible_legend() {
-        let names = || ["Return 55.0", "Designtemperature 55.0", "Minimum normal 55.0", "Maximum 55.0", "Minimum reduced 55.0"]
-            .into_iter().map(|name| (65.0, name.to_owned())).collect();
-        let placed = super::place_reference_labels(names(), 230.0, 900.0);
-        assert_eq!(placed.len(), 5, "the normal chart has space for all five labels");
-        let right = |l: &super::ReferenceLabel| l.x + l.lines.iter().map(|line| super::text_width(line, false)).fold(0.0, f64::max);
-        let bottom = |l: &super::ReferenceLabel| l.baseline + (l.lines.len() - 1) as f64 * l.leading + 5.0;
-        for (i, label) in placed.iter().enumerate() {
-            assert!(placed[i + 1..].iter().all(|other| right(label) < other.x || right(other) < label.x
-                || bottom(label) < other.baseline - super::LINE || bottom(other) < label.baseline - super::LINE));
-        }
-        assert!(super::place_reference_labels(names(), 104.0, 190.0).is_empty(), "five wrapped labels cannot fit in this plot");
-        assert!(super::place_reference_labels(names(), 500.0, 190.0).is_empty(), "labels cannot move to unrelated values just because the plot is tall");
-        let different: Vec<_> = (0..5).map(|i| (65.0 + f64::from(i), format!("Reference {i}"))).collect();
-        assert!(super::place_reference_labels(different, 230.0, 900.0).is_empty(), "even a wide plot must not label the wrong closely spaced line");
-        let circuit = [
-            (194.0, "Rücklauf 27.7"), (112.5, "Vorlauf bei Auslegungstemperatur 45.0"),
-            (65.5, "Vorlauf Min. normal 55.0"), (65.5, "Vorlauf Max. 55.0"),
-            (77.2, "Vorlauf Min. reduziert 52.5"),
-        ];
-        let placed = super::place_reference_labels(circuit.iter().map(|(y, text)| (*y, (*text).to_owned())).collect(), 230.0, 502.0);
-        assert_eq!(placed.len(), circuit.len(), "all names fit near their lines at the measured desktop card width");
-        for (label, &(own, _)) in placed.iter().zip(&circuit) {
-            let top = label.baseline - super::LINE;
-            let distance = |y: f64| (top - y).max(y - bottom(label)).max(0.0);
-            assert!(circuit.iter().all(|&(other, _)| own == other || distance(other) > distance(own)));
-        }
-        let phone = super::place_reference_labels(circuit.iter().map(|(y, text)| (*y, (*text).to_owned())).collect(), 230.0, 250.0);
-        assert!(phone.is_empty(), "the reduced minimum would have to cover a different temperature on the phone");
-    }
-
-    #[test]
-    fn f30_labels_that_need_more_than_the_column_make_the_drawing_taller() {
-        // the circuit chart at 400 px with the room setpoints switched on: eight labels
-        let counts = [2, 2, 3, 3, 3, 2, 2, 3];
-        let h = super::drawing_height(counts.iter().copied());
-        assert!(h > super::H, "{h}");
-        let label = |anchor: f64, n: usize| super::EndLabel { slot: 1, lines: vec![("x".into(), false); n], anchor, top: 0.0 };
-        // every line ends near the same height: the labels stack
-        let placed = super::place_labels(counts.iter().map(|n| label(120.0, *n)).collect(), 4.0, h - super::MB - super::END_BOTTOM);
-        assert!(placed[0].top >= 4.0, "the first label starts inside the drawing: {}", placed[0].top);
-        let last = placed.last().unwrap();
-        assert!(last.top + last.lines.len() as f64 * super::LINE <= h - super::MB - super::END_BOTTOM + 1e-9);
-        for pair in placed.windows(2) {
-            assert!(pair[1].top >= pair[0].top + pair[0].lines.len() as f64 * super::LINE + super::LABEL_GAP - 1e-9, "the labels keep their gap");
-        }
-        // with few labels the drawing keeps its height
-        assert_eq!(super::drawing_height([2, 2, 3].into_iter()), super::H);
-    }
-
-    #[test]
-    fn f30_two_stacked_end_labels_keep_their_text_apart() {
-        let label = |anchor: f64| super::EndLabel { slot: 1, lines: vec![("Kondensator:".into(), false), ("Austritt \u{0}34.2".into(), true)], anchor, top: 0.0 };
-        let placed = super::place_labels(vec![label(62.4), label(86.9)], 4.0, 233.0);
-        // a line of text reaches 15 units above its baseline (top + 12) and 4.1 below it
-        let first_bottom = placed[0].top + 12.0 + super::LINE + 4.1;
-        let second_top = placed[1].top + 12.0 - 15.0;
-        assert!(second_top >= first_bottom, "{second_top} below {first_bottom}");
-        // Equal readings stack too. Keep a gap after the 20-unit Firefox text box.
-        let equal = super::place_labels(vec![label(85.0), label(85.0)], 4.0, 233.0);
-        assert!(equal[1].top - (equal[0].top + super::LINE) >= 27.0);
+    fn the_inspected_value_refers_to_the_selected_measurement() {
+        let line = super::Line::new("sensor".into(), "Vorlauf".into(), "Vorlauf".into(), 1, vec![(10.0, 0.0), (20.0, 25.0)]);
+        assert_eq!(super::reading_at(&line, 10.0), Some(0.0));
+        assert_eq!(super::reading_at(&line, 15.0), None);
+        assert_eq!(super::reading_at(&line, 20.0), Some(25.0));
+        assert_eq!(line.last(), Some(25.0));
     }
 }

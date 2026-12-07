@@ -1,6 +1,4 @@
-//! The settings page: one draft of every setting of this service, the language, the display level
-//! and the overview of the user, the operating settings and the energy costs, saved together with
-//! one «Speichern» or dropped with «Abbrechen». None of them reaches the SmartGuard.
+//! Personal preferences save on input. Shared service and tariff settings use one transaction.
 
 use crate::energy::{EnergyEditor, EnergyForm};
 use crate::state::{ErrorBody, Failure, generation, get, is_current, post, t, tf, url};
@@ -12,8 +10,8 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use ui_kit::editors::FormRow;
 use ui_kit::header::LanguageChoice;
-use ui_kit::text::{language, language_untracked};
-use ui_kit::view::{LAYOUT_VERSION, Layout, Level, LevelChoice, Stored, layout, level, level_untracked, loaded, stored};
+use ui_kit::text::language;
+use ui_kit::view::{Level, LevelChoice, layout, level, stored};
 use wasm_bindgen::JsCast;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -278,36 +276,7 @@ fn grouped(mut rest: Vec<OperatingField>) -> Vec<(&'static str, Vec<OperatingFie
     groups
 }
 
-/// The choices of the view the draft holds; `None` leaves the choice in effect.
-#[derive(Clone, Copy)]
-struct ViewDraft {
-    language: RwSignal<Option<String>>,
-    level: RwSignal<Option<Level>>,
-    /// The overview goes back to the default of the level.
-    overview_reset: RwSignal<bool>,
-}
-
-impl ViewDraft {
-    fn new() -> ViewDraft {
-        ViewDraft { language: RwSignal::new(None), level: RwSignal::new(None), overview_reset: RwSignal::new(false) }
-    }
-
-    fn changed(self) -> bool {
-        self.language.get().is_some_and(|c| c != language()) || self.level.get().is_some_and(|l| l != level()) || self.overview_reset.get()
-    }
-
-    fn cancel(self) {
-        self.language.set(None);
-        self.level.set(None);
-        self.overview_reset.set(false);
-    }
-}
-
-/// The name of the choices of the level; a refused level marks the first of them
-/// (`<name>-<code>`, `ui_kit::view::LevelChoice`).
 const LEVEL_NAME: &str = "level-settings";
-/// The code of a refused level; every other refusal of the view concerns the overview.
-const LEVEL_REFUSAL: &str = "view_bad_level";
 
 /// Marks the controls a refusal names, which other code than this page draws, and focuses the
 /// first; the marks of the save before are removed.
@@ -342,16 +311,12 @@ pub fn OperatingPage() -> impl IntoView {
     let drafts = RwSignal::new(BTreeMap::<String, Draft>::new());
     let errors = RwSignal::new(BTreeMap::<String, Failure>::new());
     let energy = EnergyForm::load();
-    let view_draft = ViewDraft::new();
-    let view_error = RwSignal::new(Vec::<Failure>::new());
     // every input and choice of the form counts as an edit; the energy editor changes its draft
     // without a signal, so the state of the action bar is read again after each
     let edits = RwSignal::new(0u32);
     let busy = RwSignal::new(false);
     let saved = RwSignal::new(false);
     let failure = RwSignal::new(None::<Failure>);
-    // the reason this browser refused to keep a view saved here (`ui.view.browser_failed`)
-    let browser_failure = RwSignal::new(None::<String>);
     let marked = StoredValue::new(Vec::<String>::new());
     // the stored values become the draft again, as after loading the page
     let load_operating = move || async move {
@@ -375,13 +340,11 @@ pub fn OperatingPage() -> impl IntoView {
     };
     let dirty = move || {
         edits.track();
-        !operating_draft().is_empty() || energy.changed().is_some() || view_draft.changed()
+        !operating_draft().is_empty() || energy.changed().is_some()
     };
     let clear_refusals = move || {
         failure.set(None);
-        browser_failure.set(None);
         errors.set(BTreeMap::new());
-        view_error.set(Vec::new());
         energy.refuse(Vec::new());
         mark_invalid(&[], marked);
     };
@@ -392,7 +355,6 @@ pub fn OperatingPage() -> impl IntoView {
             drafts.set(drafts_of(&a.fields));
         }
         energy.cancel();
-        view_draft.cancel();
     };
     // the refusals of a save, each at the control it names
     let refused = move |f: Failure| {
@@ -413,12 +375,6 @@ pub fn OperatingPage() -> impl IntoView {
                     ids.push(EnergyForm::control_of(&field));
                 }
                 of_energy.push(one);
-            } else if body.code.starts_with("view_") {
-                // a refused level marks the choice of the level; a refused overview stands in its group
-                if body.code == LEVEL_REFUSAL {
-                    ids.push(format!("{LEVEL_NAME}-{}", Level::ALL[0].code()));
-                }
-                view_error.update(|e| e.push(one));
             } else if let Some(setting) = param("setting") {
                 ids.push(input_id(&setting));
                 by_setting.insert(setting, one);
@@ -442,7 +398,7 @@ pub fn OperatingPage() -> impl IntoView {
     energy.on_applied(Callback::new(move |_: ()| clear_refusals()));
     let save = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        if busy.get_untracked() {
+        if busy.get_untracked() || crate::state::offline_target() == Some(crate::state::OfflineTarget::Backend) {
             return;
         }
         clear_refusals();
@@ -465,41 +421,7 @@ pub fn OperatingPage() -> impl IntoView {
                 body.insert("energy_version".into(), Value::String(version));
             }
         }
-        let level_now = level_untracked();
-        let chosen = view_draft.level.get_untracked().filter(|l| *l != level_now);
-        let language_choice = view_draft.language.get_untracked().filter(|c| *c != language_untracked());
-        let before = stored().unwrap_or_default();
-        let view = (chosen.is_some() || view_draft.overview_reset.get_untracked()).then(|| {
-            let mut next: Layout = if view_draft.overview_reset.get_untracked() { before.layout.reset() } else { before.layout.clone() };
-            next.version = LAYOUT_VERSION;
-            next.chosen |= chosen.is_some();
-            (chosen.unwrap_or(level_now), next)
-        });
-        // after a failed read of the stored view, a choice applies on this page and is not stored,
-        // so the stored view is never replaced by the default
-        if let (Some((level, layout)), true) = (&view, before.on_server && before.load_error.is_none()) {
-            body.insert("view".into(), json!({ "level": level.code(), "layout": layout }));
-        }
-        // the choices that stand in this browser apply once the service stored the rest
-        let apply_here = move || {
-            if let Some((level, layout)) = view.clone() {
-                if !before.on_server {
-                    if let Err(reason) = crate::userview::keep_in_browser(level, &layout) {
-                        let _ = browser_failure.try_set(Some(reason));
-                    }
-                }
-                loaded(Stored { on_server: before.on_server, user: before.user.clone(), level: Some(level), layout, load_error: before.load_error.clone() });
-            }
-            if let Some(code) = &language_choice {
-                ui_kit::text::set_language(code);
-            }
-            view_draft.cancel();
-        };
-        if body.is_empty() {
-            apply_here();
-            saved.set(true);
-            return;
-        }
+        if body.is_empty() { return; }
         busy.set(true);
         let started = generation();
         let changed_tariff = body.contains_key("energy");
@@ -511,7 +433,6 @@ pub fn OperatingPage() -> impl IntoView {
             }
             match result {
                 Ok(_) => {
-                    apply_here();
                     // the form stays closed until it shows what the service stored
                     load_operating().await;
                     // the charts follow a changed threshold at once, without a new sign-in
@@ -582,7 +503,7 @@ pub fn OperatingPage() -> impl IntoView {
     Effect::new(move |shown: Option<bool>| {
         let wanted = hash.get().trim_start_matches('#') == ENERGY_GROUP && operating.with(Option::is_some);
         if wanted && shown != Some(true) {
-            focus_heading(ENERGY_HEADING);
+            focus_target(ENERGY_HEADING);
         }
         wanted
     });
@@ -605,22 +526,17 @@ pub fn OperatingPage() -> impl IntoView {
     view! {
         <section class="operating-page">
             <h1>{move || t("operating.title")}</h1>
-            <form
-                class="settings-form"
-                novalidate=true
-                on:submit=save
-                on:input=move |_| edited()
-                on:change=move |_| edited()
-                on:click=move |_| bump()
-            >
-                <fieldset class="settings-draft" disabled=move || busy.get()>
-                    <ViewSettings draft=view_draft error=view_error />
-                    <Show when=move || beginner() && !requested()>
-                        <p class="actions">
-                            <button type="button" data-action="show-all-settings" on:click=move |_| shown_on_request.set(true)>{move || t("nav.all_settings")}</button>
-                        </p>
-                    </Show>
-                    <Show when=full>
+            <ViewSettings />
+            <crate::circuit_preferences::CircuitPreferences />
+            <Show when=move || beginner() && !requested()>
+                <p class="actions">
+                    <button type="button" data-action="show-all-settings" on:click=move |_| shown_on_request.set(true)>{move || t("nav.all_settings")}</button>
+                </p>
+            </Show>
+            <Show when=full>
+                <form class="settings-form" novalidate=true on:submit=save
+                    on:input=move |_| edited() on:change=move |_| edited() on:click=move |_| bump()>
+                    <fieldset class="settings-draft" disabled=move || busy.get() || crate::state::offline_target() == Some(crate::state::OfflineTarget::Backend)>
                         <p>{move || t("operating.intro")}</p>
                         {body}
                         // the removal of the stored login is an action of its own, outside the draft
@@ -630,41 +546,34 @@ pub fn OperatingPage() -> impl IntoView {
                             <h2 id=ENERGY_HEADING tabindex="-1">{move || t("energy.settings_title")}</h2>
                             <EnergyEditor form=energy />
                         </section>
-                    </Show>
                 </fieldset>
                 <div class="form-actions" data-state=move || if dirty() { "unsaved" } else if saved.get() { "saved" } else { "clean" }>
                     <p class="form-state" role="status">
                         {move || if dirty() { t("operating.unsaved") } else if saved.get() { t("operating.saved") } else { String::new() }}
                     </p>
-                    <button type="submit" class="primary" disabled=move || busy.get() || !dirty()>{move || t("operating.save")}</button>
+                    <button type="submit" class="primary" disabled=move || busy.get() || !dirty() || crate::state::offline_target() == Some(crate::state::OfflineTarget::Backend)>{move || t("operating.save")}</button>
                     <button type="button" disabled=move || busy.get() || !dirty() on:click=cancel>{move || t("operating.cancel")}</button>
                 </div>
                 {move || failure.get().map(|f| view! { <ErrorBox failure=f /> })}
-                {move || browser_failure.get().map(|reason| view! {
-                    <p class="message error" role="alert" data-view="browser_failed">{tf("ui.view.save_failed", &[("reason", reason)])}</p>
-                })}
-            </form>
-            <Show when=full>
+                </form>
                 <p><a href=url("changes?scope=local")>{move || t("operating.changes")}</a></p>
             </Show>
         </section>
     }
 }
 
-/// The choices of the user: the language, the display level and, from «Standard» on, the overview
-/// with its reset, all in the draft of the page. Where the service keeps no database, the page
-/// says that the choices hold in this browser only.
+/// Personal preferences apply immediately. Shared service settings have their own form.
 #[component]
-fn ViewSettings(draft: ViewDraft, error: RwSignal<Vec<Failure>>) -> impl IntoView {
+fn ViewSettings() -> impl IntoView {
     let scope = move || match stored() {
         Some(s) if s.on_server => tf("view.scope_user", &[("user", s.user)]),
         _ => t("view.scope_browser"),
     };
-    // the choices show the draft; the language and the level in effect change only with «Speichern»
-    let chosen_language = Signal::derive(move || draft.language.get().unwrap_or_else(language));
-    let chosen_level = Signal::derive(move || draft.level.get().unwrap_or_else(level));
-    let choose_language = Callback::new(move |code: String| draft.language.set(Some(code)));
-    let choose_level = Callback::new(move |chosen: Level| draft.level.set(Some(chosen)));
+    let chosen_language = Signal::derive(language);
+    let chosen_level = Signal::derive(level);
+    let choose_language = Callback::new(move |code: String| ui_kit::text::set_language(&code));
+    let choose_level = Callback::new(ui_kit::view::set_level);
+    let confirm_reset = RwSignal::new(false);
     view! {
         <div class="view-settings">
             <section aria-labelledby="view-language">
@@ -675,8 +584,6 @@ fn ViewSettings(draft: ViewDraft, error: RwSignal<Vec<Failure>>) -> impl IntoVie
                 <h2 id="view-level">{move || t("ui.level.title")}</h2>
                 <LevelChoice name=LEVEL_NAME labelled_by="view-level" value=chosen_level on_change=choose_level />
                 <p>{scope}</p>
-                // at «Einsteiger» the group «Übersicht» is hidden, so its refusal stands here
-                {move || error.get().into_iter().filter(|f| f.code() == LEVEL_REFUSAL || level() == Level::Beginner).map(|f| view! { <ErrorBox failure=f /> }).collect_view()}
             </section>
             <Show when=move || level() != Level::Beginner>
                 <section aria-labelledby="view-board">
@@ -684,14 +591,20 @@ fn ViewSettings(draft: ViewDraft, error: RwSignal<Vec<Failure>>) -> impl IntoVie
                     <p>{move || tf("view.changes", &[("count", layout().changes().to_string())])}</p>
                     <p class="actions">
                         <a class="button" href=format!("{}#customize", url(""))>{move || t("ui.board.customize")}</a>
-                        <button type="button" disabled=move || draft.overview_reset.get() || !layout().changed() on:click=move |_| draft.overview_reset.set(true)>
+                        <button type="button" disabled=move || !layout().changed() on:click=move |_| confirm_reset.set(true)>
                             {move || t("ui.board.reset")}
                         </button>
                     </p>
-                    {move || error.get().into_iter().filter(|f| f.code() != LEVEL_REFUSAL).map(|f| view! { <ErrorBox failure=f /> }).collect_view()}
-                    {move || draft.overview_reset.get().then(|| view! {
-                        <p class="message info" data-view="reset_pending">{tf("view.reset_pending", &[("level", chosen_level.get().name())])}</p>
-                    })}
+                    <Show when=move || confirm_reset.get()>
+                        <p class="confirm" role="alertdialog">
+                            {move || tf("ui.board.reset_question", &[("level", level().name())])}
+                            <button type="button" on:click=move |_| {
+                                confirm_reset.set(false);
+                                ui_kit::view::update_layout(|l| *l = l.reset());
+                            }>{move || t("ui.board.reset_confirm")}</button>
+                            <button type="button" on:click=move |_| confirm_reset.set(false)>{move || t("ui.board.cancel")}</button>
+                        </p>
+                    </Show>
                 </section>
             </Show>
         </div>
@@ -709,13 +622,13 @@ pub const SHOW_ALL: &str = "all";
 pub const SETTINGS_ALL: &str = "settings?all";
 const ENERGY_HEADING: &str = "operating-energy";
 
-/// Scrolls the heading with this id into view and puts the focus on it.
-fn focus_heading(id: &'static str) {
+/// Follows a settings link after the asynchronously loaded fields have been rendered.
+pub(crate) fn focus_target(id: &'static str) {
     request_animation_frame(move || {
-        let Some(heading) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id(id)) else { return };
-        heading.scroll_into_view();
-        if let Ok(heading) = heading.dyn_into::<web_sys::HtmlElement>() {
-            let _ = heading.focus();
+        let Some(target) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id(id)) else { return };
+        target.scroll_into_view();
+        if let Ok(target) = target.dyn_into::<web_sys::HtmlElement>() {
+            let _ = target.focus();
         }
     });
 }

@@ -4,7 +4,7 @@
 //   npm run screenshots:review   (the pages of the review in both browsers, themes and widths, into
 //                                 build/screenshots, with REVISION.txt; tests/review/screenshots.spec.ts)
 import { chromium, expect } from '@playwright/test'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
@@ -13,6 +13,7 @@ import { run, compose, upBase, waitFor, session, buildImages, browserEnvironment
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const review = process.argv.includes('--review')
 const out = path.join(root, 'doc', 'screenshots')
+const captured = new Set()
 const DAYS = 3
 const STEP = 300
 const BUCKET = 900
@@ -89,11 +90,24 @@ function seedSql (now) {
   ].join('\n')
 }
 
-async function shoot (page, name, target) {
+async function capture (target, name, options = {}) {
   const file = path.join(out, `${name}.png`)
-  await page.mouse.move(0, 0)
-  await (target ?? page).screenshot({ path: file, animations: 'disabled', ...(target ? {} : { fullPage: false }) })
+  await target.screenshot({ path: file, animations: 'disabled', ...options })
+  captured.add(path.basename(file))
   console.log('wrote', path.relative(root, file))
+}
+
+function checkReadmeCaptures () {
+  const readme = readFileSync(path.join(root, 'README.md'), 'utf8')
+  const linked = [...readme.matchAll(/doc\/screenshots\/([\w.-]+\.png)/g)].map(match => match[1])
+  if (linked.length === 0) throw new Error('the README contains no screenshots')
+  const missing = linked.filter(name => !captured.has(name))
+  if (missing.length) throw new Error(`README screenshots missing from this capture: ${missing.join(', ')}`)
+}
+
+async function shoot (page, name, target) {
+  await page.mouse.move(0, 0)
+  await capture(target ?? page, name)
 }
 
 /** The area that holds all of the elements, for example a row and the popover at its button. */
@@ -103,9 +117,7 @@ async function shootArea (page, name, targets) {
   const top = Math.min(...boxes.map((b) => b.y))
   const right = Math.max(...boxes.map((b) => b.x + b.width))
   const bottom = Math.max(...boxes.map((b) => b.y + b.height))
-  const file = path.join(out, `${name}.png`)
-  await page.screenshot({ path: file, clip: { x: left, y: top, width: right - left, height: bottom - top } })
-  console.log('wrote', path.relative(root, file))
+  await capture(page, name, { clip: { x: left, y: top, width: right - left, height: bottom - top } })
 }
 
 /** build/screenshots/REVISION.txt: the source state the screenshots show. */
@@ -114,7 +126,7 @@ function writeRevision () {
   const files = git(['status', '--short', '--', '.', ':!build'])
   writeFileSync(path.join(root, 'build', 'screenshots', 'REVISION.txt'), [
     `Commit: ${git(['rev-parse', '--short', 'HEAD'])}`,
-    'State: working tree with uncommitted 1.0.4 changes',
+    `State: ${files ? 'working tree with uncommitted changes' : 'clean working tree'}`,
     ...(process.env.CAPTURE_SKIP ? [`PARTIAL capture: the views ${process.env.CAPTURE_SKIP} were left out (CAPTURE_SKIP)`] : []),
     '',
     'Changed files (git status --short):',
@@ -193,9 +205,7 @@ async function energyScreenshots (page, app) {
     expect(boxes).toHaveLength(2)
     expect(boxes.every(([actual, wanted]) => Math.abs(actual - wanted) <= 1), 'both energy plots fit their cards').toBe(true)
   }).toPass({ timeout: 30_000 })
-  const energyImage = path.join(out, 'energy.png')
-  await page.screenshot({ path: energyImage, fullPage: true })
-  console.log('wrote', path.relative(root, energyImage))
+  await capture(page, 'energy', { fullPage: true })
   await page.goto(`${app}/settings#energy`)
   const heading = page.getByRole('heading', { level: 2, name: 'Energiekosten', exact: true })
   await expect(heading).toBeFocused()
@@ -257,20 +267,40 @@ try {
     await overviewReady(page)
     await shoot(page, 'overview')
     const chart = (title) => page.locator('figure.chart').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
-    const circuit = chart('Heiz-/Kühlkreis 50: Vorlauf, Rücklauf, Sollwerte und Grenzen')
+    const circuit = page.locator('[data-card="chart:circuit:1/1"] figure.line-chart')
+    const legend = circuit.locator('.live-legend')
+    await expect(legend.locator('[data-series]').first()).toBeVisible()
+    const inspector = circuit.locator('[data-inspector]')
+    await inspector.focus()
+    await inspector.press('Home')
+    await expect(legend.locator('time')).toBeVisible()
+    await capture(circuit, 'chart-legend')
+    await inspector.press('Escape')
+    await circuit.locator('[data-chart-menu]').click()
+    const popup = circuit.locator('.chart-options .popover')
+    await expect(popup.getByRole('switch').first()).toBeVisible()
+    await shootArea(page, 'chart-settings', [circuit, popup])
+    // Illustrate the two measured water temperatures in the manual.
+    const measured = new Set(['1/1/1001', '1/1/1002'])
+    const choices = await popup.locator('label[data-series] input').evaluateAll(inputs =>
+      inputs.map(input => ({ key: input.closest('label').dataset.series, checked: input.checked })))
+    const changed = choices.filter(({ key, checked }) => measured.has(key) !== checked)
+    const control = key => popup.locator('label[data-series="' + key + '"] input')
+    for (const { key } of changed) await control(key).setChecked(measured.has(key))
+    await page.keyboard.press('Escape')
+    for (const key of measured) await expect(legend.locator('[data-series="' + key + '"]')).toBeVisible()
+    await expect(legend.locator('[data-series]')).toHaveCount(measured.size)
     await shoot(page, 'temperatures', circuit)
-    const series = circuit.locator('details.series')
-    if (!await series.evaluate(details => details.open)) await series.locator('summary').click()
-    await expect(series.getByRole('switch').first()).toBeVisible()
-    await shoot(page, 'chart-settings', circuit)
-    await series.locator('summary').click()
-    await page.locator('.page-head button.customize').click()
-    const customChart = page.locator('.editor-cards .custom-chart')
+    await circuit.locator('[data-chart-menu]').click()
+    for (const { key, checked } of changed) await control(key).setChecked(checked)
+    await page.keyboard.press('Escape')
+    await page.locator('[data-board-action="add"]').click()
+    const customChart = page.locator('dialog.chart-editor[open]')
     await customChart.getByRole('searchbox').fill('Vorlauftemperatur')
     await customChart.getByRole('checkbox').first().check()
     await expect(customChart.getByRole('button', { name: 'Grafik hinzufügen' })).toBeEnabled()
     await shoot(page, 'overview-customize', customChart)
-    await page.locator('.edit-bar').getByRole('button', { name: 'Abbrechen' }).click()
+    await customChart.getByRole('button', { name: 'Schliessen' }).click()
     await page.goto(`${app}/system#export`)
     const exportSection = page.locator('section.export')
     await exportSection.locator('[data-export-choice="current"]').check()
@@ -297,7 +327,7 @@ try {
     expect(await file.failure()).toBeNull()
     await page.goto(app)
     await overviewReady(page)
-    await shoot(page, 'heating-curve', chart('Heiz-/Kühlkreis 50: Vorlauf in Abhängigkeit von der Aussentemperatur'))
+    await shoot(page, 'heating-curve', page.locator('[data-card="chart:curve:1/1"] figure.chart'))
     await page.getByRole('button', { name: '7 Tage' }).click()
     await page.locator('.source').filter({ hasText: 'Mittelwerte' }).waitFor()
     await chart('Laufstunden pro Tag').locator('path.fill').nth(1).waitFor()
@@ -345,6 +375,21 @@ try {
     await page.locator('header.top .status[data-state="ok"]').waitFor()
     await page.evaluate(() => document.fonts.ready)
     await shoot(page, 'settings')
+    await page.goto(`${app}/controller`)
+    const outdoor = page.locator('tr[data-datapoint="1115"]')
+    await expect(outdoor.locator('.reading')).toBeVisible()
+    await expect(page.locator('header.top button.status')).toHaveAttribute('data-state', 'ok')
+    await desktop.setOffline(true)
+    try {
+      await page.getByRole('button', { name: 'Alle Werte neu lesen' }).click()
+      await expect(page.locator('header.top button.status')).toContainText('Server offline', { timeout: 30_000 })
+      await expect(outdoor.locator('.reading[data-state="stale"]')).toBeVisible()
+      await expect(outdoor.locator('time[datetime]')).toBeVisible()
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }))
+      await shoot(page, 'offline')
+    } finally {
+      await desktop.setOffline(false)
+    }
     await desktop.close()
 
     const dark = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'de-CH', colorScheme: 'dark' })
@@ -360,7 +405,7 @@ try {
     await overviewReady(small)
     await shoot(small, 'phone')
     await small.goto(`${app}/system`)
-    const phoneDownload = small.locator('section.system > .system-heading:has(> h1) + section.export [data-export="download"]')
+    const phoneDownload = small.locator('section.system > h1 + section.export [data-export="download"]')
     await expect(phoneDownload).toBeDisabled()
     await expect(small.locator('section.system .document dl')).toHaveCount(2)
     await small.locator('header.top .status[data-state="ok"]').waitFor({ timeout: 60_000 })
@@ -375,6 +420,7 @@ try {
       await signIn(page, app, state.username, state.password)
       await energyScreenshots(page, app)
     } finally { await energy.close() }
+    checkReadmeCaptures()
   } finally {
     await browser.close()
   }

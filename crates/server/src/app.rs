@@ -1,7 +1,7 @@
 //! The HTTP interface of the browser: login, the proxy toward the SmartGuard, the history and
 //! the embedded frontend. The browser never talks to the device.
 
-use crate::device::{Credentials, Device, DeviceError};
+use crate::device::{Credentials, Device, DeviceError, Observed};
 use crate::error::ApiError;
 use crate::oidc::Oidc;
 use crate::operating::Operating;
@@ -346,6 +346,11 @@ pub struct Discovery {
 }
 
 impl Discovery {
+    fn cacheable(&self) -> bool {
+        self.units.iter().filter_map(|unit| unit.error.as_ref()).chain(self.heat_pump_error.as_ref())
+            .all(|error| matches!(error.code, "device_not_found" | "device_not_available" | "device_not_implemented"))
+    }
+
     pub fn enabled(&self) -> Vec<Unit> {
         self.units
             .iter()
@@ -355,31 +360,51 @@ impl Discovery {
     }
 }
 
-/// Reads the configuration of the controller, every fixed unit and the heat pump instances that
-/// datapoint 1101 names. A 401 stops the discovery; every other failure is the state of its unit.
-async fn unit_state(state: &AppState, credentials: &Credentials, serial: u64, unit: Unit, stop_on_failure: bool) -> Result<UnitState, DeviceError> {
+/// The recorder reports individual unit errors. Exports and browser reads also stop on connection failures.
+#[derive(Clone, Copy)]
+enum DiscoveryUse {
+    Recorder,
+    Export,
+    Display,
+}
+
+impl DiscoveryUse {
+    fn aborts(self, error: &DeviceError) -> bool {
+        match self {
+            Self::Recorder => *error == DeviceError::Unauthorized,
+            Self::Export => error.stops_capture(),
+            Self::Display => error.stops_capture() || matches!(error, DeviceError::Forbidden | DeviceError::InvalidResponse { .. }),
+        }
+    }
+}
+
+async fn unit_state(state: &AppState, credentials: &Credentials, serial: u64, unit: Unit, usage: DiscoveryUse) -> Result<UnitState, DeviceError> {
     let (config, error) = match state.device.get(credentials, &unit.config_path(serial)).await {
         Ok(raw) => (Some(parse_config(raw)), None),
-        Err(DeviceError::Unauthorized) => return Err(DeviceError::Unauthorized),
-        Err(e) if stop_on_failure && e.stops_capture() => return Err(e),
+        Err(e) if usage.aborts(&e) => return Err(e),
         Err(e) => (None, Some(ErrorBody::from(ApiError::device(e)))),
     };
     Ok(UnitState { key: unit.key(), kind: unit.kind(), config, error })
 }
 
 pub async fn discover(state: &AppState, credentials: &Credentials, serial: u64) -> Result<Discovery, DeviceError> {
-    discover_with(state, credentials, serial, false).await
+    let generation = state.device.discovery_generation().await;
+    let discovery = discover_with(state, credentials, serial, DiscoveryUse::Recorder).await?;
+    if discovery.cacheable() {
+        state.device.remember_discovery(credentials, serial, generation, Observed { value: json!(&discovery), at: unix_now(), failure: None }).await;
+    }
+    Ok(discovery)
 }
 
 pub(crate) async fn discover_for_export(state: &AppState, credentials: &Credentials, serial: u64) -> Result<Discovery, DeviceError> {
-    discover_with(state, credentials, serial, true).await
+    discover_with(state, credentials, serial, DiscoveryUse::Export).await
 }
 
-async fn discover_with(state: &AppState, credentials: &Credentials, serial: u64, stop_on_failure: bool) -> Result<Discovery, DeviceError> {
+async fn discover_with(state: &AppState, credentials: &Credentials, serial: u64, usage: DiscoveryUse) -> Result<Discovery, DeviceError> {
     let catalogue = Catalogue::embedded();
-    let mut units = vec![unit_state(state, credentials, serial, Unit::Controller, stop_on_failure).await?];
+    let mut units = vec![unit_state(state, credentials, serial, Unit::Controller, usage).await?];
     for unit in FIXED_UNITS {
-        units.push(unit_state(state, credentials, serial, unit, stop_on_failure).await?);
+        units.push(unit_state(state, credentials, serial, unit, usage).await?);
     }
     let identification = catalogue.find(Unit::Controller, HEAT_PUMP_IDENTIFICATION).expect("1101 is in the catalogue");
     let (heat_pump, heat_pump_reading, heat_pump_error) =
@@ -392,13 +417,12 @@ async fn discover_with(state: &AppState, credentials: &Credentials, serial: u64,
                     .filter(|s| catalogue.heat_pump_subsystems().contains(s));
                 (subsystem, Some(reading), None)
             }
-            Err(DeviceError::Unauthorized) => return Err(DeviceError::Unauthorized),
-            Err(e) if stop_on_failure && e.stops_capture() => return Err(e),
+            Err(e) if usage.aborts(&e) => return Err(e),
             Err(e) => (None, None, Some(ErrorBody::from(ApiError::device(e)))),
         };
     if let Some(subsystem) = heat_pump {
         for instance in HEAT_PUMP_INSTANCES {
-            units.push(unit_state(state, credentials, serial, Unit::sub(subsystem, instance), stop_on_failure).await?);
+            units.push(unit_state(state, credentials, serial, Unit::sub(subsystem, instance), usage).await?);
         }
     }
     Ok(Discovery { serial, heat_pump, heat_pump_reading, heat_pump_error, units })
@@ -449,11 +473,21 @@ pub(crate) fn session(state: &AppState, headers: &HeaderMap) -> Result<Active, A
 
 pub(crate) fn session_activity(state: &AppState, headers: &HeaderMap, activity: impl FnOnce(&str) -> bool) -> Result<Active, ApiError> {
     let id = cookie_value(headers, SESSION_COOKIE).ok_or_else(ApiError::no_session)?;
-    state.sessions.lookup(&id, activity(&id)).map_err(|lookup| match lookup {
+    let active = state.sessions.lookup(&id, activity(&id)).map_err(|lookup| match lookup {
         Lookup::Unknown => ApiError::no_session(),
         Lookup::Expired => ApiError::session_expired(),
         Lookup::Refused => ApiError::device(DeviceError::Unauthorized),
-    })
+    })?;
+    check_installation(state, &active)?;
+    Ok(active)
+}
+
+fn check_installation(state: &AppState, active: &Active) -> Result<(), ApiError> {
+    if state.device.serial().is_some_and(|serial| serial != active.serial) {
+        state.sessions.remove(&active.id);
+        return Err(ApiError::no_session());
+    }
+    Ok(())
 }
 
 pub(crate) fn session_with_csrf(state: &AppState, headers: &HeaderMap) -> Result<Active, ApiError> {
@@ -515,7 +549,7 @@ async fn login(State(state): State<Shared>, client: ClientAddress, Json(login): 
     state.adopt_recorder_login(&credentials).await;
     let active = state.sessions.create(credentials, serial, user, None, true);
     tracing::info!(client = %client.0, "login");
-    let body = Json(json!({ "csrf": active.csrf, "username": active.user, "identity": identity, "may_configure": active.may_configure }));
+    let body = Json(json!({ "csrf": active.csrf, "username": active.user, "serial": active.serial, "identity": identity, "may_configure": active.may_configure, "cache_scope": cache_scope(&active) }));
     Ok(([(header::SET_COOKIE, state.cookie(SESSION_COOKIE, &active.id, "Strict", None))], body).into_response())
 }
 
@@ -532,7 +566,16 @@ async fn logout(State(state): State<Shared>, headers: HeaderMap) -> Result<Respo
 
 async fn session_info(State(state): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let active = session(&state, &headers)?;
-    Ok(Json(json!({ "csrf": active.csrf, "username": active.user, "serial": active.serial, "may_configure": active.may_configure })))
+    Ok(Json(json!({ "csrf": active.csrf, "username": active.user, "serial": active.serial, "may_configure": active.may_configure, "cache_scope": cache_scope(&active) })))
+}
+
+fn cache_scope(active: &Active) -> String {
+    let mut hash = sha2::Sha256::new();
+    hash.update(b"smartguard-ui-session-cache-v1\0");
+    hash.update(active.id.as_bytes());
+    hash.update(active.serial.to_be_bytes());
+    hash.update(active.user.as_bytes());
+    crate::trust::hex(&hash.finalize())
 }
 
 /// A page that sends the browser on to `target`; a new navigation from the own site carries the
@@ -595,22 +638,60 @@ async fn oidc_callback(
     )
 }
 
-async fn device_document(state: &Shared, headers: &HeaderMap, path: &str) -> Result<Json<Value>, ApiError> {
-    let active = session(state, headers)?;
-    state.device.get(&active.credentials, path).await.map(Json).map_err(|e| in_session(state, &active, e))
+type DeviceReply<T> = (HeaderMap, Json<T>);
+
+fn device_reply<T>(observation: &Observed, body: T) -> DeviceReply<T> {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert("x-smartguard-observed-at", HeaderValue::from(observation.at));
+    headers.insert("x-smartguard-source", HeaderValue::from_static(if observation.failure.is_some() { "cache" } else { "live" }));
+    if let Some(error) = &observation.failure {
+        if let Some(code) = error.transport_code() {
+            headers.insert("x-smartguard-error", HeaderValue::from_static(code));
+        }
+        if let DeviceError::Timeout { seconds } = error {
+            headers.insert("x-smartguard-timeout-seconds", HeaderValue::from_str(&seconds.to_string()).expect("numeric timeout"));
+        }
+    }
+    (headers, Json(body))
 }
 
-async fn identity(State(state): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+async fn device_document(state: &Shared, headers: &HeaderMap, path: &str) -> Result<DeviceReply<Value>, ApiError> {
+    let active = session(state, headers)?;
+    let observation = state.device.read(&active.credentials, path, true).await.map_err(|e| in_session(state, &active, e))?;
+    check_installation(state, &active)?;
+    Ok(device_reply(&observation, observation.value.clone()))
+}
+
+async fn identity(State(state): State<Shared>, headers: HeaderMap) -> Result<DeviceReply<Value>, ApiError> {
     device_document(&state, &headers, IDENTITY_PATH).await
 }
 
-async fn versions(State(state): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+async fn versions(State(state): State<Shared>, headers: HeaderMap) -> Result<DeviceReply<Value>, ApiError> {
     device_document(&state, &headers, VERSIONS_PATH).await
 }
 
-async fn units(State(state): State<Shared>, headers: HeaderMap) -> Result<Json<Discovery>, ApiError> {
+async fn units(State(state): State<Shared>, headers: HeaderMap) -> Result<DeviceReply<Value>, ApiError> {
     let active = session(&state, &headers)?;
-    discover(&state, &active.credentials, active.serial).await.map(Json).map_err(|e| in_session(&state, &active, e))
+    let generation = state.device.discovery_generation().await;
+    let observation = match discover_with(&state, &active.credentials, active.serial, DiscoveryUse::Display).await {
+        Ok(discovery) => {
+            let observation = Observed { value: json!(&discovery), at: unix_now(), failure: None };
+            if discovery.cacheable() {
+                state.device.remember_discovery(&active.credentials, active.serial, generation, observation.clone()).await;
+            }
+            observation
+        }
+        Err(error) => {
+            if error.transport_failure() {
+                if let Some(observation) = state.device.last_discovery(&active.credentials, active.serial, &error).await {
+                    return Ok(device_reply(&observation, observation.value.clone()));
+                }
+            }
+            return Err(in_session(&state, &active, error));
+        }
+    };
+    Ok(device_reply(&observation, observation.value.clone()))
 }
 
 fn known_unit(unit: Unit) -> Result<Unit, ApiError> {
@@ -621,14 +702,14 @@ fn known_unit(unit: Unit) -> Result<Unit, ApiError> {
     }
 }
 
-async fn config_of(state: Shared, headers: HeaderMap, unit: Unit) -> Result<Json<UnitConfig>, ApiError> {
+async fn config_of(state: Shared, headers: HeaderMap, unit: Unit) -> Result<DeviceReply<UnitConfig>, ApiError> {
     let unit = known_unit(unit)?;
     let active = session(&state, &headers)?;
-    let raw = state.device.get(&active.credentials, &unit.config_path(active.serial)).await.map_err(|e| in_session(&state, &active, e))?;
-    Ok(Json(parse_config(raw)))
+    let observation = state.device.read(&active.credentials, &unit.config_path(active.serial), true).await.map_err(|e| in_session(&state, &active, e))?;
+    Ok(device_reply(&observation, parse_config(observation.value.clone())))
 }
 
-async fn controller_config(State(state): State<Shared>, headers: HeaderMap) -> Result<Json<UnitConfig>, ApiError> {
+async fn controller_config(State(state): State<Shared>, headers: HeaderMap) -> Result<DeviceReply<UnitConfig>, ApiError> {
     config_of(state, headers, Unit::Controller).await
 }
 
@@ -636,7 +717,7 @@ async fn unit_config(
     State(state): State<Shared>,
     Path((subsystem, instance)): Path<(u32, u32)>,
     headers: HeaderMap,
-) -> Result<Json<UnitConfig>, ApiError> {
+) -> Result<DeviceReply<UnitConfig>, ApiError> {
     config_of(state, headers, Unit::sub(subsystem, instance)).await
 }
 
@@ -648,19 +729,21 @@ struct DatapointAnswer {
     raw: Value,
 }
 
-async fn read_datapoint(state: Shared, headers: HeaderMap, unit: Unit, id: u32) -> Result<Json<DatapointAnswer>, ApiError> {
+async fn read_datapoint(state: Shared, headers: HeaderMap, unit: Unit, id: u32) -> Result<DeviceReply<DatapointAnswer>, ApiError> {
     let dp = Catalogue::embedded().find(unit, id).ok_or_else(|| ApiError::unknown_datapoint(&unit.key(), id))?;
     let active = session(&state, &headers)?;
-    let raw = match state.device.get_value(&active.credentials, &unit.datapoint_path(active.serial, id)).await {
-        Ok(raw) => raw,
+    let observation = match state.device.read(&active.credentials, &unit.datapoint_path(active.serial, id), true).await {
+        Ok(observation) => observation,
         Err(e) => {
             let error = in_session(&state, &active, e);
             state.note_read(unit, id, Some(&error));
             return Err(error);
         }
     };
-    state.note_read(unit, id, None);
-    Ok(Json(DatapointAnswer { unit: unit.key(), id, reading: interpret(dp, &raw), raw }))
+    let failure = observation.failure.clone().map(ApiError::device);
+    state.note_read(unit, id, failure.as_ref());
+    let raw = observation.value["value"].clone();
+    Ok(device_reply(&observation, DatapointAnswer { unit: unit.key(), id, reading: interpret(dp, &raw), raw }))
 }
 
 /// The datapoints the device did not answer at their last read, with the reason.
@@ -703,6 +786,9 @@ async fn write_datapoint(state: Shared, headers: HeaderMap, unit: Unit, id: u32,
     let dp = Catalogue::embedded().find(unit, id).ok_or_else(|| ApiError::unknown_datapoint(&unit.key(), id))?;
     let active = session_with_csrf(&state, &headers)?;
     let value = validate(dp, &body.value).map_err(ApiError::validation)?;
+    if state.device.offline().await {
+        return Err(ApiError::write(DeviceError::OfflineWrite));
+    }
     let path = unit.datapoint_path(active.serial, id);
     // the recorder reads no setting between this write and its entry in the change log
     let _guard = match &state.store {
@@ -722,7 +808,8 @@ async fn write_datapoint(state: Shared, headers: HeaderMap, unit: Unit, id: u32,
                     }
                 }
             }
-            Err(DeviceError::Unauthorized) => return Err(in_session(&state, &active, DeviceError::Unauthorized)),
+            Err(error) if error.transport_failure() => return Err(ApiError::device(error)),
+            Err(error @ (DeviceError::Unauthorized | DeviceError::Forbidden | DeviceError::Trust { .. })) => return Err(in_session(&state, &active, error)),
             Err(error) => tracing::warn!(?error, unit = %unit.key(), id, "the value before a write cannot be read"),
         }
     }
@@ -764,7 +851,7 @@ async fn write_datapoint(state: Shared, headers: HeaderMap, unit: Unit, id: u32,
     }))
 }
 
-async fn controller_read(State(state): State<Shared>, Path(id): Path<u32>, headers: HeaderMap) -> Result<Json<DatapointAnswer>, ApiError> {
+async fn controller_read(State(state): State<Shared>, Path(id): Path<u32>, headers: HeaderMap) -> Result<DeviceReply<DatapointAnswer>, ApiError> {
     read_datapoint(state, headers, Unit::Controller, id).await
 }
 
@@ -772,7 +859,7 @@ async fn unit_read(
     State(state): State<Shared>,
     Path((subsystem, instance, id)): Path<(u32, u32, u32)>,
     headers: HeaderMap,
-) -> Result<Json<DatapointAnswer>, ApiError> {
+) -> Result<DeviceReply<DatapointAnswer>, ApiError> {
     read_datapoint(state, headers, Unit::sub(subsystem, instance), id).await
 }
 
@@ -834,6 +921,8 @@ struct HistoryQuery {
     series: String,
     from: i64,
     to: i64,
+    #[serde(default)]
+    whole_intervals: bool,
 }
 
 async fn history(State(state): State<Shared>, headers: HeaderMap, Query(query): Query<HistoryQuery>) -> Result<Json<Value>, ApiError> {
@@ -853,14 +942,20 @@ async fn history(State(state): State<Shared>, headers: HeaderMap, Query(query): 
         }
     }
     let Some(store) = &state.store else {
-        return Ok(Json(json!({ "active": false, "resolution": "raw", "explicit_gaps": true, "series": {} })));
+        let mut answer = json!({ "active": false, "resolution": "raw", "explicit_gaps": true, "series": {} });
+        if query.whole_intervals { answer["incomplete"] = json!(keys); }
+        return Ok(Json(answer));
     };
     let operating = state.operating();
     let history = store
-        .history(&keys, query.from, query.to, now, operating.raw_retention, operating.history_max_points, &operating.timing())
+        .history_in_window(&keys, query.from, query.to, now, operating.raw_retention, operating.history_max_points, &operating.timing(), query.whole_intervals)
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
-    Ok(Json(json!({ "active": true, "resolution": history.resolution, "explicit_gaps": true, "series": history.series })))
+    let mut answer = json!({ "active": true, "resolution": history.resolution, "explicit_gaps": true, "series": history.series });
+    if query.whole_intervals {
+        answer["incomplete"] = json!(history.incomplete);
+    }
+    Ok(Json(answer))
 }
 
 #[derive(Deserialize)]

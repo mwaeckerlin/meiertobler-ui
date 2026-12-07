@@ -56,7 +56,7 @@ pub static PEAK_PENDING: AtomicUsize = AtomicUsize::new(0);
 
 /// The name the format carries in the JSON file, and its version.
 pub const FORMAT: &str = "meiertobler-ui-export";
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
 
 /// CSV field separator. Numeric values use a decimal point.
 const CSV_SEPARATOR: u8 = b';';
@@ -394,7 +394,7 @@ static RECORDER_TIMING: [Column; 3] = [
 
 static ENERGY_QUARTER: [Column; 4] = [
     col("bucket", Time, Export, "Start of the 15-minute bucket."),
-    col("consumer", Text, Export, "Consumer the energy is assigned to: a circuit, hot_water, pool, heating, cooling, the immersion heaters or other."),
+    col("consumer", Text, Export, "Consumer code. In heating@N and cooling@N, N identifies possible circuits during the interval: add 1 for circuit 1/1, 2 for 1/2 and 4 for 1/3. Older heating and cooling rows carry no circuit selection."),
     col("amount", Float, Export, "Estimated energy in kWh for the heat pump consumers; hours switched on for the immersion heaters (heater_buffer, heater_hot_water). amount_unit names the unit of each row. Computed from the recorded values, not metered."),
     col("covered", Int, Export, "Seconds of the bucket covered by known input values: power for heat-pump consumers, switching state for electric heating elements."),
 ];
@@ -404,6 +404,12 @@ static ENERGY_SETTINGS: [Column; 2] = [
     col("document", Json, Export, "The stored document: price components, tariff template, windows, fees and manual edits."),
 ];
 
+static ENERGY_MODEL_TOPOLOGY: [Column; 3] = [
+    col("id", Int, Helper, "Internal key for the current installation."),
+    col("signature", Text, Export, "Archived identifier of the device and circuit configuration."),
+    col("since_time", Int, Export, "Unix time of the last recorded change to this configuration. Zero means an earlier change time was unavailable."),
+];
+
 static USER_VIEW: [Column; 4] = [
     col("user_key", Text, Exclude, "SHA-256 of the identity of a user; the export holds only the row of the user who exports."),
     col("view_level", Text, Export, "Display level of the user who exports: beginner, standard or expert."),
@@ -411,7 +417,7 @@ static USER_VIEW: [Column; 4] = [
     col("changed_at", Time, Export, "Time of the last save."),
 ];
 
-pub static TABLES: [Table; 11] = [
+pub static TABLES: [Table; 12] = [
     Table {
         name: "history_raw",
         kind: DataKind::Measured,
@@ -521,6 +527,18 @@ pub static TABLES: [Table; 11] = [
         columns: &ENERGY_QUARTER,
     },
     Table {
+        name: "energy_model_topology",
+        kind: DataKind::Metadata,
+        note: "Archived device and circuit configuration, when present. A new installation has no entries in this table.",
+        area: Some(Area::Series),
+        key: &["id"],
+        earliest: None,
+        latest: None,
+        retention: Retention::Always,
+        own_rows: None,
+        columns: &ENERGY_MODEL_TOPOLOGY,
+    },
+    Table {
         name: "energy_settings",
         kind: DataKind::Configuration,
         note: "The tariff periods with price components, template, windows and fees, and the allocation and assignment options.",
@@ -554,7 +572,7 @@ fn selected(table: &Table) -> Vec<&'static Column> {
 /// The unit of `energy_quarter.amount` of a consumer: kWh, or hours for an immersion heater; none
 /// for a code the program does not know.
 fn amount_unit(consumer: &str) -> Option<&'static str> {
-    crate::energy::Consumer::parse(consumer).map(|c| if c.heater() { "h" } else { "kWh" })
+    crate::energy::EnergyRow::parse_storage_code(consumer).map(|(c, _)| if c.heater() { "h" } else { "kWh" })
 }
 
 /// One column of the CSV file and of the table in the JSON file.
@@ -2194,7 +2212,7 @@ mod tests {
     fn the_four_areas_hold_the_tables_the_user_story_names() {
         let of = |area: Area| TABLES.iter().filter(|t| t.area == Some(area)).map(|t| t.name).collect::<Vec<_>>();
         assert_eq!(of(Area::Current), Vec::<&str>::new(), "the fresh current readings have no database table of their own");
-        assert_eq!(of(Area::Series), vec!["history_raw", "history_aggregate", "history_meta", "recorder_timing", "energy_quarter"]);
+        assert_eq!(of(Area::Series), vec!["history_raw", "history_aggregate", "history_meta", "recorder_timing", "energy_quarter", "energy_model_topology"]);
         assert_eq!(of(Area::Log), vec!["settings_history", "change_log"]);
         assert_eq!(of(Area::Config), vec!["operating_settings", "energy_settings", "user_view"]);
         let none: Vec<&str> = TABLES.iter().filter(|t| t.area.is_none()).map(|t| t.name).collect();
@@ -2339,7 +2357,7 @@ mod tests {
     fn every_energy_row_names_the_unit_of_its_amount() {
         let layout = Layout::new(TABLES.iter().find(|t| t.name == "energy_quarter").unwrap());
         assert_eq!(layout.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), vec!["bucket", "bucket_iso", "consumer", "amount", "amount_unit", "covered"]);
-        for (consumer, unit) in [("circuit_1_1", "kWh"), ("hot_water", "kWh"), ("heater_hot_water", "h"), ("heater_buffer", "h")] {
+        for (consumer, unit) in [("heating@3", "kWh"), ("cooling@5", "kWh"), ("circuit_1_1", "kWh"), ("hot_water", "kWh"), ("heater_hot_water", "h"), ("heater_buffer", "h")] {
             let cells = [Cell::Int(900), Cell::Text(consumer.into()), Cell::Float(0.25), Cell::Int(900)];
             assert_eq!(row(&layout.fields, &cells), format!("900;1970-01-01T00:15:00+00:00;{consumer};0.25;{unit};900\r\n"));
             let mut json = Vec::new();

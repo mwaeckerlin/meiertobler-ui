@@ -2,7 +2,7 @@
 //! and for cooling, moved one step down or up at a time and written like every other setting.
 
 use crate::changes::LastChange;
-use crate::format::{datapoint_name, is_refused, reading_text, signed_text, unit_name};
+use crate::format::{circuit_name, datapoint_name, is_refused, reading_text, signed_text};
 use ui_kit::popover::Popover;
 use crate::state::{ChangesAnswer, DatapointAnswer, Failure, WriteAnswer, get, read, t, tf, units, write};
 use crate::widgets::{ErrorBox, Help, WriteResult, refusal_text};
@@ -36,10 +36,12 @@ fn ShiftControl(unit: Unit, dp: &'static Datapoint, latest: RwSignal<Option<Chan
     let refusal = RwSignal::new(None::<Refusal>);
     let outcome = RwSignal::new(None::<Result<WriteAnswer, Failure>>);
     let apply_button = NodeRef::<leptos::html::Button>::new();
-    spawn_local(async move {
+    let load = move || spawn_local(async move {
         let result = read(unit, dp.id).await;
         let _ = current.try_set(Some(result));
     });
+    load();
+    crate::pages::on_connection_restored(load);
 
     let reported = move || current.with(number_of);
     // the value between the buttons: the one the user stepped to, else the one the device reports
@@ -47,12 +49,14 @@ fn ShiftControl(unit: Unit, dp: &'static Datapoint, latest: RwSignal<Option<Chan
     let changed = move || matches!((draft.get(), reported()), (Some(d), Some(r)) if (d - r).abs() > 1e-6);
     let at = move |limit: Option<f64>| matches!((shown(), limit), (Some(v), Some(l)) if (v - l).abs() < 1e-6);
     let step = move |steps: i32| {
+        if crate::state::offline_target().is_some() { return }
         let Some(value) = draft.get_untracked().or_else(|| current.with_untracked(number_of)) else { return };
         draft.set(Some(shift::stepped(dp, value, steps)));
         refusal.set(None);
         outcome.set(None);
     };
     let apply = move |_| {
+        if crate::state::offline_target().is_some() { return }
         let Some(value) = draft.get_untracked() else { return };
         outcome.set(None);
         let valid = match validate(dp, &Value::from(value)) {
@@ -111,19 +115,20 @@ fn ShiftControl(unit: Unit, dp: &'static Datapoint, latest: RwSignal<Option<Chan
                     <p class="explain">{move || t(explanation_key(dp.id))}</p>
                     <Show when=move || known.get() fallback=move || unknown>
                         <div class="stepper" role="group" aria-labelledby=group.clone()>
-                            <button type="button" class="down" disabled=move || busy.get() || at(dp.min) on:click=move |_| step(-1)>
+                            <button type="button" class="down" disabled=move || busy.get() || crate::state::offline_target().is_some() || at(dp.min) on:click=move |_| step(-1)>
                                 {move || signed_text(dp, -shift::STEP)}
                             </button>
                             <output class="shift-value" aria-live="polite">{move || shown().map(|v| signed_text(dp, v)).unwrap_or_default()}</output>
-                            <button type="button" class="up" disabled=move || busy.get() || at(dp.max) on:click=move |_| step(1)>
+                            <button type="button" class="up" disabled=move || busy.get() || crate::state::offline_target().is_some() || at(dp.max) on:click=move |_| step(1)>
                                 {move || signed_text(dp, shift::STEP)}
                             </button>
-                            <button type="button" class="primary apply" node_ref=apply_button disabled=move || busy.get() || !changed() on:click=apply>
+                            <button type="button" class="primary apply" node_ref=apply_button disabled=move || busy.get() || crate::state::offline_target().is_some() || !changed() on:click=apply>
                                 {move || t("shift.apply")}
                             </button>
                         </div>
                         <p class="reported">
                             {move || tf("shift.reported", &[("value", reported().map(|v| signed_text(dp, v)).unwrap_or_default())])}
+                            {move || crate::widgets::read_time(&format!("{}/datapoints/{}", crate::state::unit_path(unit), dp.id))}
                         </p>
                     </Show>
                     <Popover anchor=apply_button open=open on_dismiss=dismiss label=Signal::derive(move || datapoint_name(dp)) closable=closable>
@@ -151,10 +156,7 @@ fn CircuitShift(unit: Unit, label: Option<String>) -> impl IntoView {
         });
     });
     let heading = format!("shift-{}", unit.key().replace('/', "-"));
-    let title = move || match &label {
-        Some(label) => format!("{} · {label}", unit_name(unit)),
-        None => unit_name(unit),
-    };
+    let title = move || circuit_name(unit, label.as_deref());
     let controls = shift::DATAPOINTS
         .into_iter()
         .filter_map(|id| shift::datapoint(unit, id))
@@ -189,6 +191,7 @@ pub fn ShiftPage() -> impl IntoView {
                 .filter(|u| u.enabled())
                 .filter_map(|u| {
                     let unit = u.unit().filter(|unit| unit.kind() == UnitKind::Circuit)?;
+                    if crate::circuit_preferences::pool_view(unit) { return None; }
                     Some((unit, u.config.as_ref().and_then(|c| c.label.clone()).filter(|l| !l.is_empty())))
                 })
                 .collect();

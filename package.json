@@ -1,6 +1,6 @@
 {
   "name": "@mwaeckerlin/meiertobler-ui",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "private": true,
   "license": "GPL-3.0-or-later",
   "description": "Web interface for the Meier Tobler SmartGuard 2.0 heat pump controller: every datapoint read and written, with graphs",
@@ -17,7 +17,7 @@
     "start": "docker compose up --build --force-recreate --remove-orphans",
     "start:daemon": "docker compose up -d --build --force-recreate --remove-orphans",
     "start:dev": "docker compose up --build --force-recreate --remove-orphans",
-    "stop": "docker compose down",
+    "stop": "docker compose down --remove-orphans",
     "deploy": "docker compose push",
     "test": "node tests/run.mjs",
     "test:list": "node tests/run.mjs --list",

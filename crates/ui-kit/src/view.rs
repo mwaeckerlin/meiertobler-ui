@@ -88,6 +88,18 @@ pub struct Layout {
     /// The series of an own chart, by its key.
     #[serde(default)]
     pub custom: BTreeMap<String, Vec<String>>,
+    /// A user title never serves as the identity of a card.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub titles: BTreeMap<String, String>,
+    /// Recorded series replacing the original drawing of a chart.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub chart_series: BTreeMap<String, Vec<String>>,
+    /// A chart moved to a different group. `order` stores its position in that group.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub chart_groups: BTreeMap<String, String>,
+    /// Names and uses of installation circuits in this user's view.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub circuits: BTreeMap<String, CircuitPreference>,
     /// The series switched off in a chart, by the key of the chart.
     #[serde(default)]
     pub series_off: BTreeMap<String, Vec<String>>,
@@ -111,13 +123,96 @@ pub struct Layout {
     pub chosen: bool,
 }
 
-pub const LAYOUT_VERSION: u32 = 1;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CircuitRole {
+    #[default]
+    Auto,
+    #[serde(alias = "house")]
+    Building,
+    Pool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CircuitPreference {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub role: CircuitRole,
+}
+
+pub const LAYOUT_VERSION: u32 = 2;
+
+#[cfg(test)]
+mod chart_layout_tests {
+    use super::*;
+
+    #[test]
+    fn f32_legacy_charts_survive_loading_editing_and_reset() {
+        let mut layout: Layout = serde_json::from_str(r#"{"version":1,"custom":{"custom:1":["1/1/1001"]},"order":{"custom":["custom:1"]},"visits":3,"chosen":true}"#).unwrap();
+        assert_eq!(layout.custom["custom:1"], ["1/1/1001"]);
+        assert!(layout.chart_groups.is_empty() && layout.chart_series.is_empty() && layout.titles.is_empty());
+        layout.chart_groups.insert("custom:1".into(), "power".into());
+        layout.titles.insert("custom:1".into(), "Vorlauf".into());
+        layout.circuits.insert("1/1".into(), CircuitPreference { name: "Altbau".into(), role: CircuitRole::Building });
+        layout.chart_series.insert("custom:1".into(), vec!["controller/1115".into(), "3/1/4191".into()]);
+        let round_trip: Layout = serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
+        assert_eq!(round_trip, layout);
+        let reset = round_trip.reset();
+        assert!(!reset.changed() && reset.chosen && reset.visits == 3);
+        assert_eq!(reset.circuits["1/1"], layout.circuits["1/1"]);
+    }
+
+    #[test]
+    fn f36_profile_writes_finish_in_order_and_a_sign_out_discards_waiting_changes() {
+        thread_local! {
+            static WRITES: std::cell::RefCell<Vec<(Layout, Done)>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        install(|_, next, done| WRITES.with(|calls| calls.borrow_mut().push((next.clone(), done))));
+        loaded(Stored::default());
+        let mut edit = Layout::default();
+        edit.titles.insert("chart:outdoor".into(), "Morgen".into());
+        commit(edit, |_| {});
+        update_layout(|layout| { layout.circuits.insert("1/2".into(), CircuitPreference { name: "Hallenbad".into(), role: CircuitRole::Pool }); });
+        assert_eq!(WRITES.with(|calls| calls.borrow().len()), 1);
+        let (_, first) = WRITES.with(|calls| calls.borrow_mut().remove(0));
+        first(Ok(()));
+        let (combined, next) = WRITES.with(|calls| calls.borrow_mut().remove(0));
+        assert_eq!(combined.titles["chart:outdoor"], "Morgen");
+        assert_eq!(combined.circuits["1/2"].role, CircuitRole::Pool);
+        update_layout(|layout| { layout.hidden.push("cost".into()); });
+        forget();
+        loaded(Stored::default());
+        next(Ok(()));
+        assert!(WRITES.with(|calls| calls.borrow().is_empty()));
+        assert!(!layout().changed() && layout().circuits.is_empty());
+        forget();
+    }
+}
 
 impl Layout {
+    pub(crate) fn series_visible(&self, chart: &str, key: &str, default_off: bool) -> bool {
+        let contains = |choices: &BTreeMap<String, Vec<String>>| choices.get(chart).is_some_and(|keys| keys.iter().any(|k| k == key));
+        !contains(&self.series_off) && (!default_off || contains(&self.series_on))
+    }
+
+    pub(crate) fn set_series_visible(&mut self, chart: &str, key: &str, on: bool, default_off: bool) {
+        for (choices, record) in [(&mut self.series_off, !on && !default_off), (&mut self.series_on, on && default_off)] {
+            if let Some(keys) = choices.get_mut(chart) {
+                keys.retain(|k| k != key);
+                if keys.is_empty() { choices.remove(chart); }
+            }
+            if record {
+                choices.entry(chart.to_owned()).or_default().push(key.to_owned());
+            }
+        }
+    }
+
     /// The number of the user's own changes of the overview.
     pub fn changes(&self) -> usize {
         let series = |m: &BTreeMap<String, Vec<String>>| m.values().map(Vec::len).sum::<usize>();
-        self.order.len() + self.size.len() + self.hidden.len() + self.added.len() + series(&self.series_off) + series(&self.series_on) + self.single.len() + self.references.len()
+        self.order.len() + self.size.len() + self.hidden.len() + self.added.len() + series(&self.series_off) + series(&self.series_on)
+            + self.single.len() + self.references.len() + self.titles.len() + self.chart_series.len() + self.chart_groups.len()
     }
 
     /// Whether the user changed the overview at all.
@@ -127,7 +222,7 @@ impl Layout {
 
     /// The layout without the changes of the overview; the level, the visits and the choice stay.
     pub fn reset(&self) -> Layout {
-        Layout { version: LAYOUT_VERSION, visits: self.visits, chosen: self.chosen, ..Layout::default() }
+        Layout { version: LAYOUT_VERSION, visits: self.visits, chosen: self.chosen, circuits: self.circuits.clone(), ..Layout::default() }
     }
 }
 
@@ -150,6 +245,13 @@ pub type Done = Box<dyn FnOnce(Result<(), String>)>;
 /// Stores a view and reports the outcome to `done`.
 pub type Save = fn(level: Level, layout: &Layout, done: Done);
 
+struct PendingWrite {
+    level: Level,
+    layout: Layout,
+    finish: Done,
+    immediate: bool,
+}
+
 /// The state of the stores of the view: whether one waits for its answer, and the reason the
 /// latest one failed. A failed store keeps the change in effect on the page until sign-out.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -170,6 +272,9 @@ thread_local! {
     static GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Counts the stores sent; only the answer of the latest one sets the save state.
     static SENT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static WRITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static QUEUE: std::cell::RefCell<std::collections::VecDeque<PendingWrite>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    static INTENDED: std::cell::RefCell<Option<Layout>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Installs the function that stores a changed view.
@@ -188,7 +293,27 @@ fn generation() -> u64 {
 
 fn next_generation() {
     GENERATION.with(|g| g.set(g.get() + 1));
+    QUEUE.with(|q| q.borrow_mut().clear());
+    INTENDED.with(|v| v.replace(None));
+    WRITING.with(|active| active.set(false));
     SAVING.with(|s| s.set(SaveState::default()));
+}
+
+fn write_next() {
+    if WRITING.with(|active| active.get()) { return; }
+    let Some(next) = QUEUE.with(|q| q.borrow_mut().pop_front()) else {
+        INTENDED.with(|v| v.replace(None));
+        return;
+    };
+    WRITING.with(|active| active.set(true));
+    let started = generation();
+    SAVE.with(|s| s.get())(next.level, &next.layout, Box::new(move |result| {
+        if started != generation() { return; }
+        (next.finish)(result);
+        if started != generation() { return; }
+        WRITING.with(|active| active.set(false));
+        write_next();
+    }));
 }
 
 /// Sends a view to the installed store; `applied` runs with its outcome while the view of this
@@ -215,7 +340,15 @@ fn send(level: Level, layout: &Layout, noted: bool, applied: impl FnOnce(&Result
             _ => {}
         }
     });
-    SAVE.with(|s| s.get())(level, layout, finish);
+    INTENDED.with(|v| v.replace(Some(layout.clone())));
+    QUEUE.with(|q| {
+        let mut pending = q.borrow_mut();
+        // Consecutive unsent personal choices are already merged in the latest snapshot.
+        // An explicit edit keeps its completion callback and its place in the sequence.
+        if noted && pending.back().is_some_and(|p| p.immediate) { pending.pop_back(); }
+        pending.push_back(PendingWrite { level, layout: layout.clone(), finish, immediate: noted });
+    });
+    write_next();
 }
 
 /// The state of the stores of the view.
@@ -246,8 +379,9 @@ pub fn commit(next: Layout, done: impl FnOnce(Result<(), String>) + 'static) {
     let mut next = next;
     next.version = LAYOUT_VERSION;
     let applied = next.clone();
+    let sent_before = SENT.with(|n| n.get());
     send(level, &next, false, move |result| {
-        if result.is_ok() {
+        if result.is_ok() && SENT.with(|n| n.get()) == sent_before {
             STATE.with(|s| s.update(|v| {
                 if let Some(v) = v.as_mut() {
                     v.layout = applied.clone();
@@ -301,6 +435,7 @@ fn store(change: impl FnOnce(&mut Stored)) {
         let mut out = None;
         s.update(|v| {
             let Some(view) = v.as_mut() else { return };
+            if let Some(intended) = INTENDED.with(|next| next.borrow().clone()) { view.layout = intended; }
             change(view);
             view.layout.version = LAYOUT_VERSION;
             out = Some((view.level.unwrap_or_default(), view.layout.clone(), view.load_error.is_some()));

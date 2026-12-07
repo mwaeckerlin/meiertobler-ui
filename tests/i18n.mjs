@@ -6,6 +6,11 @@ import path from 'node:path'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (file) => readFileSync(path.join(root, file), 'utf8')
+function rustSources(directory) {
+  return readdirSync(path.join(root, directory), { recursive: true })
+    .filter((name) => name.endsWith('.rs'))
+    .map((name) => read(path.join(directory, name)))
+}
 const de = JSON.parse(read('crates/i18n/de.json'))
 const languages = Object.fromEntries(['de', 'fr', 'it', 'en'].map((code) => [code, JSON.parse(read(`crates/i18n/${code}.json`))]))
 const problems = []
@@ -15,13 +20,13 @@ for (const [code, table] of Object.entries(languages)) {
   for (const key of Object.keys(table)) if (!(key in de)) problems.push(`only in ${code}: ${key}`)
 }
 
-const frontend = readdirSync(path.join(root, 'crates/frontend/src')).map((f) => read(`crates/frontend/src/${f}`)).join('\n')
+const frontend = rustSources('crates/frontend/src').join('\n')
 const used = new Set([...frontend.matchAll(/"([a-z][a-z_]*\.[a-z_]+)"/g)].map((m) => m[1]))
 for (const key of used) if (!(key in de)) problems.push(`used by the frontend, missing: ${key}`)
 
 // the keys of ui-kit (`ui.…`): the kit lists them in KEYS; every key its sources or the pages use
 // is listed there, and every listed key has a text
-const kitSources = readdirSync(path.join(root, 'crates/ui-kit/src')).map((f) => read(`crates/ui-kit/src/${f}`))
+const kitSources = rustSources('crates/ui-kit/src')
 const kitKeys = new Set([...read('crates/ui-kit/src/lib.rs').split('pub const KEYS')[1].matchAll(/"(ui\.[a-z_.]+)"/g)].map((m) => m[1]))
 if (kitKeys.size < 40) problems.push(`only ${kitKeys.size} keys in ui-kit KEYS`)
 for (const key of kitKeys) if (!(key in de)) problems.push(`ui-kit key without text: ${key}`)

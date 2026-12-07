@@ -31,7 +31,7 @@ test('F5 a number is validated, confirmed, written and read back', async ({ page
   await expect(row.locator('.message.warning')).toContainText('Änderungen werden nicht aufgezeichnet.')
   const sent = await posts()
   expect(sent).toHaveLength(1)
-  expect(sent[0].path).toBe('/api/v1/1001/10614918/1/1/datapoints/5201')
+  expect(sent[0].path).toBe('/api/v1/1001/42424242/1/1/datapoints/5201')
   expect(JSON.parse(sent[0].body ?? '')).toEqual({ value: 21.5 })
   expect(await deviceValue('1/1', 5201)).toBe(21.5)
   await page.reload()
@@ -163,7 +163,7 @@ test('F5 F10 a confirmed write is the value that a failed refresh keeps showing'
   await failReads(5201)
   await page.getByRole('button', { name: 'Alle Werte neu lesen' }).click()
   await expect(row.locator('.reading[data-state="stale"]')).toHaveText('21.5 °C')
-  await expect(row.locator('.stale')).toContainText('nicht innerhalb von 3 Sekunden geantwortet')
+  await expect(row.locator('.message.error')).toContainText('nicht innerhalb von 3 Sekunden geantwortet')
 })
 
 test('F5 F10 a read-back that differs is the device answer that a failed refresh keeps showing', async ({ page }) => {

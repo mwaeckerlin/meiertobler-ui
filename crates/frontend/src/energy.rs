@@ -25,6 +25,12 @@ fn settings_href() -> String {
     url("settings#energy")
 }
 
+const HEATER_SETTINGS_ID: &str = "energy-heaters";
+
+pub(crate) fn heater_settings_link() -> AnyView {
+    view! { <a href=url(&format!("settings#{HEATER_SETTINGS_ID}"))>{t("energy.heater_settings")}</a> }.into_any()
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 struct ReportAnswer {
     active: bool,
@@ -128,11 +134,10 @@ fn percent(part: f64, whole: f64) -> String {
     }
 }
 
-/// The name of a consumer: a circuit by the name of its page in the navigation, every other
-/// consumer by its text.
+/// Keep the circuit number next to the name configured on the appliance.
 pub(crate) fn consumer_label(code: &str) -> String {
     match Consumer::parse(code).and_then(Consumer::circuit) {
-        Some(unit) => unit_name(unit),
+        Some(unit) => crate::format::circuit_name(unit, crate::state::configured_unit_label(unit).as_deref()),
         None => t(&format!("energy.consumer_{code}")),
     }
 }
@@ -227,8 +232,9 @@ pub fn failure_with_field(failure: &Failure) -> String {
 /// charts per day of the overview draw the same stacks, so their totals agree.
 pub(crate) fn report_stacks(report: &Report) -> (Vec<Stack>, Vec<Stack>) {
     let cost = |row: &ReportRow, c: Consumer| row.consumers.get(c.code()).cloned().unwrap_or_default();
-    let ordered: Vec<Consumer> = report.consumers.clone();
-    let label = |c: Consumer| if report.circuit_allocation_missing(c) {
+    let ordered: Vec<_> = report.consumers.iter().copied().filter(|c| *c != Consumer::Other).collect();
+    let energy_missing = |c: Consumer| report.circuit_allocation_missing(c) || report.heater_hours_without_power.contains_key(c.code());
+    let label = |c: Consumer| if energy_missing(c) {
         tf("energy.consumer_fees", &[("name", consumer_label(c.code()))])
     } else { consumer_label(c.code()) };
     // a row without any recorded or projected value is a gap in the chart; a row after now carries
@@ -236,7 +242,7 @@ pub(crate) fn report_stacks(report: &Report) -> (Vec<Stack>, Vec<Stack>) {
     let known = |r: &ReportRow| r.covered > 0 || r.kwh != 0.0 || r.projected_seconds > 0 || r.forecast_seconds > 0 || r.projected_kwh != 0.0;
     let mut money: Vec<Stack> = ordered
         .iter()
-        .filter(|c| !report.circuit_allocation_missing(**c) || report.rows.iter().any(|r| { let v = cost(r, **c); v.chf != 0.0 || v.projected_chf != 0.0 }))
+        .filter(|c| !energy_missing(**c) || report.rows.iter().any(|r| { let v = cost(r, **c); v.chf != 0.0 || v.projected_chf != 0.0 }))
         .map(|c| Stack {
             label: label(*c),
             slot: slot(*c),
@@ -254,11 +260,14 @@ pub(crate) fn report_stacks(report: &Report) -> (Vec<Stack>, Vec<Stack>) {
     }
     let mut energy: Vec<Stack> = ordered
         .iter()
-        .filter(|c| !report.circuit_allocation_missing(**c))
+        .filter(|c| !energy_missing(**c))
         .map(|c| Stack {
-            label: consumer_label(c.code()),
+            label: label(*c),
             slot: slot(*c),
-            values: report.rows.iter().map(|r| (known(r) && !report.row_circuit_allocation_missing(r, *c, false)).then(|| cost(r, *c).kwh)).collect(),
+            values: report.rows.iter().map(|r| {
+                let v = cost(r, *c);
+                (known(r) && !report.row_circuit_allocation_missing(r, *c, false)).then_some(v.kwh)
+            }).collect(),
             projected: false,
         })
         .collect();
@@ -292,7 +301,68 @@ pub(crate) fn report_stacks(report: &Report) -> (Vec<Stack>, Vec<Stack>) {
             projected: true,
         });
     }
+    for (stacks, francs) in [(&mut money, true), (&mut energy, false)] {
+        if total_chart(report, francs) {
+            stacks.clear();
+            for estimate in [false, true] {
+                let values: Vec<_> = report.rows.iter().map(|r| {
+                    let value = match (francs, estimate) {
+                        (true, true) => r.projected_chf, (true, false) => r.chf,
+                        (false, true) => r.projected_kwh, (false, false) => r.kwh,
+                    };
+                    (value != 0.0 || if estimate { projected(r) } else { r.covered > 0 }).then_some(value)
+                }).collect();
+                if !values.iter().flatten().any(|&v| v != 0.0) { continue }
+                let name = t("energy.system_consumption");
+                let label = if estimate { tf("energy.consumer_projection", &[("name", name)]) } else { name };
+                stacks.push(Stack { label, slot: 1, values, projected: estimate });
+            }
+        }
+    }
     (money, energy)
+}
+
+/// Show the installation total when consumption exists but no individual series has an amount.
+fn total_chart(report: &Report, money: bool) -> bool {
+    let has_amount = |row: &ReportRow| if money { row.chf != 0.0 || row.projected_chf != 0.0 } else { row.kwh != 0.0 || row.projected_kwh != 0.0 };
+    report.rows.iter().any(has_amount) && !report.rows.iter().any(|row| {
+        money && (row.fees_unallocated_chf != 0.0 || row.projected_fees_unallocated_chf != 0.0)
+        || report.consumers.iter().filter(|c| **c != Consumer::Other).filter_map(|c| row.consumers.get(c.code())).any(|v| {
+            if money { v.chf != 0.0 || v.projected_chf != 0.0 }
+            else { v.kwh != 0.0 || v.projected_kwh != 0.0 }
+        })
+    })
+}
+
+pub(crate) fn report_chart_title(money: bool, per: &str) -> String {
+    if money { t("energy.period_cost") } else { tf("energy.chart_energy", &[("per", per.to_owned())]) }
+}
+
+pub(crate) fn report_chart_empty(report: &Report) -> String {
+    t(if report.total.shared_kwh > 0.0 || report.total.shared_projected_kwh > 0.0 { "energy.circuit_chart_empty" } else { "energy.no_data" })
+}
+
+/// Round outwards so a displayed lower or upper bound never excludes a possible amount.
+pub(super) fn limits_text(low: f64, high: f64, decimals: usize) -> String {
+    if low == high { return number(low, decimals) }
+    let scale = 10_f64.powi(decimals as i32);
+    let low_label = number((low * scale).floor() / scale, decimals);
+    let high_label = number((high * scale).ceil() / scale, decimals);
+    format!("{low_label} – {high_label}")
+}
+
+fn bounded_cell(field: &'static str, label: String, assigned: f64, bounds: [f64; 2], decimals: usize, unit: &str, partial: bool) -> AnyView {
+    let [low, high] = bounds;
+    let span = format!("{}{unit}", limits_text(low, high, decimals));
+    view! {
+        <td class="num" data-field=field data-label=label data-value=assigned.to_string() data-state="bounded"
+            data-definite=assigned.to_string() data-min=low.to_string() data-max=high.to_string() data-partial=partial.then_some("true")>
+            <span class="energy-amount">{span}
+                {partial.then(|| view! {
+                " " <span class="partial" data-energy="partial_mark">{t("energy.partial_short")}</span>
+            })}</span>
+        </td>
+    }.into_any()
 }
 
 const REPORT_COLUMNS: [(&str, &str); 6] = [
@@ -311,7 +381,15 @@ fn report_column_label(field: &str) -> String {
 
 #[component]
 fn ReportView(report: Report, recalculating: bool) -> impl IntoView {
+    let summary = crate::energy_summary::summary(&report);
     let total = report.total.clone();
+    let uncertain = total.consumers.get(Consumer::Other.code()).cloned().unwrap_or_default();
+    let circuits: Vec<_> = report.consumers.iter().copied().filter(|c| c.circuit().is_some()).collect();
+    let has_circuits = !circuits.is_empty();
+    let circuit_history = has_circuits.then(|| view! {
+        <crate::energy_history::CircuitHistory circuits=circuits start=total.start end=total.start + total.seconds
+            amounts=total.consumers.clone() partial=total.partial />
+    });
     let cost = |row: &ReportRow, c: Consumer| row.consumers.get(c.code()).cloned().unwrap_or_default();
     let mut notices: Vec<AnyView> = Vec::new();
     if !report.tariffs {
@@ -383,9 +461,6 @@ fn ReportView(report: Report, recalculating: bool) -> impl IntoView {
             .into_any(),
         );
     }
-    if report.circuits_unknown {
-        notices.push(view! { <p class="message info" data-energy="circuits_unknown">{t("energy.circuits_unknown")}</p> }.into_any());
-    }
     if total.seconds <= 0 && total.forecast_seconds > 0 {
         notices.push(view! { <p class="message info" data-energy="future">{t("energy.future_projected")}</p> }.into_any());
     } else if total.seconds <= 0 {
@@ -403,7 +478,7 @@ fn ReportView(report: Report, recalculating: bool) -> impl IntoView {
     }
     for (code, hours) in &report.heater_hours_without_power {
         let text = tf("energy.heater_without_power", &[("name", consumer_label(code)), ("hours", number(*hours, 1))]);
-        notices.push(view! { <p class="message warning" data-energy="heater">{text}</p> }.into_any());
+        notices.push(view! { <p class="message warning" data-energy="heater">{text}" "{heater_settings_link()}</p> }.into_any());
     }
     if recalculating {
         notices.push(view! { <p class="message info" data-energy="recalculating">{t("energy.recalculating")}</p> }.into_any());
@@ -412,48 +487,104 @@ fn ReportView(report: Report, recalculating: bool) -> impl IntoView {
     let share = |part: f64, whole: f64| if whole.abs() > 1e-9 { percent(part, whole) } else { String::new() };
     // a sum that leaves out a price nobody entered says so beside the amount
     let partial = total.partial;
-    let incomplete = move || partial.then(|| view! { " " <span class="partial" data-energy="partial_mark">{t("energy.partial_short")}</span> });
-    // the shares are those of the recorded and the projected amount together
-    let (all_kwh, all_chf) = (total.kwh + total.projected_kwh, total.chf + total.projected_chf);
+    let pump_note = (uncertain.kwh != 0.0 || uncertain.chf != 0.0 || uncertain.projected_kwh != 0.0 || uncertain.projected_chf != 0.0).then(|| {
+        let explain = |key, kwh, chf| tf(key, &[("energy", number(kwh, 2)), ("cost", number(chf, 2))]);
+        let observed = (uncertain.kwh != 0.0 || uncertain.chf != 0.0).then(|| explain("energy.pump_use_recorded", uncertain.kwh, uncertain.chf));
+        let projected = (uncertain.projected_kwh != 0.0 || uncertain.projected_chf != 0.0).then(|| explain("energy.pump_use_projected", uncertain.projected_kwh, uncertain.projected_chf));
+        view! { <p class="note" data-energy="pump_use">{t("energy.pump_use")} " " {observed} " " {projected}
+            {partial.then(|| view! { " " <span class="partial">{t("energy.partial_short")}</span> })}
+        </p> }
+    });
+    let unpriced_heater = !report.heater_hours_without_power.is_empty();
+    // The denominator is the recorded system total until only a projection can give a share.
+    let recorded_energy = total.kwh.abs() > 1e-9;
+    let recorded_cost = total.chf.abs() > 1e-9;
+    let label_for = |field: &str| match field {
+        "kwh_share" => t(if recorded_energy { "energy.share_recorded_energy" } else { "energy.share_projected_energy" }),
+        "chf_share" => t(if recorded_cost { "energy.share_recorded_cost" } else { "energy.share_projected_cost" }),
+        _ => report_column_label(field),
+    };
     // an amount carries its unrounded value, so a sum can be checked against its parts
-    let amount = move |field: &'static str, value: f64, decimals: usize, francs: bool| {
+    let amount = |field: &'static str, value: f64, decimals: usize, incomplete: bool, shared: Option<f64>| {
+        let uncertain = shared.map(|_| match field { "kwh" => uncertain.kwh, "kwh_projected" => uncertain.projected_kwh, "chf" => uncertain.chf, _ => uncertain.projected_chf });
         view! {
-            <td class="num" data-field=field data-label=report_column_label(field) data-value=value.to_string() data-partial=(francs && partial).then_some("true")>
-                <span class="energy-amount">{number(value, decimals)}{francs.then(incomplete)}</span>
+            <td class="num" data-field=field data-label=report_column_label(field) data-value=value.to_string() data-shared=shared.map(|v| v.to_string()) data-uncertain-use=uncertain.map(|v| v.to_string()) data-partial=incomplete.then_some("true")>
+                <span class="energy-amount">{number(value, decimals)}{incomplete.then(|| view! { " " <span class="partial" data-energy="partial_mark">{t("energy.partial_short")}</span> })}</span>
             </td>
         }
     };
     let row_of = |c: Consumer| {
         let value = cost(&total, c);
-        let missing = report.circuit_allocation_missing(c);
+        let heater_unrated = report.heater_hours_without_power.contains_key(c.code());
+        let missing = heater_unrated || report.circuit_allocation_missing(c);
         let recorded_missing = report.row_circuit_allocation_missing(&total, c, false);
         let projected_missing = report.row_circuit_allocation_missing(&total, c, true);
         let share_missing = missing || recorded_missing || projected_missing;
+        let unknown_label = if heater_unrated { "energy.heater_rating_missing" } else { "energy.not_assigned" };
         let unknown = |field: &'static str, assigned: f64| view! {
-            <td class="num" data-field=field data-label=report_column_label(field) data-state="unassigned" data-assigned-value=assigned.to_string() title=t("energy.circuit_unassigned")>
-                <span class="energy-amount" aria-label=t("energy.not_assigned")>{if field == "kwh" { t("energy.not_assigned") } else { "—".into() }}</span>
+            <td class="num" data-field=field data-label=label_for(field) data-state=if heater_unrated { "unrated" } else { "unassigned" } data-assigned-value=assigned.to_string() title=t(if heater_unrated { unknown_label } else { "energy.circuit_unassigned" })>
+                <span class="energy-amount" aria-label=t(unknown_label)>{if field == "kwh" { t(unknown_label) } else { "—".into() }}</span>
             </td>
         }.into_any();
-        let cell = |field: &'static str, value: f64, decimals: usize, francs: bool| {
+        let cell = |field: &'static str, base: f64, decimals: usize, francs: bool| {
             let projected = field.ends_with("projected");
-            let absent = if francs { missing && value == 0.0 || (c.circuit().is_some() && report.row_cost(&total, c, projected).is_none()) }
+            let (lower, upper) = match field {
+                "kwh" => (0.0, value.possible_kwh),
+                "kwh_projected" => (0.0, value.projected_possible_kwh),
+                "chf" => (value.possible_negative_chf, value.possible_chf),
+                "chf_projected" => (value.projected_possible_negative_chf, value.projected_possible_chf),
+                _ => (0.0, 0.0),
+            };
+            if lower < upper {
+                return bounded_cell(field, label_for(field), base, [base + lower, base + upper], decimals, "", francs && partial)
+            }
+            let absent = if francs { missing && base == 0.0 || (c.circuit().is_some() && report.row_cost(&total, c, projected).is_none()) }
                 else { missing || if projected { projected_missing } else { recorded_missing } };
-            if absent && (!francs || value == 0.0) { unknown(field, value) } else { amount(field, value, decimals, francs).into_any() }
+            if absent && (!francs || base == 0.0) { unknown(field, base) } else { amount(field, base, decimals, francs && partial, None).into_any() }
         };
-        let fees_only = missing && (value.chf != 0.0 || value.projected_chf != 0.0);
+        let fees_only = missing && value.possible_kwh == 0.0 && value.projected_possible_kwh == 0.0 && (value.chf != 0.0 || value.projected_chf != 0.0);
+        let part = |field: &'static str| {
+            let money = field == "chf_share";
+            let recorded = if money { recorded_cost } else { recorded_energy };
+            let combine = |current: f64, projection: f64| if recorded { current } else { current + projection };
+            let (base, extra_low, extra_high, whole) = if money {
+                (combine(value.chf, value.projected_chf), combine(value.possible_negative_chf, value.projected_possible_negative_chf),
+                 combine(value.possible_chf, value.projected_possible_chf), combine(total.chf, total.projected_chf))
+            } else {
+                (combine(value.kwh, value.projected_kwh), 0.0, combine(value.possible_kwh, value.projected_possible_kwh),
+                 combine(total.kwh, total.projected_kwh))
+            };
+            if extra_low < extra_high && whole.abs() > 1e-9 {
+                let a = 100.0 * (base + extra_low) / whole;
+                let b = 100.0 * (base + extra_high) / whole;
+                bounded_cell(field, label_for(field), 100.0 * base / whole, [a.min(b), a.max(b)], 0, "%", money && partial)
+            } else if heater_unrated || (recorded && recorded_missing) || (!recorded && projected_missing) {
+                unknown(field, 0.0)
+            } else {
+                view! { <td class="num" data-field=field data-label=label_for(field)><span class="energy-amount">{share(base, whole)}</span></td> }.into_any()
+            }
+        };
+        let name = consumer_label(c.code());
+        let heading = if c.circuit().is_some() {
+            crate::energy_history::history_link(name).into_any()
+        } else {
+            name.into_any()
+        };
         view! {
             <tr data-consumer=c.code() data-allocation=if missing { Some("unknown") } else { share_missing.then_some("partial") }>
-                <th scope="row">{consumer_label(c.code())}{fees_only.then(|| view! { <small class="note">{t("energy.fees_only")}</small> })}</th>
+                <th scope="row">{heading}
+                    {fees_only.then(|| view! { <small class="note">{t("energy.fees_only")}</small> })}
+                </th>
                 {cell("kwh", value.kwh, 1, false)}
                 {cell("kwh_projected", value.projected_kwh, 1, false)}
-                {if share_missing { unknown("kwh_share", 0.0) } else { view! { <td class="num" data-field="kwh_share" data-label=report_column_label("kwh_share")><span class="energy-amount">{share(value.kwh + value.projected_kwh, all_kwh)}</span></td> }.into_any() }}
+                {part("kwh_share")}
                 {cell("chf", value.chf, 2, true)}
                 {cell("chf_projected", value.projected_chf, 2, true)}
-                {if share_missing { unknown("chf_share", 0.0) } else { view! { <td class="num" data-field="chf_share" data-label=report_column_label("chf_share")><span class="energy-amount">{share(value.chf + value.projected_chf, all_chf)}</span></td> }.into_any() }}
+                {part("chf_share")}
             </tr>
         }
     };
-    let rows = report.consumers.iter().copied().map(row_of).collect_view();
+    let rows = report.consumers.iter().copied().filter(|c| *c != Consumer::Other).map(row_of).collect_view();
     // the unallocated fees, credits included, keep their row
     let fees = (total.fees_unallocated_chf != 0.0 || total.projected_fees_unallocated_chf != 0.0).then(|| {
         view! {
@@ -466,7 +597,9 @@ fn ReportView(report: Report, recalculating: bool) -> impl IntoView {
                 <td class="num" data-field="chf_projected" data-label=report_column_label("chf_projected") data-value=total.projected_fees_unallocated_chf.to_string()>
                     <span class="energy-amount">{number(total.projected_fees_unallocated_chf, 2)}</span>
                 </td>
-                <td class="num" data-field="chf_share" data-label=report_column_label("chf_share")><span class="energy-amount">{share(total.fees_unallocated_chf + total.projected_fees_unallocated_chf, all_chf)}</span></td>
+                <td class="num" data-field="chf_share" data-label=label_for("chf_share")><span class="energy-amount">{if recorded_cost {
+                    share(total.fees_unallocated_chf, total.chf)
+                } else { share(total.fees_unallocated_chf + total.projected_fees_unallocated_chf, total.chf + total.projected_chf) }}</span></td>
             </tr>
         }
     });
@@ -491,6 +624,7 @@ fn ReportView(report: Report, recalculating: bool) -> impl IntoView {
         let methods = report
             .consumers
             .iter()
+            .filter(|c| **c != Consumer::Other)
             .filter_map(|c| projection.methods.get(c.code()).map(|m| (c.code(), method_code(m))))
             .map(|(code, method)| {
                 view! {
@@ -519,29 +653,48 @@ fn ReportView(report: Report, recalculating: bool) -> impl IntoView {
     let projection_details = (forecast.is_some() || estimate.is_some()).then(|| view! { <div class="energy-projection" data-energy="projection">{forecast}{estimate}</div> });
     // The consumer table is followed by one coverage line and the notices with their links.
     view! {
-        <div class="scroll">
-            <table class="energy-costs" data-energy="table" data-range=format!("{} {}", report.from, report.to)>
-                <caption data-energy="scope">{t("energy.scope_note")}</caption>
+        {summary}
+        <details class="energy-breakdown"><summary>{t("energy.period_details")}</summary><div class="scroll">
+            <table class="energy-source-amounts energy-grid" data-range=format!("{} {}", report.from, report.to)>
+                <caption>{t("energy.period_details")}</caption>
                 <thead>
                     <tr>
                         <th scope="col">{t("energy.consumer")}</th>
-                        {REPORT_COLUMNS.into_iter().map(|(_, label)| view! { <th scope="col" class="num">{ui_kit::text::abbreviated(&t(label))}</th> }).collect_view()}
+                        {REPORT_COLUMNS.into_iter().map(|(field, _)| view! { <th scope="col" class="num">{ui_kit::text::abbreviated(&label_for(field))}</th> }).collect_view()}
                     </tr>
                 </thead>
                 <tbody>{rows}{fees}</tbody>
                 <tfoot>
                     <tr data-consumer="total">
                         <th scope="row">{t("energy.total")}</th>
-                        {amount("kwh", total.kwh, 1, false)}
-                        {amount("kwh_projected", total.projected_kwh, 1, false)}
+                        {amount("kwh", total.kwh, 1, unpriced_heater, Some(total.shared_kwh))}
+                        {amount("kwh_projected", total.projected_kwh, 1, false, Some(total.shared_projected_kwh))}
                         <td></td>
-                        {amount("chf", total.chf, 2, true)}
-                        {amount("chf_projected", total.projected_chf, 2, true)}
+                        {amount("chf", total.chf, 2, partial || unpriced_heater, Some(total.shared_chf))}
+                        {amount("chf_projected", total.projected_chf, 2, partial, Some(total.shared_projected_chf))}
                         <td></td>
                     </tr>
                 </tfoot>
             </table>
         </div>
+        {pump_note}
+        {(total.shared_kwh > 0.0 || total.shared_projected_kwh > 0.0 || total.shared_chf != 0.0 || total.shared_projected_chf != 0.0).then(|| view! {
+            <div class="message info" data-energy="circuit_bounds">
+                {(!has_circuits).then(|| view! { <p>{t("energy.circuit_history_no_units")}</p> })}
+                {(total.shared_kwh > 0.0 || total.shared_chf != 0.0).then(|| view! {
+                    <p>{tf("energy.circuit_joint_recorded", &[("value", number(total.shared_kwh, 1)), ("cost", number(total.shared_chf, 2))])}
+                        {partial.then(|| view! { " " <span class="partial">{t("energy.partial_short")}</span> })}</p>
+                })}
+                {(total.shared_projected_kwh > 0.0 || total.shared_projected_chf != 0.0).then(|| view! {
+                    <p>{tf("energy.circuit_joint_projected", &[("value", number(total.shared_projected_kwh, 1)), ("cost", number(total.shared_projected_chf, 2))])}
+                        {partial.then(|| view! { " " <span class="partial">{t("energy.partial_short")}</span> })}</p>
+                })}
+                {has_circuits.then(|| view! {
+                    <p>{crate::energy_history::history_link(t("energy.circuit_bounds_link"))}</p>
+                })}
+            </div>
+        })}
+        </details>
         <div
             class="energy-coverage"
             data-covered=total.covered.to_string()
@@ -552,9 +705,10 @@ fn ReportView(report: Report, recalculating: bool) -> impl IntoView {
             <p>{tf("energy.coverage", &[("share", coverage), ("projected", projected_share)])}</p>
         </div>
         {notices}
+        {circuit_history}
         <div class="grid">
-            <StackedBarChart title=tf("energy.chart_cost", &[("per", per.clone())]) unit=t("energy.unit_chf") labels=labels.clone() stacks=money decimals=2 empty=t("energy.no_data") total=t("energy.total") />
-            <StackedBarChart title=tf("energy.chart_energy", &[("per", per)]) unit=t("energy.unit_kwh") labels=labels stacks=energy decimals=1 empty=t("energy.no_data") total=t("energy.total") />
+            <StackedBarChart title=report_chart_title(true, &per) unit=t("energy.unit_chf") labels=labels.clone() stacks=money decimals=2 empty=report_chart_empty(&report) total=t("energy.total") />
+            <StackedBarChart title=report_chart_title(false, &per) unit=t("energy.unit_kwh") labels=labels stacks=energy decimals=1 empty=report_chart_empty(&report) total=t("energy.total") />
         </div>
         <section class="energy-method" aria-labelledby="energy-method">
             <h2 id="energy-method">{t("energy.method_title")}</h2>
@@ -1434,7 +1588,7 @@ fn options_form(
                     draft.update_untracked(|d| d.assignment.hot_water_rise = v);
                 }))}
             </div>
-            <div class="energy-row">
+            <div class="energy-row" id=HEATER_SETTINGS_ID role="group" aria-label=t("energy.heater_settings") tabindex="-1">
                 {field("assignment/heater_buffer_kw", "heater_buffer_kw", |id| optional_number_control(id, a.heater_buffer_kw, editable, move |v| {
                     draft.update_untracked(|d| d.assignment.heater_buffer_kw = v);
                 }))}
@@ -1888,6 +2042,14 @@ fn ConflictPanel(form: EnergyForm) -> impl IntoView {
 #[component]
 pub fn EnergyEditor(form: EnergyForm) -> impl IntoView {
     let EnergyForm { answer, baseline, draft, shape, refused, .. } = form;
+    let hash = leptos_router::hooks::use_location().hash;
+    Effect::new(move |previous: Option<bool>| {
+        let wanted = hash.get().trim_start_matches('#') == HEATER_SETTINGS_ID && answer.with(|a| matches!(a, Some(Ok(settings)) if settings.enabled));
+        if wanted && previous != Some(true) {
+            crate::operating::focus_target(HEATER_SETTINGS_ID);
+        }
+        wanted
+    });
     let redraw = Callback::new(move |_: ()| form.redraw());
     let add_period = move |_| {
         let today = zurich::format_date(zurich::local_day(now_seconds() as i64));

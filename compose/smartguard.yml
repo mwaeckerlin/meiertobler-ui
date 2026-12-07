@@ -1,0 +1,35 @@
+services:
+  meiertobler-ui:
+    environment:
+      SMARTGUARD_URL: https://smartguard-simulator:8443
+      SMARTGUARD_CERT_SHA256: ""
+    depends_on:
+      - smartguard-simulator
+    volumes:
+      - simulator-data:/data
+
+  meiertobler-ui-db:
+    volumes:
+      - simulator-db-data:/var/lib/mysql
+
+  smartguard-simulator:
+    build:
+      context: .
+      target: fake
+    environment:
+      FAKE_USERNAME: demo
+      FAKE_PASSWORD: demo
+      FAKE_COUNTER_RATE: real
+    user: somebody:somebody
+    networks: [db-network]
+    volumes:
+      - simulator-trust:/trust
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
+volumes:
+  simulator-data:
+  simulator-db-data:
+  simulator-trust:

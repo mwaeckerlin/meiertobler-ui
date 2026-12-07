@@ -24,7 +24,7 @@ async fn start_fake() -> Fake {
     start_local(FakeConfig {
         username: USER.into(),
         password: PASSWORD.into(),
-        tls_name: "6151".into(),
+        tls_name: "4242".into(),
         slow: Duration::from_secs(5),
     })
     .await
@@ -298,7 +298,7 @@ async fn login_session_cookie_logout_and_rate_limit() {
     for flag in ["HttpOnly", "Secure", "SameSite=Strict", "Path=/"] {
         assert!(cookie.contains(flag), "{cookie}");
     }
-    assert_eq!(body["identity"]["serialNumber"], json!(10614918));
+    assert_eq!(body["identity"]["serialNumber"], json!(42424242));
     assert!(!body.to_string().contains(PASSWORD));
     client.cookie = cookie.split(';').next().map(str::to_owned);
     client.csrf = body["csrf"].as_str().map(str::to_owned);
@@ -434,7 +434,7 @@ async fn writes_are_validated_sent_and_read_back() {
     assert_eq!(body["change_log_failed"], false, "the database was not configured");
     assert_eq!(body["reading"]["value"], 4);
     let post = fake.requests().into_iter().find(|r| r.method == "POST").expect("one POST");
-    assert_eq!(post.path, "/api/v1/1001/10614918/1/1/datapoints/5004");
+    assert_eq!(post.path, "/api/v1/1001/42424242/1/1/datapoints/5004");
     assert_eq!(serde_json::from_str::<Value>(post.body.as_deref().unwrap()).unwrap(), json!({ "value": 4 }));
     assert_eq!(fake.value(Unit::sub(1, 1), 5004), Some(json!(4)));
 
@@ -482,6 +482,122 @@ async fn every_writable_datapoint_writes_and_refuses_its_boundary() {
     }
     let posts = fake.requests().iter().filter(|r| r.method == "POST").count();
     assert_eq!(posts, 32, "only the valid values reached the device");
+}
+
+#[tokio::test]
+async fn device_reads_keep_original_observations_during_an_outage_and_resume_afterwards() {
+    let fake = start_fake().await;
+    let state = state_with(settings(&fake, &[]), None);
+    let mut client = Client::new(state.clone());
+    let (status, login) = client.login(PASSWORD).await;
+    assert_eq!(status, StatusCode::OK);
+    let scope = login["cache_scope"].as_str().expect("cache namespace");
+    assert_eq!(login["serial"], 42424242);
+    assert_eq!(scope.len(), 64);
+    assert_eq!(client.call("GET", "/api/session", None, false).await.1["cache_scope"], scope);
+    let (_, other_login) = Client::new(state.clone()).login(PASSWORD).await;
+    assert_ne!(other_login["cache_scope"], scope, "each session has its own browser cache");
+    let observed = |path: &str| {
+        let request = Request::get(path).header(header::COOKIE, client.cookie.as_ref().unwrap()).body(Body::empty()).unwrap();
+        router(state.clone()).oneshot(request)
+    };
+    let paths = [
+        "/api/device/identity", "/api/device/versions", "/api/units", "/api/units/1/1/config",
+        "/api/units/controller/datapoints/1115",
+    ];
+    let mut saved = Vec::new();
+    for path in paths {
+        let response = observed(path).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(response.headers()["x-smartguard-source"], "live");
+        let at = response.headers()["x-smartguard-observed-at"].to_str().unwrap().parse::<i64>().unwrap();
+        let value: Value = serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        saved.push((at, value));
+    }
+    let credentials = meiertobler_ui::device::Credentials { username: USER.into(), password: PASSWORD.into() };
+    let recorder_path = Unit::Controller.datapoint_path(42424242, 2053);
+    state.device.get_value(&credentials, &recorder_path).await.expect("recorder reads the current datapoint");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    fake.drop_connections(100, None);
+    for (path, (live_at, value)) in paths.into_iter().zip(saved) {
+        let response = observed(path).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(response.headers()["x-smartguard-source"], "cache", "{path}");
+        assert_eq!(response.headers()["x-smartguard-observed-at"].to_str().unwrap().parse::<i64>().unwrap(), live_at, "{path}");
+        assert_eq!(serde_json::from_slice::<Value>(&response.into_body().collect().await.unwrap().to_bytes()).unwrap(), value, "{path}");
+    }
+    let from_recorder = observed("/api/units/controller/datapoints/2053").await.unwrap();
+    assert_eq!(from_recorder.headers()["x-smartguard-source"], "cache");
+    assert!(state.device.get_value(&credentials, &recorder_path).await.is_err(), "recording uses fresh data only");
+    let missing = observed("/api/units/1/1/datapoints/5004").await.unwrap();
+    assert_eq!(missing.status(), StatusCode::BAD_GATEWAY, "a datapoint with no observation stays unavailable");
+    let (status, error) = Client::new(state.clone()).login(PASSWORD).await;
+    assert_eq!((status, code(&error)), (StatusCode::BAD_GATEWAY, "device_unreachable"));
+    fake.clear_requests();
+    let write = "/api/units/1/1/datapoints/5004";
+    let (status, body, _) = client.call("POST", write, Some(json!({"value":4})), true).await;
+    assert_eq!((status, code(&body)), (StatusCode::SERVICE_UNAVAILABLE, "device_unreachable"));
+    assert!(fake.requests().iter().all(|r| r.method != "POST"));
+    fake.drop_connections(0, None);
+    assert_eq!(observed(paths[0]).await.unwrap().headers()["x-smartguard-source"], "live");
+    assert_eq!(client.call("POST", write, Some(json!({"value":4})), true).await.1["confirmed"], true);
+    fake.add_fault(Fault { kind: FaultKind::NotFound, path: Some("/1115".into()), method: None });
+    assert_eq!(code(&client.call("GET", paths[4], None, false).await.1), "device_not_found");
+    fake.clear_faults();
+    fake.drop_connections(1, Some("/1115"));
+    assert_eq!(code(&client.call("GET", paths[4], None, false).await.1), "device_unreachable");
+    fake.add_fault(Fault { kind: FaultKind::Unauthorized, path: Some("/versions".into()), method: None });
+    assert_eq!(client.call("GET", paths[1], None, false).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(client.call("GET", paths[0], None, false).await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn failure_of_one_datapoint_leaves_other_reads_and_writes_available() {
+    let fake = start_fake().await;
+    let state = state_with(settings(&fake, &[("SMARTGUARD_TIMEOUT", "1s")]), None);
+    let mut client = Client::new(state);
+    client.login(PASSWORD).await;
+    let point = "/api/units/controller/datapoints/1115";
+    let (_, original, _) = client.call("GET", point, None, false).await;
+    fake.add_fault(Fault { kind: FaultKind::Slow, path: Some("/1115".into()), method: None });
+    let request = Request::get(point).header(header::COOKIE, client.cookie.as_ref().unwrap()).body(Body::empty()).unwrap();
+    let timeout = router(client.state.clone()).oneshot(request).await.unwrap();
+    assert_eq!(timeout.headers()["x-smartguard-error"], "device_timeout");
+    assert_eq!(timeout.headers()["x-smartguard-timeout-seconds"], "1");
+    let (slow, other) = tokio::join!(
+        client.call("GET", point, None, false),
+        client.call("GET", "/api/device/versions", None, false)
+    );
+    assert_eq!(slow.1, original);
+    assert_eq!(other.1["firmware"], "1.15.4");
+    client.call("GET", point, None, false).await;
+    let write = client.call("POST", "/api/units/1/1/datapoints/5004", Some(json!({"value":4})), true).await;
+    assert_eq!(write.1["confirmed"], true);
+    fake.clear_faults();
+    let control = format!("http://{}/_fake/status", fake.control_address);
+    reqwest::Client::new().post(&control).json(&json!({"unit":"controller","id":1115,"status":503}))
+        .send().await.unwrap().error_for_status().unwrap();
+    let fault = client.call("GET", point, None, false).await;
+    assert_eq!(code(&fault.1), "device_status");
+    assert_eq!(fault.1["params"]["status"], 503);
+    fake.drop_connections(1, Some("/1115"));
+    assert_eq!(client.call("GET", point, None, false).await.1, original);
+}
+
+#[tokio::test]
+async fn a_session_for_a_replaced_device_cannot_read_or_write_the_new_installation() {
+    let fake = start_fake().await;
+    let state = state_with(settings(&fake, &[]), None);
+    let credentials = meiertobler_ui::device::Credentials { username: USER.into(), password: PASSWORD.into() };
+    let old = state.sessions.create(credentials, 99, USER.into(), None, true);
+    let client = Client { state, cookie: Some(format!("sid={}", old.id)), csrf: Some(old.csrf) };
+    let identity = client.call("GET", "/api/device/identity", None, false).await;
+    assert_eq!((identity.0, code(&identity.1)), (StatusCode::UNAUTHORIZED, "no_session"));
+    let session = client.call("GET", "/api/session", None, false).await;
+    assert_eq!(session.0, StatusCode::UNAUTHORIZED);
+    let write = client.call("POST", "/api/units/1/1/datapoints/5004", Some(json!({"value":4})), true).await;
+    assert_eq!(write.0, StatusCode::UNAUTHORIZED);
+    assert!(fake.requests().iter().all(|r| r.method != "POST"));
 }
 
 #[tokio::test]

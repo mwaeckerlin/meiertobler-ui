@@ -2,10 +2,10 @@
 //! and the help of a datapoint with the links of its text.
 
 use crate::format::{
-    Shown, age_text, date_time, datapoint_name, failure_text, is_refused, now_seconds, number_plain, range_text, reading_parts, reading_text, unit_href,
+    Shown, date_time, datapoint_name, failure_text, is_refused, number_plain, range_text, reading_parts, reading_text, unit_href,
     value_text,
 };
-use crate::state::{DatapointAnswer, Failure, WriteAnswer, last_known, read, t, tf, unsupported, url, write};
+use crate::state::{DatapointAnswer, Failure, WriteAnswer, cached_at, last_known, offline_target, read, read_failure, t, tf, unsupported, url, write};
 use catalogue::levels::write_level;
 use catalogue::{Catalogue, DataType, Datapoint, Reading, Refusal, Unit, UnitKind, validate};
 use leptos::prelude::*;
@@ -29,27 +29,34 @@ pub fn kit_level(level: catalogue::levels::Level) -> Level {
 
 /// The level from which the user may change a datapoint of a part; `None` where it is read-only.
 pub fn needed_level(unit: Unit, dp: &Datapoint) -> Option<Level> {
+    if unit.kind() == catalogue::UnitKind::Circuit && crate::circuit_preferences::role(unit) == ui_kit::view::CircuitRole::Pool {
+        match dp.id {
+            5801 => return Some(Level::Beginner),
+            5802 | 5803 => return Some(Level::Standard),
+            _ => {}
+        }
+    }
     write_level(unit, dp).map(kit_level)
 }
 
 /// A failed call: the sentence for the user, the technical detail below it.
 #[component]
 pub fn ErrorBox(failure: Failure) -> impl IntoView {
+    let shared = failure.is_connection_loss() && crate::state::session().is_some();
     let detail = failure.detail();
-    let text = move || failure_text(&failure);
-    view! {
-        <div class="message error" role="alert">
-            <p>{text}</p>
-            <Show when={
-                let detail = detail.clone();
-                move || !detail.is_empty()
-            }>
-                <details>
+    move || {
+        if shared && offline_target().is_some() {
+            return view! { <span class="unavailable" data-state="unavailable">{t("value.no_reading")}</span> }.into_any();
+        }
+        view! {
+            <div class="message error" role="alert">
+                <p>{failure_text(&failure)}</p>
+                {(!detail.is_empty()).then(|| view! { <details>
                     <summary>{move || t("error.details")}</summary>
                     <p class="detail">{detail.clone()}</p>
-                </details>
-            </Show>
-        </div>
+                </details> })}
+            </div>
+        }.into_any()
     }
 }
 
@@ -189,6 +196,7 @@ pub fn Editor(
     };
 
     let save = move |_| {
+        if offline_target().is_some() { return }
         let value = draft_value(dp, &draft.get_untracked(), checked.get_untracked());
         outcome.set(None);
         match validate(dp, &value) {
@@ -203,6 +211,7 @@ pub fn Editor(
         }
     };
     let confirm = move |_| {
+        if offline_target().is_some() { return }
         let Some(value) = pending.get_untracked() else { return };
         pending.set(None);
         busy.set(true);
@@ -249,7 +258,7 @@ pub fn Editor(
     view! {
         <div class="editor">
             {control}
-            <button type="button" class="save" node_ref=save_button on:click=save disabled=move || busy.get() || unchanged()>
+            <button type="button" class="save" node_ref=save_button on:click=save disabled=move || offline_target().is_some() || busy.get() || unchanged()>
                 {move || t("edit.save")}
             </button>
             <Popover anchor=save_button open=open on_dismiss=dismiss label=label closable=closable>
@@ -267,7 +276,7 @@ pub fn Editor(
                             view! {
                                 <div class="confirm" role="alertdialog" aria-label=label aria-live="assertive">
                                     <p>{question}</p>
-                                    <button type="button" class="primary" data-popover-focus="true" on:click=confirm>{t("edit.confirm")}</button>
+                                    <button type="button" class="primary" data-popover-focus="true" on:click=confirm disabled=move || offline_target().is_some()>{t("edit.confirm")}</button>
                                     <button type="button" on:click=move |_| pending.set(None)>{t("edit.cancel")}</button>
                                 </div>
                             }
@@ -325,36 +334,47 @@ fn reading_cells(shown: Shown, notes: Vec<String>) -> impl IntoView {
     view! { {cells}{notes} }
 }
 
-/// The last value read of a datapoint whose newest read failed: the value with its age and a
-/// warning marker, and the cause below it.
+/// The time the original reading was taken, in the user's local time.
 #[component]
-fn StaleReading(dp: &'static Datapoint, answer: DatapointAnswer, at: f64, failure: Failure) -> impl IntoView {
+pub fn ReadTime(at: f64) -> impl IntoView {
+    let iso: String = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(at * 1000.0)).to_iso_string().into();
+    view! { <time class="read-at" datetime=iso>{move || tf("value.last_read", &[("time", date_time(at))])}</time> }
+}
+
+pub(crate) fn read_time(path: &str) -> Option<AnyView> {
+    let at = crate::state::cached_path_at(path).or_else(|| offline_target().and_then(|_| crate::state::last_path_at(path)))?;
+    Some(view! { <ReadTime at=at /> }.into_any())
+}
+
+#[component]
+fn StaleReading(dp: &'static Datapoint, answer: DatapointAnswer, at: f64, failure: Option<Failure>) -> impl IntoView {
     let parts = reading_parts(dp, &answer.reading);
-    // the age grows while the page stays open; the time of the read does not
-    let now = RwSignal::new(now_seconds());
-    if let Ok(timer) = set_interval_with_handle(move || { let _ = now.try_set(now_seconds()); }, std::time::Duration::from_secs(30)) {
-        on_cleanup(move || timer.clear());
-    }
-    let detail = failure.detail();
     view! {
         <span class="reading" data-state="stale">{reading_cells(parts.shown, parts.notes)}</span>
-        <p class="stale">
-            <span class="age">{move || tf("value.stale", &[("age", age_text(now.get() - at))])}</span>
-            " "
-            <span class="read-at">{move || date_time(at)}</span>
-            " "
-            <span class="cause">{move || failure_text(&failure)}</span>
-        </p>
-        <details class="reason">
-            <summary>{move || t("error.details")}</summary>
-            <p class="detail">{detail}</p>
-        </details>
+        <ReadTime at=at />
+        {failure.map(|failure| {
+            let now = RwSignal::new(crate::format::now_seconds());
+            if let Ok(timer) = set_interval_with_handle(move || { let _ = now.try_set(crate::format::now_seconds()); }, std::time::Duration::from_secs(30)) {
+                on_cleanup(move || timer.clear());
+            }
+            view! {
+                <span class="age">{move || crate::format::age_text(now.get() - at)}</span>
+                <ErrorBox failure=failure />
+            }
+        })}
     }
 }
 
 /// The key of the help text of a datapoint, `help.<kind of the part>.<number>`, when the German
 /// file, which holds every key, has one.
 fn help_key(unit: Unit, dp: &Datapoint) -> Option<String> {
+    if unit.kind() == UnitKind::Circuit && crate::circuit_preferences::role(unit) == ui_kit::view::CircuitRole::Pool {
+        match dp.id {
+            1001 => return Some("help.pool_flow".to_owned()),
+            1002 => return Some("help.pool_return".to_owned()),
+            _ => {}
+        }
+    }
     let kind = match unit.kind() {
         UnitKind::Controller => "controller",
         UnitKind::Circuit => "circuit",
@@ -533,17 +553,21 @@ pub fn DatapointRow(
 ) -> impl IntoView {
     let current = RwSignal::new(None::<Result<DatapointAnswer, Failure>>);
     Effect::new(move |_| {
-        refresh.track();
-        let _ = current.try_set(None);
+        let requested = refresh.get();
         spawn_local(async move {
             let result = read(unit, dp.id).await;
-            let _ = current.try_set(Some(result));
+            if refresh.try_get_untracked() == Some(requested) { let _ = current.try_set(Some(result)); }
         });
     });
     let expert = move || level() == Level::Expert;
     let value = move || match current.get() {
         None => view! { <span class="loading" data-state="loading">{t("value.loading")}</span> }.into_any(),
         Some(Ok(answer)) => {
+            let offline = offline_target().is_some();
+            if (offline || cached_at(unit, dp.id).is_some()) && let Some((last, at)) = last_known(unit, dp.id) {
+                let problem = read_failure(unit, dp.id).filter(|_| !offline).map(|(failure, _)| failure);
+                return view! { <StaleReading dp=dp answer=last at=at failure=problem /> }.into_any();
+            }
             let parts = reading_parts(dp, &answer.reading);
             let raw = (expert() && !answer.raw.is_null()).then(|| view! { <span class="raw">{tf("value.raw", &[("raw", answer.raw.to_string())])}</span> });
             view! { <span class="reading" data-state=parts.state>{reading_cells(parts.shown, parts.notes)}</span>{raw} }.into_any()
@@ -551,7 +575,10 @@ pub fn DatapointRow(
         Some(Err(failure)) if is_refused(&failure) => view! { <Unavailable failure=failure /> }.into_any(),
         // a read that fails while an earlier one of this datapoint succeeded keeps that value, with its age
         Some(Err(failure)) => match last_known(unit, dp.id) {
-            Some((answer, at)) => view! { <StaleReading dp=dp answer=answer at=at failure=failure /> }.into_any(),
+            Some((answer, at)) => {
+                let problem = (!failure.is_connection_loss() || offline_target().is_none()).then_some(failure);
+                view! { <StaleReading dp=dp answer=answer at=at failure=problem /> }.into_any()
+            }
             None => view! { <ErrorBox failure=failure /> }.into_any(),
         },
     };
@@ -563,7 +590,10 @@ pub fn DatapointRow(
     // the editor stays open while its question waits or its write runs
     let engaged = RwSignal::new(false);
     Effect::new(move |_| {
-        if allowed.get() {
+        if offline_target().is_some() {
+            asking.set(false);
+            editing.set(false);
+        } else if allowed.get() {
             asking.set(false);
         } else {
             editing.set(false);
@@ -593,7 +623,7 @@ pub fn DatapointRow(
         });
         Some(view! {
             <span class="row-actions">
-                <ActionButton symbol=Symbol::Pencil action="edit" label=label tip=tip expanded=expanded on_click=edit anchor=button />
+                <ActionButton symbol=Symbol::Pencil action="edit" label=label tip=tip expanded=expanded on_click=edit anchor=button disabled=Signal::derive(|| offline_target().is_some()) />
                 <crate::changes::LastChange unit=unit datapoint=dp.id latest=latest />
             </span>
             <Popover anchor=button open=asking.into() on_dismiss=Callback::new(move |_: ()| asking.set(false)) label=name closable=Signal::derive(|| true)>

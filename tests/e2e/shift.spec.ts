@@ -70,9 +70,9 @@ test('F21 the shift of the room temperature of each circuit is stepped, written 
   expect(await deviceValue('1/2', 5204)).toBe(0)
   const sent = await posts()
   expect(sent.map((r) => [r.path, JSON.parse(r.body ?? '')])).toEqual([
-    ['/api/v1/1001/10614918/1/1/datapoints/5203', { value: 1 }],
-    ['/api/v1/1001/10614918/1/2/datapoints/5203', { value: -1.5 }],
-    ['/api/v1/1001/10614918/1/1/datapoints/5204', { value: 0.5 }]
+    ['/api/v1/1001/42424242/1/1/datapoints/5203', { value: 1 }],
+    ['/api/v1/1001/42424242/1/2/datapoints/5203', { value: -1.5 }],
+    ['/api/v1/1001/42424242/1/1/datapoints/5204', { value: 0.5 }]
   ])
   await expect(heating50.locator('.reported')).toHaveText('Der SmartGuard meldet: +1.0 K')
 

@@ -1,0 +1,40 @@
+services:
+  meiertobler-ui:
+    image: mwaeckerlin/meiertobler-ui
+    build: .
+    user: somebody:somebody
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8467}:8080"
+    environment:
+      # the address of the interface, which the start log names
+      PUBLIC_URL: "${PUBLIC_URL:-http://${BIND_ADDRESS:-127.0.0.1}:${PORT:-8467}}"
+      # the local development database below
+      MYSQL_HOST: meiertobler-ui-db
+      MYSQL_DATABASE: meiertobler
+      MYSQL_USER: meiertobler
+      MYSQL_PASSWORD: meiertobler
+    networks:
+      - db-network
+    # the service stops while the database still starts, and the restart policy brings it back
+    depends_on:
+      - meiertobler-ui-db
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
+  meiertobler-ui-db:
+    image: mariadb
+    environment:
+      MYSQL_DATABASE: meiertobler
+      MYSQL_USER: meiertobler
+      MYSQL_PASSWORD: meiertobler
+      MYSQL_RANDOM_ROOT_PASSWORD: yes
+    networks:
+      - db-network
+    restart: unless-stopped
+
+networks:
+  db-network:
+    driver_opts:
+      encrypted: 1

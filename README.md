@@ -1,10 +1,12 @@
 # meiertobler-ui
 
-Read your heat pump's temperatures and operating states, adjust its documented settings and follow changes over time. meiertobler-ui provides a local web interface for the Meier Tobler SmartGuard 2.0 controller, with validated writes, device read-back and an optional recorded history.
+See what your heat pump is doing, adjust the heating and check who last changed a setting. This local web interface connects to the Meier Tobler SmartGuard 2.0 controller. After a change, it reads the setting back from the controller so you can check the result.
 
 ![Overview](doc/screenshots/overview.png)
 
-The catalogue covers 184 datapoints from the manufacturer's local API documentation; 32 entries are documented as writable. The installed heat pump model and components determine which values the controller actually provides. The interface runs in one container on the home network. A PostgreSQL, MariaDB or MySQL database preserves measurements and setting changes that the controller does not keep.
+The controller provides readings and settings through its local application programming interface (API). The catalogue lists 184 datapoints, including 32 writable settings. The available values depend on your equipment. The interface runs in one container on the building network. Connect PostgreSQL, MariaDB or MySQL to keep measurements and a log of setting changes.
+
+To try the interface with simulated readings, see [Try the simulator](#try-the-simulator). For daily use, see [Overview and history](#overview-and-history), [Building and swimming pool circuits](#building-and-swimming-pool-circuits) and [Energy costs](#energy-costs). To connect your own controller, start with [Installation](#installation).
 
 [Features](FEATURES.md) · [Tests](TESTS.md) · [Architecture](ARCHITECTURE.md) · [Changelog](CHANGELOG.md) · [Bugs](BUGS.md) · [Security workarounds](SECURITY-WORKAROUNDS.md)
 
@@ -36,33 +38,35 @@ Language and Display are also in Settings; the login page has its own language c
 
 ### Overview and history
 
-Overview groups current values before the history:
+The first row gives the current readings. Temperature charts follow directly below it. The room cards show how each circuit is running.
 
 - Now shows the outdoor temperature and its lowest and highest recorded values for the selected period, hot water with its target temperature, today's estimated energy costs with the two largest consumers and yesterday's cost up to the same time. Each heat pump has a card with heating power, electrical power and coefficient of performance (COP).
-- Rooms has one card per circuit in use. It shows the desired room temperature, heating correction, current operating state and mode, and flow temperature. Adjust room temperature opens the adjustment for that circuit.
+- Each active heating/cooling circuit has its own card. For a building, it shows the room temperature target, heating correction, operating state, mode and flow temperature. For a swimming pool, it shows the pool water target, the heating-water flow temperature and whether a pool sensor is present. The link on each card opens the corresponding adjustment.
 - Electricity grid shows the reported blocking and grid signals.
 
 A fault banner appears while a fault is reported. Card values refresh at the recording interval.
 
 The charts show temperatures, electrical and heating power, COP, compressor running hours and starts per day, flow temperature against outdoor temperature, and operating states. COP is approximate because the device reports power in whole kilowatts.
 
-- Point to a curve or touch it to see the time and each selected sensor's reading. “No reading” means that sensor supplied no value at that time. To step through a line chart with the keyboard, focus the plot and use the arrow keys. Home and End take you to the first and last readings. Open **Data series** to show or hide individual lines. Their readings remain in the table.
-- Constant recorded values use dashed reference lines. A value far outside the measured range is named below the chart. Show all limits draws those references.
-- Room temperature targets are initially hidden from the circuit chart. Switch them on in Data series.
-- Two hot water sensors can share a line when at least 95% of their paired readings differ by no more than the configured threshold. The default difference is 0.5 kelvin, equal to a 0.5°C temperature difference. Show separately draws both sensors; their individual values remain in the tooltip and table.
-- Operating states with no recorded change are grouped below the timeline. Expand that group to see their names and values.
+The legend below each plot identifies the selected measurements by name, colour and unit. By default it shows their latest readings. Touch a line chart or point to it to read the values at a particular time. With the keyboard, focus the plot and use the arrow keys, Home or End. At a time when one sensor supplied no value, its entry reads *No reading*. The other sensors keep their own readings.
 
-To change your overview:
+Open the menu at the top right of a chart to choose data series or open its table. The table includes timestamps and readings for hidden series. On the state timeline it gives the start and end of each state. Escape closes the menu.
 
-1. Open Customize overview.
-2. Move, resize or hide cards with their controls. To build a chart, use **Find series** to look up a measurement by name, circuit, unit or datapoint number. Select up to four series with the same unit and choose **Add chart**.
-3. Save keeps the arrangement; Cancel discards the draft. A failed save keeps the draft so you can retry.
+- Dashed lines show reference values that stayed constant over the selected period. The menu lists limits outside the current scale. Choose **Show all limits** to include them.
+- Each circuit chart includes its measured flow temperature. To compare its curve with the heating or cooling room target, switch on the corresponding series in the menu.
+- Two hot water sensors can share a line when at least 95% of their paired readings differ by no more than the configured threshold. The default is 0.5 kelvin, a temperature difference of 0.5°C. The legend and table retain both sensors. **Show separately** draws both curves.
 
-With a database, your arrangement follows your sign-in to other devices. Without one, the browser keeps it locally. Restore default resets the overview and its chart choices for your current display level.
+#### Arrange your overview
 
-| Choose which measurements to display | Build a chart for your overview |
-| --- | --- |
-| ![Data series with a switch beside each measurement](doc/screenshots/chart-settings.png) | ![The overview editor with the measurement search](doc/screenshots/overview-customize.png) |
+1. Choose **Add chart**, give it a title and search for a measurement by name, component, unit or datapoint number. Select the readings to compare and choose **Add chart**. Measurements with different units appear on separate scales within the same card.
+2. To rename a chart, select its title. To change its measurements or remove it from the overview, open its menu. Drag the handle at the right of the title to move a chart between positions. On the keyboard, focus the handle and use the arrow keys.
+3. **Customize overview** gives access to the available and hidden cards. **Restore default** asks for confirmation before replacing your arrangement with the one for your display level.
+
+These changes save as you make them. With a database, your arrangement follows your sign-in to other devices. Without one, it stays in this browser.
+
+| Read the curve legend | Choose which measurements to display | Build a chart for your overview |
+| --- | --- | --- |
+| ![The time cursor and the readings for that time below the curve](doc/screenshots/chart-legend.png) | ![Chart menu with a switch beside each data series](doc/screenshots/chart-settings.png) | ![The overview editor with the measurement search](doc/screenshots/overview-customize.png) |
 
 | Temperatures | Heating curve |
 | --- | --- |
@@ -70,19 +74,34 @@ With a database, your arrangement follows your sign-in to other devices. Without
 | Compressor | Dark theme |
 | ![Compressor](doc/screenshots/compressor.png) | ![Dark theme](doc/screenshots/overview-dark.png) |
 
+Each dot on the heating curve pairs the outdoor temperature on the horizontal axis with the heating circuit’s flow temperature on the vertical axis. Point to a dot to read both values below the chart. With the keyboard, focus the plot and use the arrow keys to step through the readings. Home selects the first reading and End selects the latest.
+
 With recording enabled, choose 24 hours, 7 days, 30 days or 1 year. The chart identifies its source as individual readings or 15-minute averages. Without recording, the charts show readings collected since you opened the page.
 
 A change in the recording interval keeps the earlier readings visible. A break in the line marks a period without a valid reading. An isolated reading appears as a dot. New 15-minute averages preserve interruptions within each quarter hour. Older averages can show a missing quarter hour, but carry no detail about shorter interruptions.
 
-Open **Table** below any chart to read its measurements and timestamps. On the state timeline, the table gives the start and end of each operating state.
-
 ### Controller and system components
 
-Open a controller or component page to read its configuration label, whether it is in use, and its datapoints. Readings, States and Settings group numbers, options or booleans, and writable settings. Every row shows the datapoint name and ID, its value and the documented range. Refresh all values reads them again.
+Open a component to see its name on the controller and whether it is in use. **Readings** shows measurements such as the flow temperature. **States** shows conditions such as a heating request. **Settings** lists the values you can change. Each row identifies the datapoint and gives its value and documented range. **Refresh all values** reads them again.
 
 ![System component](doc/screenshots/unit.png)
 
 The documented range describes the manufacturer's catalogue. The actual installation can omit a sensor or refuse a datapoint. A missing reading, an unavailable datapoint and a failed connection have different messages. A previous successful reading can remain visible with its age and actual read time when a later read fails; its age updates while the page stays open.
+
+#### Building and swimming pool circuits
+
+Under **Settings → Heating/cooling circuits**, enter a name and choose **Building** or **Swimming pool** for each circuit. With Beginner or Standard display, a building circuit shows room heating and cooling controls. A swimming pool circuit shows pool heating controls. Expert displays all documented circuit parameters supported by the controller. Your choices save automatically. The circuit number remains visible beside the name.
+
+The automatic choice uses the installation label when it identifies the building or pool. Any of circuits 50, 60 and 70 can provide pool heating. If the label is inconclusive, the circuit keeps its general view until you choose its use. Your choice changes your display only. The controller configuration and energy calculation use their own settings and readings.
+
+| Pool datapoint | What it tells you |
+| --- | --- |
+| 5801 | Target pool water temperature. |
+| 5802 | Switching differential (hysteresis). This temperature difference separates the conditions for starting and stopping pool heating. |
+| 5803 | Flow temperature for pool heating. This setting concerns the heating water that supplies the heat exchanger. |
+| 5804 | Whether the pool temperature sensor is present. |
+
+An external pool controller can enable heating through the contact marked N58M. With the pool sensor B58M fitted, SmartGuard can compare measured pool water temperature with its target. The optional return sensor B51M serves pump-speed control. On the Standard or Expert overview, **States → Operating states over time** shows the reported operating state of each circuit (5003). SmartGuard does not expose the switching times of N58M. Those require a separate recording of the pool controller’s heating output or the contact itself. If 5804 reads **No**, the flow temperature still describes the heating water. A stored pool target alone cannot establish the pool's water temperature or whether that target controls heating on this installation. [SmartGuard installation manual, section 3.6.7](https://assets.ctfassets.net/55zoubyadgjo/7y8aOEc5QZgti5w3YciPbD/d3afb5e5149db315427d6c2472ca5ccc/SmartGuard_2.0_-_Technische_Dokumentation_und_Installationsanleitung.pdf#page=34) · [SmartGuard datapoints, page 20](https://dokumente.meiertobler.ch/files/product-assets/90355/lvxlo.pdf#page=20)
 
 ### Datapoint help
 
@@ -121,35 +140,39 @@ The change log requires a database. Periodic detection of device changes also re
 
 ### Energy costs
 
-Use Energy costs to estimate the electricity used by each heating/cooling circuit, hot water and the two immersion heaters, and the cost under your tariff. The table shows recorded and projected kWh and CHF, each consumer's share and the total. Two charts show energy and cost over time, with each consumer’s projected amount in that consumer’s colour, using a light fill and dashed outline. The charts stack positive amounts above zero and negative amounts, including credits, below zero. Their tables list both.
+Energy costs shows electricity consumption in kilowatt-hours (kWh), cost in Swiss francs (CHF) and each consumer’s share for the selected period. These figures include projected consumption where recordings are missing. Expand the breakdown for recorded and projected amounts. The two charts show consumption and cost over time, including credits.
 
 ![Energy costs](doc/screenshots/energy.png)
 
-Choose Day, Month, Year or Custom range. A day shows hours, a month shows days and a year shows months; Earlier and Later move by the selected day, month or year. Both dates of a custom range are included, and its chart interval follows its length. Dates and tariff windows use Swiss local time, including summer time.
+Choose Day, Month, Year or Custom range. A day shows hours, a month shows days and a year shows months. Day initially shows the last 24 hours. Choose an earlier date to see that calendar day. Earlier and Later move by the selected day, month or year. Both dates of a custom range are included, and its chart interval follows its length. Dates and tariff windows use Swiss local time, including summer time.
 
-#### Understand the estimate
+#### Read the costs per circuit
 
-The documented SmartGuard catalogue provides electrical power in whole kilowatts, rather than an energy meter reading. The calculation estimates energy from these recorded power values over time. Their limited precision and changes between readings affect the result. Each series uses the recorder interval and keepalive saved for its recording time. A recorded value holds until the next one if that arrives within their sum. While no following value has arrived, it can provisionally hold within that same allowance. If the allowance is exceeded, only the original recording interval counts and the rest is a gap. A missing value contributes no recorded energy. The coverage notice reports how much of the elapsed period has usable power data and how much is projected. Fixed fees still apply during gaps; the displayed total can therefore contain fixed fees without recorded consumption.
+Select a circuit name to see which operating states the controller recorded and the dates those readings cover. The heat pump reports electrical power for the whole appliance. The recorder compares it with the operating states of the individual circuits.
 
-The page projects elapsed time without usable power data, and the time from now to the end of the selected day, month, year or range, for each heat pump consumer where recordings from the last 365 days support a model. A few recorded minutes or hours already give a projection. Circuits follow the heating degree hours by a regression with a base load from 48 covered hours on. Where that is not possible, the circuits follow the recorded energy per heating degree hour, so summer months without heating degree hours get no heating. Hot water uses a weekly or daily profile when its slots have enough coverage. Otherwise each consumer uses its mean recorded power. An hour without a recorded outdoor temperature uses the 1991–2020 monthly mean of the MeteoSwiss station Aadorf/Tänikon. The immersion heaters and historical pool classifications are not projected. Fit intervals containing such an old classification are excluded as a whole; their amounts remain in historical reports. A day shows exactly the 24 hours up to now; any other date shows its calendar day.
+- **One circuit active.** When one circuit reports the matching heating or cooling state and the other circuit states are known, SmartGuard assigns that electricity to it. The controller uses 0 for Standby, 1 for Heating and 2 for Cooling. Heat pump models 1004 and 1008 also report heating, cooling, hot water and defrosting. During defrosting the preceding assignment can apply for up to one hour. The heat pump's pool status alone identifies no circuit.
+- **Several circuits active.** The report shows their combined consumption and cost. A dash means the recordings cannot determine that circuit’s individual value. Flow temperature tells you how hot the water was. To measure how much heat a circuit delivered, you also need its water flow rate and return temperature.
+- **Cost range.** The breakdown shows which costs belong to an individual circuit and how much more it could have used during shared operation. The same shared electricity can contribute to the upper limit of several circuits. The total counts it once.
 
-The page names the method of each consumer. With at least 48 covered hours for every projecting model, it can show a model-based estimate range for the total. The range describes the scatter around the models; it does not fully account for correlated changes over time, uncertainty in the fitted models or uncertainty in the climate means. Actual consumption can fall outside it. Projected energy uses the entered tariff of its quarter hour; the displayed costs depend on the tariff periods and price components entered in the settings.
+#### Hot water and immersion heaters
 
-Assignment to a consumer follows operating states. It estimates which consumer used the electricity; it is not a separate meter reading for that consumer.
+On a heat pump without a documented hot water status, SmartGuard estimates hot water production from the rise in tank temperature over ten minutes. If the tank's electric immersion heater also ran during that window, either appliance could have raised the temperature. The total includes the heat pump electricity for those minutes and shows how much could have supplied either the heating circuits or hot water. Panasonic model 1007 reports a numeric operating mode at datapoint 1114 without identifying the active consumer.
 
-An available heat pump status on models 1004 and 1008 takes priority. Heating and cooling go to a single circuit in the matching operating state. With several matching circuits, the energy remains under Heating (circuit unknown) or Cooling (circuit unknown). Hot water follows its reported status. A status without a circuit identifier, including the manufacturer's pool state, identifies no particular circuit. Defrosting retains the preceding assignment for at most one hour from its start; other states count as Unassigned.
+SmartGuard estimates the electricity used by each immersion heater from its recorded on-time and rated power. If a heater ran and its rated power is missing, the cost card and report mark the total as incomplete. The report shows the heater's recorded on-time and links to the setting for the power on its rating plate. Fixed tariff fees are accounted for separately.
 
-A single-circuit assignment requires current valid states for every relevant circuit: 0 means Standby, 1 Heating and 2 Cooling. Missing, stale and undocumented states keep energy unassigned.
+#### Recorded and projected consumption
 
-Without this status, the configured temperature-rise threshold estimates hot water preparation. Otherwise a single active heating/cooling circuit receives the energy. Several active circuits remain unassigned. A buffer tank can receive heat while a circuit is idle and supply a circuit while the heat pump is off. Operating states and temperatures therefore provide an assignment estimate. Individual heat meters would measure the water passing through each circuit and its flow/return temperature difference. The documented circuit datapoints provide no volume-flow measurement. Operating mode 1114 on Panasonic model 1007 remains a recorded numeric code.
+SmartGuard calculates recorded electricity in kilowatt-hours (kWh) from the heat pump's reported power in whole kilowatts (kW) and how long it was drawn. The coverage figure shows how much of the elapsed time has usable power readings. A reading holds until the next valid reading if it arrives within the sampling interval plus the maximum allowed time between repeat readings. After a longer interruption, only the original sampling interval counts. A missing value adds no recorded energy.
 
-The table lists known circuits, hot water and the configured immersion heaters directly, followed by shared or indeterminate consumption where present. A circuit with no assigned energy shows Unassigned when common energy remains. Its energy and cost shares remain open; explicitly assigned fixed fees stay visible as fees, including without usable power readings or a projection model. The charts omit a false zero-consumption series for that circuit. Every consumer is counted once in the total. Historical rows retain their recorded amounts; an old pool classification appears as Unassigned (historical), with no new pool estimate or house/pool grouping. Retained estimates can still reflect earlier assignment methods where the original raw readings no longer support recalculation.
+For gaps and for the rest of the selected period, SmartGuard uses up to 365 days of recordings to project consumption. It applies the tariff for each projected quarter-hour. Fixed fees can still accrue during a gap.
 
-Each immersion heater uses its recorded on-time multiplied by the constant power you enter from its rating plate. Without that power, the page reports its recorded on-time and excludes its energy and energy cost from the total. This estimate does not replace an electricity meter or the supplier's bill.
+- **Heating circuits.** The calculation uses heating degree hours, which measure how cold it was and for how long. With at least 48 covered hours, it can also estimate a base load. With fewer hours it uses the recorded energy per heating degree hour. If an hourly outdoor reading is missing, the calculation uses the 1991–2020 monthly mean for the MeteoSwiss station Aadorf/Tänikon.
+- **Hot water.** When there are enough observations at the corresponding times, the projection uses a weekly or daily pattern. Otherwise it uses the consumer's mean recorded power. Immersion heaters and historical pool classifications have no projection. Hours containing an old pool classification are excluded from the model and remain visible in historical reports.
+- **Uncertainty.** The report names each consumer's projection method. When every projecting model has at least 48 covered hours, it can also show a range for the total. The range reflects the scatter in past readings. Changes in weather or usage shared by several consumers can put actual consumption outside it.
 
 #### Enter your tariff
 
-Open **Energy costs** and choose **Set tariff periods and assignment**. In the tariff period, choose your city and the tariff named on your bill. Check the energy and network prices in rappen per kilowatt-hour, the fixed fees in Swiss francs per month or year, and whether the prices include value added tax. If your tariff is missing, enter the prices from your bill. Choose **Save** at the bottom of Settings.
+Open **Energy costs** and choose **Open energy settings**. In the tariff period, choose your city and the tariff named on your bill. Check the energy and network prices in rappen per kilowatt-hour, the fixed fees in Swiss francs per month or year, and whether the prices include value added tax. If your tariff is missing, enter the prices from your bill. Choose **Save** at the bottom of Settings.
 
 ![Winterthur tariff with separate high and low prices for electricity and network use](doc/screenshots/energy-settings.png)
 
@@ -187,11 +210,11 @@ If the SmartGuard reports that this installation does not provide a datapoint (s
 
 ### System
 
-At the top of **System**, choose **Open settings** to change the recorder, connection or sign-in settings. The [data export](#export-data) is directly below the page title. Further down you can see the controller's identity, hardware and software versions, and detected heat pump model. The recording section gives the sampling interval and the times of the latest measurement, settings check and aggregation. If a recording round fails, its cause appears here.
+At the top of **System**, select the data you want to [export](#export-data). Further down you can see the controller's identity, hardware and software versions, and detected heat pump model. The recording section gives the sampling interval and the times of the latest measurement, settings check and aggregation. If a recording round fails, its cause appears here.
 
 The component tables separate In use and Not in use. Their links open the component pages in both cases. Reload configuration refreshes the detected installation. Under All heat pump models, expand a model to reach its nine documented instances. These pages query the actual SmartGuard; a model listed in the document need not exist in the installation.
 
-Open settings leads to the operating settings. The Datapoints section states the catalogue counts and documented writability.
+The Datapoints section states the catalogue counts and documented writability.
 
 ### Export data
 
@@ -224,17 +247,23 @@ Settings starts with Language and Display. Standard and Expert also show Overvie
 
 At Beginner, choose Standard or Expert in Display to reach the operating and energy settings. The account menu's All settings link reaches this page at every level.
 
-Open System > Open settings, or All settings in the account menu, to change recording and settings-check intervals, retention, maximum chart points, the temperature difference allowed when combining hot water sensor curves, SmartGuard request timing or session timeouts. Each field shows the effective value and whether it comes from the dialog, an environment variable or the default. Its information button explains the purpose, format, range, default and when a change takes effect.
+Open **All settings** in the account menu to change recording and settings-check intervals, retention, maximum chart points, the temperature difference allowed when combining hot water sensor curves, SmartGuard request timing or session timeouts. Each field shows the effective value and whether it comes from the dialog, an environment variable or the default. Its information button explains the purpose, format, range, default and when a change takes effect.
 
 ![Operating settings](doc/screenshots/settings.png)
 
-Every change on this page, language, display level, Restore default, a field, a reset and the energy costs, first changes a draft; the bar below the groups shows Unsaved changes. Save stores the whole draft at once: either every change is stored or none, and each rejected field is named and marked beside its value while your entries stay. Cancel restores the stored values. Use environment variable marks the saved override for removal, so the variable applies after Save; Use default does the same when that variable is unset. Removing the recorder credentials stays a separate button. An empty retention or session-timeout field means no limit. Retention changes affect deletion at the next database maintenance. Setting bounds and permissions are described in the [operator reference](#operating-settings-reference).
+Language, display level, circuit names and uses, and the overview arrangement are personal preferences. The interface saves each choice automatically.
 
-The page ends with the Energy costs group of the [tariffs and assignment](#enter-your-tariff), which the Save of the page stores with everything else and which stays when the dialog is disabled. The operator can disable this dialog. It also needs the history database and recording credentials. With OpenID Connect, a configured admin group limits who can change values; other signed-in users can view them.
+Operating settings and tariff entries share a **Save** button. Edit the fields you need, then save the complete set. A validation error appears beside the field and your entries remain available for correction. **Cancel** restores the stored values. **Use environment variable** clears an override when you save. **Use default** does the same when the variable is unset. An empty retention period or session timeout means no limit. The next database maintenance applies changes to retention. The recorder credentials have their own removal action. See the [operator reference](#operating-settings-reference).
+
+The [Energy costs settings](#enter-your-tariff) at the end of the page use the same Save button. The operator can disable this dialog. It also needs the history database and recording credentials. With OpenID Connect, a configured admin group limits who can change values; other signed-in users can view them.
 
 ### Read failures
 
-A connection failure, timeout, certificate mismatch, rejected login and rejected value have distinct messages. Open the technical details for the underlying diagnostic when asking the operator for help. A failed read can show the last known value with its age and cause; it must not be read as a fresh measurement.
+An orange **Heating system offline** indicator means the server can still answer. It shows its last readings from SmartGuard with the time it received them. A red **Server offline** indicator means the open browser tab is using its own saved readings. A measurement that has never been read has no value to display. Heating controls are disabled during either outage.
+
+![Last readings available while the server is offline](doc/screenshots/offline.png)
+
+If just one datapoint fails while SmartGuard is responding, its row shows the cause and the last reading when available. Open the technical details when reporting the problem.
 
 The browser retries a GET once when it loses the connection before receiving an answer. It does not automatically repeat a write. Separately, the backend retries a device connection once after 500ms if the connection could not be established, including a DNS lookup failure. This also applies before a write, since no request reached the device. It does not repeat a write after an established connection drops. Recheck the reported result before submitting a setting again. If the SmartGuard no longer accepts the session's login, the interface returns to sign-in and states that reason.
 
@@ -242,11 +271,21 @@ The browser retries a GET once when it loses the connection before receiving an 
 
 ### Installation
 
-The sample needs Docker Engine with Compose and Node.js/npm. The SmartGuard must be reachable from the container by its full DNS name or IP address. A short name such as `meier-tobler` resolves only if Docker supplies the host's DNS search domain; use a name such as `meier-tobler.home.arpa` when needed.
+Install Docker Engine with Compose and Node.js with npm. Run the commands below from this repository.
+
+### Try the simulator
+
+With `SMARTGUARD_URL` unset or empty, this command starts the local simulator and the interface.
+
+```sh
+npm start
+```
+
+Open [localhost:8467](http://localhost:8467). Enter `demo` for both the username and password. You can adjust the simulated heating, watch its readings and export them. The simulator has its own database and recording key. To stop it, run `npm stop`.
 
 ### SmartGuard login
 
-The controller needs an API username and password before meiertobler-ui can sign in. An existing API login can be used directly. To create one, use the controller's local setup page.
+For your own heating system, the container must be able to reach the SmartGuard by its full DNS name or IP address. A short name such as `meier-tobler` resolves only if Docker supplies the host's DNS search domain. The controller accepts its existing API username and password. To create a login, use the controller's local setup page.
 
 #### Credentials
 
@@ -265,7 +304,7 @@ While connected to that Wi-Fi, open `http://192.168.8.1` in a browser. Enter the
 
 The manufacturer's [SmartGuard – Netzwerk und Datenzugangspunkte](https://dokumente.meiertobler.ch/files/product-assets/90355/lvxlo.pdf), pages 6–7, specifies the controller's access requirements. The [datapoint catalogue](crates/catalogue/README.md) documents the source of the API data.
 
-### Start the sample
+### Connect your SmartGuard
 
 Set the device address and certificate fingerprint, then start the service:
 
@@ -283,7 +322,7 @@ Sign in once with the SmartGuard account to enable recording. The service stores
 | --- | --- | --- |
 | `BIND_ADDRESS` | `127.0.0.1` | Host address used by the sample Compose port mapping |
 | `PORT` | `8467` | Host port mapped to the application's container port 8080 in the sample stack |
-| `SMARTGUARD_URL` | `https://meier-tobler` | Address of the SmartGuard, `https://` or `http://` |
+| `SMARTGUARD_URL` | Local simulator with `npm start`, `https://meier-tobler` for the standalone server | Set the full `https://` or `http://` address to use your own SmartGuard |
 | `SMARTGUARD_CERT_SHA256` | none, optional | SHA-256 fingerprint of the SmartGuard certificate, 64 hex digits, colons allowed; set, only the certificate with this fingerprint is accepted, not set, every certificate is trusted; no effect over `http://` |
 | `SMARTGUARD_TIMEOUT` | `10s` | Timeout of every request to the SmartGuard |
 | `SMARTGUARD_MIN_GAP` | `250ms` | Minimum gap between two requests; the service sends one request at a time |
@@ -340,7 +379,7 @@ For SmartGuard credentials, use the first successful interface sign-in or config
 
 ### Operating settings reference
 
-System > Open settings changes these settings at runtime: `RECORDER_INTERVAL`, `RECORDER_KEEPALIVE`, `SETTINGS_INTERVAL`, `RECORDER_RAW_RETENTION`, `RECORDER_AGGREGATE_RETENTION`, `CHANGES_RETENTION`, `HISTORY_MAX_POINTS`, `CHART_TOGETHER_THRESHOLD`, `SMARTGUARD_MIN_GAP`, `SMARTGUARD_TIMEOUT`, `SESSION_IDLE_TIMEOUT` and `SESSION_MAX_AGE`.
+Under **All settings** in the account menu, you can change these settings at runtime: `RECORDER_INTERVAL`, `RECORDER_KEEPALIVE`, `SETTINGS_INTERVAL`, `RECORDER_RAW_RETENTION`, `RECORDER_AGGREGATE_RETENTION`, `CHANGES_RETENTION`, `HISTORY_MAX_POINTS`, `CHART_TOGETHER_THRESHOLD`, `SMARTGUARD_MIN_GAP`, `SMARTGUARD_TIMEOUT`, `SESSION_IDLE_TIMEOUT` and `SESSION_MAX_AGE`.
 
 Saved overrides take precedence over environment variables, which take precedence over defaults. Each field shows its effective value and source. Save validates all requested server changes together and applies them after the database transaction succeeds. An invalid value leaves all requested changes unsaved. Use environment variable and Use default mark the override for removal on the next Save. `POST /api/settings` handles the combined save; the individual operating, energy and view endpoints use the same validation and persistence path.
 
@@ -379,7 +418,7 @@ Immediately before writing, the service reads the current device value. A change
 
 Recording needs a configured history database and SmartGuard credentials. Without configured credentials, the first successful SmartGuard sign-in supplies the recorder. The database stores the username and an encrypted password; `DATA_DIR/recorder.key` holds the separate encryption key. Later sign-ins leave usable recording credentials unchanged. If the SmartGuard rejects the stored credentials, recording pauses until a successful sign-in replaces them. Logging out, expiry of an interface session and a refused interface sign-in leave usable recorder credentials and recording unchanged.
 
-System > Open settings shows which credentials the recorder uses. Delete stored credentials removes the saved login. The current recording round may finish; afterwards, the recorder waits for the next successful SmartGuard sign-in. Users allowed to change operating settings may use this action. Adoption, replacement and removal enter the change history with the old and new usernames; storing credentials also records that the password changed, without its value. Operator-configured credentials take precedence and are preserved by this action.
+**All settings** in the account menu shows which credentials the recorder uses. Delete stored credentials removes the saved login. The current recording round may finish; afterwards, the recorder waits for the next successful SmartGuard sign-in. Users allowed to change operating settings may use this action. Adoption, replacement and removal enter the change history with the old and new usernames; storing credentials also records that the password changed, without its value. Operator-configured credentials take precedence and are preserved by this action.
 
 On first use, the data directory must allow the service to create its key file. Later starts must be able to read that same key. Without a usable key, the server logs the reason and cannot adopt or load stored credentials. The history database can still open.
 
@@ -489,7 +528,7 @@ The SmartGuard provides no room temperature, no flow setpoint of a circuit, no c
 
 ### Device certificate
 
-The SmartGuard answers HTTPS (TLS 1.3) with a certificate from a private CA (C=CH, O=MeierTobler, CN=6151, issuer CN=IssuingCADevices), and also plain HTTP. The service checks the certificate against a fingerprint, or not at all:
+The SmartGuard answers HTTPS (TLS 1.3) with a certificate from a private CA (issuer CN=IssuingCADevices), and also plain HTTP. The service checks the certificate against a fingerprint, or not at all:
 
 - **With `SMARTGUARD_CERT_SHA256`:** the certificate must match this fingerprint. A different certificate fails the request with a certificate-mismatch message. When the device gets a new certificate, set its new fingerprint.
 - **Without `SMARTGUARD_CERT_SHA256`:** the service starts, trusts every certificate and writes one line to the log at the start saying so.
@@ -564,7 +603,7 @@ The session cookie carries the `Secure` flag, so browsers send it only over HTTP
 - **One origin for several services.** Served below a path such as `http://swarm-01/meiertobler/`, the interface shares its origin with every other service of that host. A script of any of them can call this interface in the user's browser and read the CSRF token from `/meiertobler/api/session`. A host name of its own isolates the interface.
 - **Login request.** The login carries no CSRF token, because there is no session yet; it needs the JSON content type, which a form of a foreign site cannot send without the browser asking this service first.
 - **Session timeouts.** 30 minutes idle and 12 hours in total limit how long a forgotten browser keeps access to the heating.
-- **Metrics.** `/metrics` shows the current state of the house to whoever holds its token: the temperatures, the setpoints, the utility lock and the faults, without a SmartGuard login. It is off until `METRICS_PORT` is set, always needs the token of `METRICS_TOKEN_FILE`, and stays inside the container network unless a port mapping publishes it. Give the token to the Prometheus server only, and keep the port on a network that only Prometheus shares.
+- **Metrics.** `/metrics` shows the operating data for the heating system to whoever holds its token: the temperatures, the setpoints, the utility lock and the faults, without a SmartGuard login. It is off until `METRICS_PORT` is set, always needs the token of `METRICS_TOKEN_FILE`, and stays inside the container network unless a port mapping publishes it. Give the token to the Prometheus server only, and keep the port on a network that only Prometheus shares.
 - **Security headers.** Every answer carries a content security policy that allows only the service's own scripts and WebAssembly, `X-Frame-Options: DENY`, `nosniff` and `no-referrer`; API answers are not cached.
 
 ## Development
@@ -605,7 +644,9 @@ npm test
 | `npm run check` | Check the Rust code locally without network access; needs Rust/Cargo and cached dependencies |
 | `npm run setup:browsers` | Install Chromium and Firefox for Playwright |
 
-The [catalogue README](crates/catalogue/README.md) identifies the manufacturer source for `crates/catalogue/datapoints.json`. Screenshots and their source identity are reviewed separately from automated layout checks.
+For each release, run `npm run screenshots` and review the images. The command checks that it captured every PNG linked here. Commit the updated files under `doc/screenshots` with the release. GitHub displays the files from the same revision as this README.
+
+The [catalogue README](crates/catalogue/README.md) identifies the manufacturer source for `crates/catalogue/datapoints.json`.
 
 ### Continuous integration
 

@@ -1,18 +1,22 @@
 //! The browser interface of meiertobler-ui, built for reuse by other projects: the stylesheet with its
 //! design tokens, the header with language choice and compact status, line, bar, scatter, state
-//! and stacked charts with their names at the line ends, the configurable overview, the display
+//! and stacked charts with labelled series, the configurable overview, the display
 //! levels, the help popover, the fields of a value editor, the lines of a form and the small
 //! actions beside a value. The application brings its own cards, datapoints, help links, routes
 //! and dictionaries; README.md names what each part needs.
 
 pub mod actions;
 pub mod board;
+mod board_move;
+pub mod chart_editor;
+mod chart_focus;
 pub mod charts;
 pub mod editors;
 pub mod format;
 pub mod header;
 pub mod help;
 pub mod icons;
+pub mod multi_chart;
 pub mod popover;
 pub mod text;
 pub mod view;
@@ -30,31 +34,33 @@ pub const KEYS: &[&str] = &[
     "ui.board.custom",
     "ui.board.custom_add",
     "ui.board.custom_pending",
-    "ui.board.custom_text",
     "ui.board.customize",
+    "ui.board.done",
     "ui.board.edit_title",
     "ui.board.forward",
     "ui.board.hidden",
     "ui.board.hide",
+    "ui.board.move_chart",
     "ui.board.label",
     "ui.board.missing",
     "ui.board.new",
-    "ui.board.no_series_match",
     "ui.board.reset",
     "ui.board.reset_confirm",
     "ui.board.reset_question",
-    "ui.board.save",
-    "ui.board.save_failed",
     "ui.board.show",
     "ui.board.size",
-    "ui.board.series_search",
-    "ui.board.series_selected",
     "ui.board.size_full",
     "ui.board.size_medium",
     "ui.board.size_small",
     "ui.chart.above",
     "ui.chart.below",
     "ui.chart.day",
+    "ui.chart.configure",
+    "ui.chart.legend",
+    "ui.chart.horizontal_axis",
+    "ui.chart.vertical_axis",
+    "ui.chart.options",
+    "ui.chart.remove",
     "ui.chart.no_data",
     "ui.chart.no_reading",
     "ui.chart.period_totals",
@@ -67,6 +73,19 @@ pub const KEYS: &[&str] = &[
     "ui.chart.together",
     "ui.chart.together_text",
     "ui.chart.unchanged_states",
+    "ui.editor.add",
+    "ui.editor.available",
+    "ui.editor.close",
+    "ui.editor.earlier",
+    "ui.editor.edit",
+    "ui.editor.later",
+    "ui.editor.no_results",
+    "ui.editor.no_selection",
+    "ui.editor.remove",
+    "ui.editor.search",
+    "ui.editor.selected",
+    "ui.editor.title",
+    "ui.editor.unavailable",
     "ui.help.more",
     "ui.level.beginner",
     "ui.level.beginner_more",
@@ -106,10 +125,13 @@ mod tests {
     use super::{KEYS, STYLE};
 
     /// The sources of the kit, by file name.
-    const SOURCES: [(&str, &str); 12] = [
+    const SOURCES: &[(&str, &str)] = &[
         ("lib.rs", include_str!("lib.rs")),
         ("actions.rs", include_str!("actions.rs")),
         ("board.rs", include_str!("board.rs")),
+        ("board_move.rs", include_str!("board_move.rs")),
+        ("chart_editor.rs", include_str!("chart_editor.rs")),
+        ("multi_chart.rs", include_str!("multi_chart.rs")),
         ("charts.rs", include_str!("charts.rs")),
         ("editors.rs", include_str!("editors.rs")),
         ("format.rs", include_str!("format.rs")),

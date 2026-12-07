@@ -1,11 +1,15 @@
 //! The configurable overview: cards in rows under their headings. The application names every
-//! card it can show and the default of the current level; the user moves, sizes, hides and adds
-//! cards on a draft that is stored with «Speichern» and dropped with «Abbrechen».
+//! card, its initial group and its default size. The board saves each change to the user profile.
+//! card, its initial group and its default size. The board saves each change to the user profile.
 
-use crate::icons::{Icon, icon};
+use crate::chart_editor::{ChartEdit, ChartEditor};
+use crate::board_move::ChartGrip;
+use crate::charts::BoardChartActions;
 use crate::text::{abbreviated, t, tf};
-use crate::view::{Layout, Level, Size, commit, layout, level, stored};
+use crate::view::{Layout, Level, Size, layout, level, stored, update_layout};
 use leptos::prelude::*;
+use leptos::context::Provider;
+use wasm_bindgen::JsCast;
 
 /// A row of the board: its key and its heading.
 #[derive(Clone, Debug, PartialEq)]
@@ -22,6 +26,7 @@ pub struct Card {
     pub row: &'static str,
     pub name: String,
     pub detail: String,
+    pub series: Vec<String>,
     pub size: Size,
     pub view: ViewFn,
 }
@@ -34,9 +39,6 @@ pub struct SeriesOption {
     pub part: String,
     pub unit: String,
 }
-
-/// The most series of one own chart.
-pub const CUSTOM_SERIES: usize = 4;
 
 /// The row of the own charts; an application names it among its rows to give it a heading.
 pub const CUSTOM_ROW: &str = "custom";
@@ -59,8 +61,9 @@ fn arrange(rows: &[Row], cards: &[Card], defaults: &[String], layout: &Layout) -
         .map(|k| Card {
             key: k.clone(),
             row: CUSTOM_ROW,
-            name: t("ui.board.custom"),
+            name: layout.titles.get(k).cloned().unwrap_or_else(|| t("ui.board.custom")),
             detail: String::new(),
+            series: layout.custom[k].clone(),
             size: Size::Medium,
             view: ViewFn::from(|| view! { <article class="card"><header><h3>{t("ui.board.custom")}</h3></header><p class="context">{t("ui.board.custom_pending")}</p></article> }.into_any()),
         })
@@ -81,7 +84,9 @@ fn arrange(rows: &[Row], cards: &[Card], defaults: &[String], layout: &Layout) -
     let arranged = rows
         .iter()
         .map(|row| {
-            let mut members: Vec<&Card> = shown.iter().copied().filter(|c| c.row == row.id).collect();
+            let mut members: Vec<&Card> = shown.iter().copied().filter(|c| {
+                layout.chart_groups.get(&c.key).filter(|group| rows.iter().any(|r| r.id == group.as_str())).map(String::as_str).unwrap_or(c.row) == row.id
+            }).collect();
             if let Some(order) = layout.order.get(row.id) {
                 let place = |c: &Card| order.iter().position(|k| *k == c.key).unwrap_or(usize::MAX);
                 members.sort_by_key(|c| place(c));
@@ -90,7 +95,7 @@ fn arrange(rows: &[Row], cards: &[Card], defaults: &[String], layout: &Layout) -
                 .into_iter()
                 .map(|c| Placed {
                     card: c.clone(),
-                    size: layout.size.get(&c.key).copied().unwrap_or(c.size),
+                    size: if is_chart(&c.key) { Size::Medium } else { layout.size.get(&c.key).copied().unwrap_or(c.size) },
                     new: changed && !layout.known.is_empty() && defaults.contains(&c.key) && !layout.known.contains(&c.key),
                 })
                 .collect();
@@ -112,6 +117,83 @@ fn shift(draft: &mut Layout, row: &'static str, order: Vec<String>, key: &str, b
     draft.order.insert(row.to_owned(), order);
 }
 
+fn is_chart(key: &str) -> bool {
+    key.starts_with("chart:") || key.starts_with("custom:")
+}
+
+fn forget_chart(layout: &mut Layout, key: &str) {
+    for order in layout.order.values_mut() { order.retain(|item| item != key); }
+    layout.order.retain(|_, order| !order.is_empty());
+    layout.added.retain(|item| item != key);
+    if layout.custom.remove(key).is_none() && !layout.hidden.iter().any(|item| item == key) {
+        layout.hidden.push(key.into());
+    }
+    layout.titles.remove(key);
+    layout.chart_groups.remove(key);
+    layout.chart_series.remove(key);
+    layout.series_off.remove(key);
+    layout.series_on.remove(key);
+    layout.size.remove(key);
+    layout.references.retain(|item| item != key);
+    layout.single.retain(|item| item != key);
+}
+
+fn focus_chart(key: String, selector: &'static str) {
+    request_animation_frame(move || {
+        let slots = document().query_selector_all(".board .slot[data-card]").ok();
+        if let Some(slots) = slots {
+            for i in 0..slots.length() {
+                let Some(slot) = slots.get(i).and_then(|node| node.dyn_into::<web_sys::Element>().ok()) else { continue };
+                if slot.get_attribute("data-card").as_deref() == Some(&key)
+                    && let Ok(Some(control)) = slot.query_selector(selector)
+                    && let Ok(control) = control.dyn_into::<web_sys::HtmlElement>() {
+                    let _ = control.focus();
+                    break;
+                }
+            }
+        }
+    });
+}
+
+#[component]
+fn ChartName(value: String, save: Callback<(String, bool)>, close: Callback<bool>) -> impl IntoView {
+    let input = NodeRef::<leptos::html::Input>::new();
+    let timer = StoredValue::new_local(None::<TimeoutHandle>);
+    let clear = move || {
+        if let Some(Some(handle)) = timer.try_get_value() { handle.clear(); }
+        let _ = timer.try_set_value(None);
+    };
+    on_cleanup(clear);
+    let finish = move |focus: bool| {
+        clear();
+        if let Some(field) = input.get_untracked() {
+            let name = field.value().trim().to_owned();
+            if !name.is_empty() { save.run((name, false)); }
+        }
+        close.run(focus);
+    };
+    view! {
+        <div class="chart-rename">
+            <input type="text" data-chart-title-input="" node_ref=input prop:value=value maxlength="200"
+                aria-label=t("ui.editor.title")
+                on:input=move |ev| {
+                    clear();
+                    let name = event_target_value(&ev).trim().to_owned();
+                    if !name.is_empty() {
+                        timer.set_value(set_timeout_with_handle(move || save.run((name, true)), std::time::Duration::from_millis(900)).ok());
+                    }
+                }
+                on:blur=move |_| finish(false)
+                on:keydown=move |event| match event.key().as_str() {
+                    "Escape" => { event.prevent_default(); clear(); close.run(true); }
+                    "Enter" => { event.prevent_default(); finish(true); }
+                    _ => {}
+                } />
+        </div>
+    }
+}
+
+
 #[component]
 pub fn Board(
     rows: Signal<Vec<Row>>,
@@ -123,25 +205,9 @@ pub fn Board(
     #[prop(optional, into)]
     series: Signal<Vec<SeriesOption>>,
 ) -> impl IntoView {
-    let draft = RwSignal::new(Layout::default());
-    let failure = RwSignal::new(None::<String>);
-    let busy = RwSignal::new(false);
     let confirm_reset = RwSignal::new(false);
-    let chosen = RwSignal::new(Vec::<String>::new());
-    let series_search = RwSignal::new(String::new());
-    let search_term = Memo::new(move |_| series_search.get().trim().to_lowercase());
-    // a new edit starts from the stored layout
-    Effect::new(move |was: Option<bool>| {
-        let now = editing.get();
-        if now && was != Some(true) {
-            draft.set(layout());
-            failure.set(None);
-            confirm_reset.set(false);
-            chosen.set(Vec::new());
-            series_search.set(String::new());
-        }
-        now
-    });
+    let edit_chart = RwSignal::new(None::<(Option<String>, ChartEdit)>);
+    let rename = RwSignal::new(None::<(String, String)>);
     // the number of own changes kept when the level changes
     let kept = RwSignal::new(None::<usize>);
     Effect::new(move |was: Option<Option<Level>>| {
@@ -157,28 +223,82 @@ pub fn Board(
     // the parts of the layout that arrange the board: a switch of a series or a counted visit
     // leaves the board as it stands
     let current = Memo::new(move |_| {
-        let l = if editing.get() { draft.get() } else { layout() };
+        let l = layout();
         Layout { series_off: Default::default(), series_on: Default::default(), single: Vec::new(), references: Vec::new(), visits: 0, chosen: false, ..l }
     });
-    let save = move |next: Layout| {
-        busy.set(true);
-        failure.set(None);
-        let mut next = next;
+    let read_layout = move || untrack(layout);
+    let apply = move |mut next: Layout, focus: Option<(String, &'static str)>| {
         next.known = defaults.get_untracked();
-        commit(next, move |result: Result<(), String>| {
-            busy.set(false);
-            match result {
-                Ok(()) => editing.set(false),
-                Err(message) => failure.set(Some(message)),
-            }
-        });
+        update_layout(|l| *l = next);
+        if let Some((key, selector)) = focus { focus_chart(key, selector); }
     };
+    let move_chart = Callback::new(move |(from, to, after): (String, String, bool)| {
+        if from == to { return; }
+        let mut next = read_layout();
+        let (groups, _, _) = arrange(&rows.get_untracked(), &cards.get_untracked(), &defaults.get_untracked(), &next);
+        let Some((row, members)) = groups.iter().find(|(_, cards)| cards.iter().any(|p| p.card.key == to)) else { return };
+        let Some(source) = groups.iter().flat_map(|(_, cards)| cards).find(|p| p.card.key == from) else { return };
+        for order in next.order.values_mut() { order.retain(|k| k != &from); }
+        if row.id == source.card.row { next.chart_groups.remove(&from); }
+        else { next.chart_groups.insert(from.clone(), row.id.into()); }
+        let mut order: Vec<_> = members.iter().map(|p| p.card.key.clone()).filter(|k| k != &from).collect();
+        let Some(index) = order.iter().position(|k| k == &to) else { return };
+        order.insert(index + usize::from(after), from.clone());
+        next.order.insert(row.id.into(), order);
+        apply(next, Some((from, "[data-chart-grip]")));
+    });
+    let click = move |event: leptos::ev::MouseEvent| {
+        let Some(button) = event.target().and_then(|node| node.dyn_into::<web_sys::Element>().ok())
+            .and_then(|el| el.closest("button[data-board-action]").ok().flatten()) else { return };
+        let action = button.get_attribute("data-board-action").unwrap_or_default();
+        if action == "add" {
+            edit_chart.set(Some((None, ChartEdit { title: String::new(), series: Vec::new() })));
+            return;
+        }
+        let Some(key) = button.closest(".slot[data-plot]").ok().flatten().and_then(|slot| slot.get_attribute("data-card")) else { return };
+        let mut next = read_layout();
+        let Some(card) = cards.get_untracked().into_iter().find(|c| c.key == key) else { return };
+        let name = next.titles.get(&key).cloned().unwrap_or(card.name);
+        match action.as_str() {
+            "rename" => { rename.set(Some((key.clone(), name))); focus_chart(key, "[data-chart-title-input]"); }
+            "configure" => {
+                let selected = next.chart_series.get(&key).or_else(|| next.custom.get(&key)).cloned().unwrap_or(card.series);
+                edit_chart.set(Some((Some(key), ChartEdit { title: name, series: selected })));
+            }
+            "remove" => { forget_chart(&mut next, &key); apply(next, None); }
+            _ => {}
+        }
+    };
+    let save_series = Callback::new(move |values: ChartEdit| {
+        let Some((key, _)) = edit_chart.get_untracked() else { return };
+        let mut next = read_layout();
+        let creating = key.is_none();
+        let key = if let Some(key) = key {
+            next.series_off.remove(&key);
+            next.series_on.remove(&key);
+            next.chart_series.insert(key.clone(), values.series);
+            key
+        } else {
+            let key = (1..).map(|n| format!("custom:{n}")).find(|k| !next.custom.contains_key(k)).unwrap();
+            next.custom.insert(key.clone(), values.series);
+            next.added.push(key.clone());
+            key
+        };
+        next.titles.insert(key.clone(), values.title);
+        if creating { edit_chart.set(None); }
+        apply(next, creating.then_some((key, "[data-board-action=rename]")));
+    });
     let board = move || {
         let rows = rows.get();
         let cards = cards.get();
         let defaults = defaults.get();
         let layout = current.get();
         let (arranged, hidden, missing) = arrange(&rows, &cards, &defaults, &layout);
+        let first_charts = arranged.iter().find(|(_, cards)| cards.iter().any(|p| is_chart(&p.card.key))).map(|(row, _)| row.id);
+        let available = !series.get().is_empty();
+        let add_chart = || view! {
+            <button type="button" class="chart-add" data-board-action="add">{t("ui.board.custom_add")}</button>
+        };
         let edit = editing.get();
         let sections = arranged
             .into_iter()
@@ -186,21 +306,23 @@ pub fn Board(
             .map(|(row, placed)| {
                 let order: Vec<String> = placed.iter().map(|p| p.card.key.clone()).collect();
                 let count = placed.len();
+                let tracks: usize = placed.iter().map(|p| if p.size == Size::Small { 1 } else { 2 }).sum();
                 let slots = placed
                     .into_iter()
                     .enumerate()
                     .map(|(index, p)| {
                         let key = p.card.key.clone();
-                        let tools = edit.then(|| {
+                        let plot = is_chart(&key);
+                        let tools = (edit && !plot).then(|| {
                             let (back, forward, hide, size_key) = (key.clone(), key.clone(), key.clone(), key.clone());
                             let (order_back, order_forward) = (order.clone(), order.clone());
                             let row_id = row.id;
                             let default_size = p.card.size;
                             view! {
                                 <div class="edit">
-                                    <button type="button" disabled={index == 0} on:click=move |_| draft.update(|d| shift(d, row_id, order_back.clone(), &back, -1))>{t("ui.board.forward")}</button>
-                                    <button type="button" disabled={index + 1 == count} on:click=move |_| draft.update(|d| shift(d, row_id, order_forward.clone(), &forward, 1))>{t("ui.board.back")}</button>
-                                    <button type="button" on:click=move |_| draft.update(|d| {
+                                    <button type="button" disabled={index == 0} on:click=move |_| update_layout(|d| shift(d, row_id, order_back.clone(), &back, -1))>{t("ui.board.forward")}</button>
+                                    <button type="button" disabled={index + 1 == count} on:click=move |_| update_layout(|d| shift(d, row_id, order_forward.clone(), &forward, 1))>{t("ui.board.back")}</button>
+                                    <button type="button" on:click=move |_| update_layout(|d| {
                                         if d.added.contains(&hide) {
                                             d.added.retain(|k| *k != hide);
                                         } else if !d.hidden.contains(&hide) {
@@ -212,7 +334,7 @@ pub fn Board(
                                         <select on:change=move |ev| {
                                             let code = event_target_value(&ev);
                                             let Some(size) = Size::ALL.into_iter().find(|s| s.code() == code) else { return };
-                                            draft.update(|d| {
+                                            update_layout(|d| {
                                                 if size == default_size {
                                                     d.size.remove(&size_key);
                                                 } else {
@@ -226,19 +348,48 @@ pub fn Board(
                                 </div>
                             }
                         });
-                        let view = p.card.view.run();
+                        let draw = p.card.view;
+                        let view = if plot {
+                            view! { <Provider value=BoardChartActions(key.clone())>{draw.run()}</Provider> }.into_any()
+                        } else { draw.run() };
+                        let grip = plot.then(|| view! {
+                            <ChartGrip key=key.clone() label=tf("ui.board.move_chart", &[("name", p.card.name.clone())]) on_move=move_chart />
+                        });
+                        let chart_key = StoredValue::new(key.clone());
                         view! {
-                            <div class="slot" data-card=key.clone() data-size=p.size.code() data-new=p.new.then_some("true")>
+                            <div class="slot" data-card=key.clone() data-size=p.size.code() data-plot=plot.then_some("") data-new=p.new.then_some("true")>
                                 {p.new.then(|| view! { <span class="new-mark">{t("ui.board.new")}</span> })}
                                 {view}
+                                {grip}
+                                {move || rename.get().filter(|(key, _)| *key == chart_key.get_value()).map(|(_, name)| {
+                                    let close = Callback::new(move |focus: bool| {
+                                        rename.set(None);
+                                        if focus { focus_chart(chart_key.get_value(), "[data-board-action=rename]"); }
+                                    });
+                                    let save = Callback::new(move |(value, keep_focus): (String, bool)| {
+                                        let key = chart_key.get_value();
+                                        let mut next = read_layout();
+                                        if next.titles.get(&key) == Some(&value) { return; }
+                                        next.titles.insert(key.clone(), value.clone());
+                                        if keep_focus { rename.set(Some((key.clone(), value))); }
+                                        let focus = keep_focus.then_some((key, "[data-chart-title-input]"));
+                                        apply(next, focus);
+                                    });
+                                    view! { <ChartName value=name save=save close=close /> }
+                                })}
                                 {tools}
                             </div>
                         }
                     })
                     .collect_view();
                 view! {
-                    <h2 class="board-row" id=format!("row-{}", row.id)>{abbreviated(&row.title)}</h2>
-                    <div class="board-cards" data-row=row.id>{slots}</div>
+                    <section class="board-group" data-group=row.id aria-labelledby=format!("row-{}", row.id) style:--group-tracks=tracks.to_string()>
+                        <div class="board-group-head">
+                            <h2 class="board-row" id=format!("row-{}", row.id)>{abbreviated(&row.title)}</h2>
+                            {(available && first_charts == Some(row.id)).then(add_chart)}
+                        </div>
+                        <div class="board-cards" data-row=row.id>{slots}</div>
+                    </section>
                 }
             })
             .collect_view();
@@ -257,7 +408,7 @@ pub fn Board(
                                 .into_iter()
                                 .map(|c| {
                                     let key = c.key.clone();
-                                    view! { <li><span>{abbreviated(&c.name)}</span><button type="button" on:click=move |_| draft.update(|d| d.hidden.retain(|k| *k != key))>{t("ui.board.show")}</button></li> }
+                                    view! { <li><span>{abbreviated(&c.name)}</span><button type="button" on:click=move |_| update_layout(|d| d.hidden.retain(|k| *k != key))>{t("ui.board.show")}</button></li> }
                                 })
                                 .collect_view()}
                         </ul>
@@ -275,7 +426,7 @@ pub fn Board(
                                 view! {
                                     <li>
                                         <span>{abbreviated(&c.name)}<small>{abbreviated(&c.detail)}</small></span>
-                                        <button type="button" on:click=move |_| draft.update(|d| d.added.push(key.clone()))>{t("ui.board.add_one")}</button>
+                                        <button type="button" on:click=move |_| update_layout(|d| d.added.push(key.clone()))>{t("ui.board.add_one")}</button>
                                     </li>
                                 }
                             })
@@ -283,95 +434,15 @@ pub fn Board(
                     </ul>
                 </section>
             });
-            let options = series.get();
-            let custom = (!options.is_empty()).then(|| {
-                let unit_of = {
-                    let options = options.clone();
-                    move |key: &String| options.iter().find(|o| o.key == *key).map(|o| o.unit.clone())
-                };
-                let chosen_unit = Memo::new(move |_| chosen.with(|c| c.first().and_then(|k| unit_of(k))));
-                let options: Vec<_> = options.into_iter().map(|option| {
-                    let keywords = format!("{} {} {} {}", option.name, option.part, option.unit, option.key).to_lowercase();
-                    (option, keywords)
-                }).collect();
-                let keywords: Vec<_> = options.iter().map(|(_, words)| words.clone()).collect();
-                let no_match = Memo::new(move |_| search_term.with(|term| !keywords.iter().any(|words| words.contains(term))));
-                view! {
-                    <section class="card custom-chart">
-                        <h3>{icon(Icon::Settings)}{t("ui.board.custom")}</h3>
-                        <p class="context">{tf("ui.board.custom_text", &[("count", CUSTOM_SERIES.to_string())])}</p>
-                        <label class="series-search">
-                            <span>{t("ui.board.series_search")}</span>
-                            <input type="search" prop:value=move || series_search.get()
-                                on:input=move |event| series_search.set(event_target_value(&event)) />
-                        </label>
-                        <div class="choices">
-                            {options
-                                .into_iter()
-                                .map(|(o, keywords)| {
-                                    let key = o.key.clone();
-                                    let check = key.clone();
-                                    let unit = o.unit.clone();
-                                    let toggled = o.key.clone();
-                                    let change = move |ev: leptos::ev::Event| {
-                                        let on = event_target_checked(&ev);
-                                        chosen.update(|c| {
-                                            c.retain(|k| *k != toggled);
-                                            if on {
-                                                c.push(toggled.clone());
-                                            }
-                                        });
-                                    };
-                                    view! {
-                                        <label hidden=move || !search_term.with(|term| keywords.contains(term))>
-                                            <input
-                                                type="checkbox"
-                                                prop:checked=move || chosen.with(|c| c.contains(&check))
-                                                disabled=move || {
-                                                    chosen.with(|c| !c.contains(&key) && (c.len() >= CUSTOM_SERIES || chosen_unit.get().is_some_and(|u| u != unit)))
-                                                }
-                                                on:change=change
-                                            />
-                                            <span>{abbreviated(&o.name)}<small>{abbreviated(&format!("{} · {}", o.part, o.unit))}</small></span>
-                                        </label>
-                                    }
-                                })
-                                .collect_view()}
-                        </div>
-                        <div class="custom-actions">
-                        <p role="status" aria-live="polite">
-                            {move || if no_match.get() { t("ui.board.no_series_match") } else {
-                                tf("ui.board.series_selected", &[("selected", chosen.with(Vec::len).to_string()), ("limit", CUSTOM_SERIES.to_string())])
-                            }}
-                        </p>
-                        <button
-                            type="button"
-                            disabled=move || chosen.with(Vec::is_empty)
-                            on:click=move |_| {
-                                let series = chosen.get_untracked();
-                                draft.update(|d| {
-                                    let key = (1..).map(|n| format!("custom:{n}")).find(|k| !d.custom.contains_key(k)).unwrap_or_default();
-                                    d.custom.insert(key.clone(), series);
-                                    d.added.push(key);
-                                });
-                                chosen.set(Vec::new());
-                                series_search.set(String::new());
-                            }
-                        >
-                            {t("ui.board.custom_add")}
-                        </button>
-                        </div>
-                    </section>
-                }
-            });
             let gone = (missing > 0).then(|| view! { <p class="message info">{tf("ui.board.missing", &[("count", missing.to_string())])}</p> });
             view! {
                 {gone}
-                <div class="board-cards editor-cards">{hidden_list}{add_list}{custom}</div>
+                <div class="board-cards editor-cards">{hidden_list}{add_list}</div>
             }
         });
         view! {
             {editor}
+            {(available && first_charts.is_none()).then(add_chart)}
             {sections}
         }
     };
@@ -385,26 +456,36 @@ pub fn Board(
                 </p>
                 <Show
                     when=move || confirm_reset.get()
-                    fallback=move || view! { <button type="button" disabled=move || busy.get() on:click=move |_| confirm_reset.set(true)>{t("ui.board.reset")}</button> }
+                    fallback=move || view! { <button type="button" on:click=move |_| confirm_reset.set(true)>{t("ui.board.reset")}</button> }
                 >
                     <p class="confirm" role="alertdialog">
                         {move || tf("ui.board.reset_question", &[("level", level().name())])}
                         " "
-                        <button type="button" class="primary" disabled=move || busy.get() on:click=move |_| {
+                        <button type="button" class="primary" on:click=move |_| {
                             confirm_reset.set(false);
-                            draft.update(|d| *d = d.reset());
+                            update_layout(|d| *d = d.reset());
                         }>{t("ui.board.reset_confirm")}</button>
                         <button type="button" on:click=move |_| confirm_reset.set(false)>{t("ui.board.cancel")}</button>
                     </p>
                 </Show>
-                <button type="button" disabled=move || busy.get() on:click=move |_| editing.set(false)>{t("ui.board.cancel")}</button>
-                <button type="button" class="primary" disabled=move || busy.get() on:click=move |_| save(draft.get_untracked())>{t("ui.board.save")}</button>
-                {move || failure.get().map(|m| view! { <p class="message error" role="alert">{tf("ui.board.save_failed", &[("reason", m)])}</p> })}
+                <button type="button" class="primary" on:click=move |_| editing.set(false)>{t("ui.board.done")}</button>
             </div>
         </Show>
         {move || kept.get().map(|count| view! { <p class="message info" role="status">{tf("ui.level.kept", &[("count", count.to_string())])}</p> })}
-        // while the draft is being stored, the board takes no input: a change made then would be
-        // lost when the stored draft closes the editor
-        <section class="board" aria-label=move || t("ui.board.label") data-editing=move || editing.get().to_string() aria-busy=move || busy.get().to_string() inert=move || busy.get()>{board}</section>
+        <section class="board" aria-label=move || t("ui.board.label") data-editing=move || editing.get().to_string() on:click=click>{board}</section>
+        {move || edit_chart.get().map(|(key, initial)| view! {
+            <ChartEditor creating=key.is_none() initial=initial options=series.get_untracked() on_save=save_series on_cancel=Callback::new(move |()| {
+                if let Some((Some(key), _)) = edit_chart.get_untracked() {
+                    edit_chart.set(None);
+                    focus_chart(key, "[data-chart-menu]");
+                } else {
+                    edit_chart.set(None);
+                    request_animation_frame(|| {
+                        if let Ok(Some(el)) = document().query_selector(".board [data-board-action=add]")
+                            && let Ok(button) = el.dyn_into::<web_sys::HtmlElement>() { let _ = button.focus(); }
+                    });
+                }
+            }) />
+        })}
     }
 }

@@ -32,11 +32,6 @@ pub fn together_k() -> f64 {
     TOGETHER.with(|t| t.get())
 }
 
-/// Keeps a view the settings page saved in this browser, where the service has no database; the
-/// error is the text `ui.view.browser_failed` where the browser refuses it.
-pub fn keep_in_browser(level: Level, layout: &Layout) -> Result<(), String> {
-    local_save(LOCAL_KEY, level, layout)
-}
 
 /// Builds browser settings for the configuration export: the current language and, when stored
 /// locally, the display level and overview under `LOCAL_KEY`.
