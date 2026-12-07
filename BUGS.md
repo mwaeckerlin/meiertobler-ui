@@ -1,5 +1,15 @@
 # Bugs
 
+## Fixed in 1.0.6
+
+### Some tariff prices disappeared after selecting a city tariff
+
+In Chromium, applying a tariff could leave the price, name and tax fields with zero width and height. The tariff group remained visible. Its individual rows and fields each measured their own width for layout. The fields now use the width of their group. They remain editable when a tariff changes the number of fields.
+
+### The header switched to the phone menu on a desktop
+
+With DejaVu Sans at the default text size, the links, device status and account needed more horizontal space than the header allowed at 1280 pixels. A vertical scrollbar reduced the available width further. The desktop header now uses less padding between page links. On phones, the menu and account buttons also use less horizontal padding while retaining their height.
+
 ## Fixed in 1.0.5
 
 ### Values at the ends of two curves could overlap

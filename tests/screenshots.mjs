@@ -152,7 +152,7 @@ async function energyScreenshots (page, app) {
     headers: { 'x-csrf-token': csrf },
     data: {
       periods: [{
-        valid_from: '2026-01-01', name: 'Test', time_of_use: true,
+        valid_from: '2026-01-01', name: 'Stromtarif 2026', time_of_use: true,
         components: [{ name: 'Energie', price: 30, price_low: 30 }],
         high_windows: [{ days: [1, 2, 3, 4, 5], from: '07:00', to: '20:00' }], low_dates: [],
         fees: [{ name: 'Grundpreis', amount: 10, interval: 'month' }], vat_included: true, vat_percent: 8.1
@@ -201,11 +201,19 @@ async function energyScreenshots (page, app) {
   await expect(heading).toBeFocused()
   const period = page.locator('fieldset.energy-period[data-period="2026-01-01"]')
   await expect(period).toBeVisible()
-  await expect(period.locator('[data-field="period/2026-01-01/component/1/name"] input')).toHaveValue('Energie')
+  await period.locator('[data-field$="/template/city"] select').selectOption('Winterthur')
+  await period.locator('[data-field$="/template/tariff"] select').selectOption({ label: 'KlimaBronze, Doppeltarif' })
+  const price = period.locator('[data-field$="/component/1/price"] input')
+  await expect(price).toBeVisible()
+  await expect(price).toHaveValue('14.25')
+  await price.focus()
   await expect(page.locator('form.settings-form .form-actions').getByRole('button', { name: 'Speichern', exact: true })).toBeVisible()
   await page.evaluate(() => document.fonts.ready)
-  await heading.evaluate(el => el.scrollIntoView({ block: 'start', behavior: 'instant' }))
-  await expect(period.locator('[data-field="period/2026-01-01/component/1/name"] input')).toBeInViewport()
+  await heading.evaluate(el => {
+    const margin = parseFloat(getComputedStyle(document.documentElement).fontSize)
+    window.scrollTo({ top: window.scrollY + el.getBoundingClientRect().top - margin, behavior: 'instant' })
+  })
+  await expect(price).toBeInViewport()
   await shoot(page, 'energy-settings')
 }
 

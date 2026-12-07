@@ -7,6 +7,15 @@ import { compose, stackState, waitFor } from '../stack.mjs'
 
 test.beforeEach(async () => { await reset() })
 
+/** A template redraws existing inputs as well as adding new ones. Check them before a resize or scroll. */
+async function expectTariffInputsVisible (period: Locator): Promise<void> {
+  const fields = period.locator('.form-value input, .form-value select')
+  await expect.poll(() => fields.evaluateAll(inputs => inputs.filter(input => {
+    const box = input.getBoundingClientRect()
+    return box.width === 0 || box.height === 0 || getComputedStyle(input).visibility !== 'visible'
+  }).map(input => input.id))).toEqual([])
+}
+
 /** The page «Energiekosten», opened from the navigation. */
 async function energyPage (page: Page): Promise<void> {
   await openMenu(page)
@@ -75,6 +84,9 @@ test('F23 F24 F33 the tariff settings take a city tariff, keep the fees, refuse 
   await period.getByRole('button', { name: 'Grundgebühr hinzufügen' }).click()
   await period.locator(`[data-field="period/${start}/fee/1/name"] input`).fill('Grundpreis')
   await period.locator(`[data-field="period/${start}/fee/1/amount"] input`).fill('2.7')
+  await period.getByRole('button', { name: 'Grundgebühr hinzufügen' }).click()
+  await period.locator(`[data-field="period/${start}/fee/2/name"] input`).fill('Messung')
+  await period.locator(`[data-field="period/${start}/fee/2/amount"] input`).fill('1.5')
   // the same product in two CKW grid profiles reads apart by its profile, and both stay choices
   await period.locator(`[data-field="period/${start}/template/city"] select`).selectOption('Luzern')
   const choices = period.locator(`[data-field="period/${start}/template/tariff"] select option`)
@@ -86,6 +98,15 @@ test('F23 F24 F33 the tariff settings take a city tariff, keep the fees, refuse 
   await expect(choices.filter({ hasText: /^KlimaBronze, Einfachtarif · Nur mit einem Stromzähler, der keine Tarifzeiten unterscheiden kann \(Tarifordnung der Stadt Winterthur, Art\. 3 Abs\. 2\)\.$/ })).toHaveCount(1)
   await period.locator(`[data-field="period/${start}/template/tariff"] select`).selectOption({ label: 'KlimaBronze, Doppeltarif' })
   await expect(period.locator('legend').first()).toHaveText(`Tarifperiode ab ${shown}`)
+  await expect(period.locator('[data-component]')).toHaveCount(7)
+  await expect(period.locator('[data-fee]')).toHaveCount(2)
+  await expect(period.locator('[data-window]').first()).toBeVisible()
+  await expectTariffInputsVisible(period)
+  await period.getByRole('button', { name: 'Zeitfenster hinzufügen' }).click()
+  const secondWindow = period.locator('[data-window="2"]')
+  await expect(secondWindow.locator('[data-field$="/from"] input')).toHaveValue('07:00')
+  await expectTariffInputsVisible(period)
+  await secondWindow.getByRole('button', { name: 'Zeitfenster entfernen' }).click()
   const price = page.locator(`[data-field="period/${start}/component/1/price"] input`)
   await expect(period.locator(`[data-field="period/${start}/component/1/name"] input`)).toHaveValue('KlimaBronze')
   await expect(price).toHaveValue('14.25')
@@ -385,6 +406,7 @@ test('F23 F33 fixed shares both chose differently show both shares per consumer,
 })
 
 test('F23 F24 F33 a city tariff changed by hand is stored as changed and logged in one entry', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 })
   const start = periodStart(testInfo, 0)
   const shown = `${start.slice(8)}.${start.slice(5, 7)}.${start.slice(0, 4)}`
   await loggedIn(page, 'postgres')
@@ -401,6 +423,7 @@ test('F23 F24 F33 a city tariff changed by hand is stored as changed and logged 
   await expect(period.locator('legend').first()).toHaveText(`Tarifperiode ab ${shown}`)
   const price = page.locator(`[data-field="period/${start}/component/1/price"] input`)
   // a value changed after taking the tariff is stored as changed
+  await expectTariffInputsVisible(period)
   await price.fill('14.3')
   await saveSettings(page)
   await expect(page.getByRole('status').filter({ hasText: 'Gespeichert.' })).toBeVisible()

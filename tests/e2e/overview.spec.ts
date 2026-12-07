@@ -1,10 +1,15 @@
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect, type Locator, type Page } from '@playwright/test'
 import { base, card, cardRows, chooseLanguage, chooseLevel, fake, loggedIn, openEditor, overviewReady as cardsReady, reset, settled } from './stack'
 import { clippedFindings, contrastFindings, smallestText, tickProblems } from './audit'
 
 test.beforeEach(async () => { await reset() })
 
 const timeline = (page: Page) => page.locator('figure[data-chart="timeline"]')
+
+async function timelineTableNames (figure: Locator): Promise<string[]> {
+  const names = await figure.locator('details.table tbody th[scope="row"] > .name').allTextContents()
+  return [...new Set(names)]
+}
 
 /** The overview after its first round: the status is known, every card has answered, the state timeline is drawn. */
 async function overviewReady (page: Page): Promise<void> {
@@ -139,7 +144,7 @@ for (const width of [1280, 400]) {
     await fake('values', 'POST', STATE_CHANGES[0])
     await fake('values', 'POST', STATE_CHANGES[1])
     await expect(figure.locator('.timeline-rows .timeline-row:not(.timeline-axis)')).toHaveCount(2, { timeout: 60_000 })
-    const names = [...new Set(await figure.locator('details.table tbody th').allTextContents())]
+    const names = await timelineTableNames(figure)
     expect(names.length).toBeGreaterThanOrEqual(8)
     // the overview draws its charts anew with every round of readings, which closes the fold again: the fold is opened and every
     // name measured in one step, repeated while a new drawing closed the fold in between, under the bound of 30 s
@@ -250,14 +255,19 @@ test('F30 the state timeline draws only the rows that changed, folds the others,
   await loggedIn(page, 'live')
   await overviewReady(page)
   const figure = timeline(page)
-  const rowNames = async (): Promise<string[]> => [...new Set(await figure.locator('details.table tbody th').allTextContents())]
   // nothing changed since the page opened: every state stands in the fold, no row of bars
   await expect(figure.locator('.timeline-rows')).toHaveCount(0)
-  const all = await rowNames()
+  const all = await timelineTableNames(figure)
   expect(all.length).toBeGreaterThanOrEqual(8)
   await expect(figure.locator('details.unchanged summary')).toHaveText(`Unverändert im Zeitraum: ${all.length} Zustände`)
   await expect(figure.locator('details.unchanged dt')).toHaveText(all)
   await expect(figure.locator('details.unchanged dd').first()).not.toHaveText('')
+  const table = figure.locator('details.table')
+  await table.locator('summary').click()
+  const lockHeading = table.getByRole('rowheader').filter({ has: page.getByText('EVU-Sperre Status', { exact: true }) }).first()
+  const definition = lockHeading.locator('.abbr-definitions')
+  await expect(definition).toBeVisible()
+  await expect(definition).toHaveText('EVU = Energieversorgungsunternehmen')
   // the lock signal changes: its row leaves the fold and is drawn, the table keeps every row
   await fake('values', 'POST', STATE_CHANGES[0])
   await expect(figure.locator('.timeline-rows .timeline-row:not(.timeline-axis)')).toHaveCount(1, { timeout: 60_000 })
@@ -265,7 +275,7 @@ test('F30 the state timeline draws only the rows that changed, folds the others,
   await expect(figure.locator('.timeline-rows .timeline-row[data-row="EVU-Sperre Status"] .bar-text')).toHaveText(['Deaktiviert', 'Aktiviert'])
   await expect(figure.locator('details.unchanged summary')).toHaveText(`Unverändert im Zeitraum: ${all.length - 1} Zustände`)
   await expect(figure.locator('details.unchanged dt')).toHaveText(all.filter((name) => name !== 'EVU-Sperre Status'))
-  expect(await rowNames(), 'the table keeps every row').toEqual(all)
+  expect(await timelineTableNames(figure), 'the table keeps every row').toEqual(all)
 })
 
 test('F7 the ticks of every axis differ from each other', async ({ page }) => {
@@ -386,15 +396,29 @@ test('F3 F6 F7 nothing of the overview and the data pages is cut off or scrolls 
 test('F3 the check of cut-off text passes only the visually hidden name of the ui-kit, and reports a tiny text without that style', async ({ page }) => {
   await loggedIn(page, 'live')
   await cardsReady(page)
-  // two texts of one pixel out of the flow: one in the style of the ui-kit (overflow hidden, `clip-path: inset(50%)`), one without the clip
-  await page.evaluate(() => {
-    const probe = document.createElement('div')
+  // Both spans use the shipped tight-header label rule. Only its intentional clip is removed on the second.
+  const metrics = await page.evaluate(() => {
+    const probe = document.createElement('header')
     probe.id = 'clip-probe'
-    probe.style.position = 'relative'
-    probe.innerHTML = '<span data-probe="kit" style="position:absolute;width:0.0625rem;height:0.0625rem;overflow:hidden;clip-path:inset(50%);white-space:nowrap">hidden name of the kit</span>'
-      + '<span data-probe="tiny" style="position:absolute;width:0.0625rem;height:0.0625rem;overflow:hidden;white-space:nowrap">text cut by accident</span>'
+    probe.className = 'top'
+    probe.dataset.layout = 'tight'
+    const button = document.createElement('button')
+    button.className = 'account-button'
+    const hidden = document.createElement('span')
+    hidden.className = 'label'
+    hidden.textContent = 'hidden name of the kit'
+    const clipped = hidden.cloneNode() as HTMLSpanElement
+    clipped.textContent = 'text cut by accident'
+    clipped.style.clipPath = 'none'
+    button.append(hidden, clipped)
+    probe.append(button)
     document.querySelector('main')!.append(probe)
+    return [hidden, clipped].map(label => ({
+      width: label.clientWidth, height: label.clientHeight, textOverflows: label.scrollWidth > label.clientWidth,
+      overflow: getComputedStyle(label).overflow, clip: getComputedStyle(label).clipPath
+    }))
   })
+  expect(metrics).toEqual(['inset(50%)', 'none'].map(clip => ({ width: 1, height: 1, textOverflows: true, overflow: 'hidden', clip })))
   const texts = (await clippedFindings(page, '#clip-probe')).map((f) => f.text)
   expect(texts).toContain('text cut by accident')
   expect(texts).not.toContain('hidden name of the kit')

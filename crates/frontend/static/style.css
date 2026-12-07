@@ -486,7 +486,10 @@ fieldset.energy-group > legend { color: var(--accent-strong); }
 :is(fieldset.energy-period, fieldset.energy-group, .energy-row) > :is(button.add, button.remove) { justify-self: start; }
 /* what explains or acts on the fields above stands in the column of the values, while the lines of
    the panel stand side by side (ui-kit `.form-row`: from a width of 35rem) */
-:is(fieldset.energy-period, fieldset.energy-group, .energy-row) { container-type: inline-size; }
+/* All fields in a tariff group share its width. Keeping the query on the group also lets
+   Chromium lay out every existing input again when a template changes the group's fields. */
+fieldset.energy-group, fieldset.energy-period[data-section] { container-type: inline-size; }
+.energy-settings .form-row { container-type: normal; }
 @container (width >= 35rem) {
   :is(fieldset.energy-group, .energy-row) > :is(button.add, button.remove, .explanation, .energy-conditions, details) {
     margin-left: calc(min(40%, var(--form-label)) + var(--gap));

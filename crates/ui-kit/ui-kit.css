@@ -409,6 +409,10 @@ header.top .status-ok-symbol { display: none; }
 /* wide: every page in the line, the navigation takes the room between the brand and the status */
 header.top[data-layout="wide"] > nav.tabs { flex: 1 1 auto; min-width: 0; }
 header.top[data-layout="wide"] nav.tabs > ul { display: flex; flex-wrap: nowrap; gap: var(--close); }
+/* From 80rem to 90rem, give the links back their full horizontal padding as room becomes available. */
+header.top[data-layout="wide"] nav.tabs > ul > li > :is(a, .group-toggle) {
+  padding-inline: clamp(0.375rem, calc(2.5vw - 1.625rem), 0.625rem);
+}
 header.top[data-layout="wide"] .nav-icon, header.top[data-layout="wide"] .menu-button { display: none; }
 header.top[data-layout="wide"] li.group[data-open="true"] > .group-links {
   display: block;
@@ -464,7 +468,7 @@ header.top:not([data-layout="wide"]) li.group > .group-links { padding-left: cal
   header.top[data-layout="compact"] { gap: var(--close); padding-inline: var(--short); }
   header.top[data-layout="compact"] .brand { gap: var(--close); font-size: 1rem; }
   header.top[data-layout="compact"] .brand .mark { width: var(--long); height: var(--long); }
-  header.top[data-layout="compact"] :is(.menu-button, .account-button, .status) { gap: var(--close); min-height: 2.75rem; padding-inline: var(--short); }
+  header.top[data-layout="compact"] :is(.menu-button, .account-button, .status) { gap: var(--close); min-height: 2.75rem; padding-inline: var(--close); }
   header.top[data-layout="compact"] .status[data-state="ok"] { min-width: 2.75rem; justify-content: center; }
   header.top[data-layout="compact"] .status[data-state="ok"]::before,
   header.top[data-layout="compact"] .status[data-state="ok"] .text { display: none; }

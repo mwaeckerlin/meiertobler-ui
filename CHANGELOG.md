@@ -1,3 +1,7 @@
+- 2026-12-07 **1.0.6**
+    - after you select a city tariff, its prices, fees and tax fields stay visible and editable in Chromium.
+    - at 1280 pixels, the page links fit beside the brand, device status and account even with a wider system font and a scrollbar. On a 390-pixel phone, the menu and account keep their labels when the installation reports normal operation.
+
 - 2026-12-07 **1.0.5**
     - a read-only container can export current readings and browser settings without a database. The image provides a writable `/data` volume for preparing the download.
     - the System page opens with the data export. On phones the choices and download button come before the privacy note. Download stays in place while the device identity and versions load below it.

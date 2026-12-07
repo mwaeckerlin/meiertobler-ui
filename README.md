@@ -149,9 +149,9 @@ Each immersion heater uses its recorded on-time multiplied by the constant power
 
 #### Enter your tariff
 
-The tariffs and the assignment are in the Energy costs group of Settings (`/settings#energy`); Set tariff periods and assignment on the Energy costs page leads there, and the former address `/energy/settings` does too. Enter the price components shown on your bill in Rp./kWh, the fixed fees in CHF per month or year, and whether all amounts include value added tax.
+Open **Energy costs** and choose **Set tariff periods and assignment**. In the tariff period, choose your city and the tariff named on your bill. Check the energy and network prices in rappen per kilowatt-hour, the fixed fees in Swiss francs per month or year, and whether the prices include value added tax. If your tariff is missing, enter the prices from your bill. Choose **Save** at the bottom of Settings.
 
-![Tariff settings](doc/screenshots/energy-settings.png)
+![Winterthur tariff with separate high and low prices for electricity and network use](doc/screenshots/energy-settings.png)
 
 A tariff period applies from its Valid from date until the next one starts. Add a new tariff period for a price change; editing an existing tariff period also changes reports for its dates.
 

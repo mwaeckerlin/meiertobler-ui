@@ -111,6 +111,7 @@ test('F27 on a 390 px phone a healthy installation fits one header row with its 
   await chooseLevel(page, 'standard')
   const header = page.locator('header.top')
   await expect(header.locator('.status[data-state="ok"]')).toBeVisible()
+  await page.evaluate(() => { document.documentElement.style.fontFamily = '"DejaVu Sans", system-ui, sans-serif' })
   const layout = await widthOf(page, 390)
   expect(layout.layout).toBe('compact')
   expectDesigned(layout, '390 px · German · standard · normal operation')
@@ -146,6 +147,7 @@ test('F27 on a 390 px phone a healthy installation fits one header row with its 
 
 test('F27 F4 a new current page measures the header again, at the narrowest width of the wide layout', async ({ page }) => {
   await loggedIn(page, 'live')
+  await expect(page.locator('header.top .status[data-state="ok"]')).toBeVisible()
   // the narrowest width at which the overview takes the wide layout, so a wider current tab no longer fits in it
   let [low, high] = [300, 2560]
   expect((await widthOf(page, high)).layout, `at ${high} px the header is wide`).toBe('wide')
@@ -273,19 +275,26 @@ test('F27 the account button shows the user name in one line and its symbol in t
   await loggedIn(page, 'live')
   const header = page.locator('header.top')
   for (const width of WIDTHS) {
-    const m = await widthOf(page, width)
+    await widthOf(page, width)
     // the account menu names the user at its head in every layout
     await header.locator('.account-button').click()
     await expect(page.locator('.popover:not([hidden]) .account-panel .account-name'), `${width} px: the user in the account menu`).toHaveText('installer')
     await page.keyboard.press('Escape')
     const name = header.locator('.account-button > .label')
-    if (m.layout === 'tight') {
+    // The first device status can arrive while the account menu is open and change the layout.
+    const shownName = await name.evaluate(label => ({
+      layout: label.closest('header')!.dataset.layout,
+      width: label.getBoundingClientRect().width
+    }))
+    if (shownName.layout === 'tight') {
       // the symbol on the screen, the name as the name of the button
       await expect(header.locator('.account-button svg.icon'), `${width} px: the account symbol`).toBeVisible()
-      expect(await name.evaluate((e) => e.getBoundingClientRect().width), `${width} px: the name off the screen`).toBeLessThan(2)
+      expect(shownName.width, `${width} px: the name off the screen`).toBeLessThan(2)
       await expect(header.getByRole('button', { name: 'installer', exact: true }), `${width} px: the name of the button`).toBeVisible()
+    } else {
+      expect(shownName.width, `${width} px: the account name is shown in the one-row layout`).toBeGreaterThan(2)
     }
-    const shown: Array<[string, string]> = m.layout === 'tight' ? [] : [['.account-button > .label', 'installer']]
+    const shown: Array<[string, string]> = shownName.layout === 'tight' ? [] : [['.account-button > .label', 'installer']]
     if (await header.locator('.menu-button').isVisible()) shown.push(['.menu-button > .label', 'Menü'])
     for (const [selector, text] of shown) {
       const label = header.locator(selector)

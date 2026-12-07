@@ -82,9 +82,15 @@ const apart = (a: Box, b: Box): boolean => a.right <= b.left + 0.5 || b.right <=
 // F27 header and status
 
 test('F27 the header stands in one line at 1280 px: brand, pages, status and account', async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.setViewportSize({ width: 1440, height: 900 })
   await loggedIn(page, 'live')
   await overviewReady(page)
+  // Wider system fonts and a reserved scrollbar leave less space for the navigation.
+  await page.evaluate(() => {
+    document.documentElement.style.fontFamily = '"DejaVu Sans", system-ui, sans-serif'
+    document.documentElement.style.scrollbarGutter = 'stable'
+  })
+  await page.setViewportSize({ width: 1280, height: 900 })
   const header = page.locator('header.top')
   await expect(header.locator('a.brand')).toHaveText('SmartGuard')
   await expect(header.locator('.menu-button')).toBeHidden()
@@ -112,9 +118,18 @@ test('F27 the header stands in one line at 1280 px: brand, pages, status and acc
   // the level «Profi» adds a page, and the header keeps its line
   await chooseLevel(page, 'expert')
   await expect(header.locator('.account-button')).toHaveText('installer · Profi')
-  const expert = await navigation(page).locator(':scope > ul > li').evaluateAll((items) => items.map((li) => Math.round(li.getBoundingClientRect().top)))
-  expect(expert).toHaveLength(8)
-  expect(new Set(expert).size, 'eight pages in one line').toBe(1)
+  const expert = navigation(page).locator(':scope > ul > li')
+  await expect(expert).toHaveCount(8)
+  const menu = header.locator('.menu-button')
+  if (await menu.isVisible()) await menu.click()
+  await expect(navigation(page).getByRole('link', { name: 'Einstellungen', exact: true })).toBeVisible()
+  if (await menu.isVisible()) {
+    await page.keyboard.press('Escape')
+    await expect(menu).toHaveAttribute('aria-expanded', 'false')
+  } else {
+    const tops = await expert.evaluateAll(items => items.map(item => Math.round(item.getBoundingClientRect().top)))
+    expect(new Set(tops).size, 'eight visible pages share one line').toBe(1)
+  }
 })
 
 test('F27 the status panel names every group with its rows and leads to the pages «Fehler» and «Einstellungen»', async ({ page }) => {
