@@ -1,4 +1,4 @@
-# meiertobler-ui
+# Frontend for Meier-Tobler Heat-Pumps
 
 See what your heat pump is doing, adjust the heating and check who last changed a setting. This local web interface connects to the Meier Tobler SmartGuard 2.0 controller. After a change, it reads the setting back from the controller so you can check the result.
 
