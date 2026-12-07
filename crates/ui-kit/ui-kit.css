@@ -396,12 +396,13 @@ header.top .status::before, header.top .command::before, .dot::before {
 header.top :is(.status, .command)::before { margin-right: 0; box-shadow: 0 0 0 0.2em color-mix(in oklab, var(--state) 30%, transparent); }
 header.top .status .short { display: none; }
 header.top .status-ok-symbol { display: none; }
-.status-panel { display: grid; gap: var(--short); min-width: 18rem; max-width: 28rem; }
+.status-panel { display: grid; gap: var(--short); min-width: min(18rem, 100%); max-width: 28rem; }
 .status-panel h2 { margin: 0; font-size: var(--size-small); }
 .status-panel p { margin: 0; }
 .status-panel .links { display: flex; flex-wrap: wrap; gap: var(--gap); }
 .status-panel .links a, .account-panel a { display: inline-flex; align-items: center; gap: var(--close); }
-.account-panel { display: grid; gap: var(--gap); min-width: 14rem; }
+.account-panel { display: grid; gap: var(--gap); min-width: min(14rem, 100%); }
+.status-panel, .account-panel { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
 .account-panel p { margin: 0; }
 /* the user in full at the head of the account menu; a long name wraps */
 .account-panel .account-name { display: flex; align-items: center; gap: var(--short); padding-bottom: var(--short); border-bottom: var(--hairline) solid var(--line); font-weight: 600; overflow-wrap: anywhere; }
@@ -454,6 +455,7 @@ header.top:not([data-layout="wide"]) li.group > .group-links {
   gap: var(--close) var(--gap);
 }
 header.top:not([data-layout="wide"]) li.group { grid-column: 1 / -1; }
+header.top:not([data-layout="wide"]) nav.tabs :is(a, .group-toggle) { white-space: normal; overflow-wrap: anywhere; }
 header.top:not([data-layout="wide"]) nav.tabs a { padding-block: 0.625rem; font-size: 1rem; border-radius: var(--radius-control); }
 header.top:not([data-layout="wide"]) .nav-icon { display: inline-flex; color: var(--accent); }
 header.top:not([data-layout="wide"]) nav.tabs a[aria-current="page"] .nav-icon { color: inherit; }
@@ -497,12 +499,18 @@ header.top:not([data-layout="wide"]) li.group > .group-links { padding-left: cal
    by its symbol at the end, so a long user name never widens the header; the account menu names
    the user in full. A long command wraps between words inside its chip. */
 header.top[data-layout="tight"] {
-  --heading-space: clamp(.125rem, calc(100vi - 11rem), var(--short));
+  /* Share the spare width between the two edges, the column gap and the two
+     sides of the menu button. Enlarging text leaves the full names room first. */
+  --heading-space: clamp(0rem, calc((100% - 10rem) / 5), var(--short));
   flex-wrap: wrap;
-  column-gap: var(--heading-space);
+  column-gap: max(var(--hairline), var(--heading-space));
   row-gap: 0;
   padding-inline: var(--heading-space);
 }
+/* A long page name gets the full width of its link when the icon no longer fits beside it. */
+header.top[data-layout="tight"] > nav.tabs { padding-inline: max(var(--hairline), var(--heading-space)); }
+header.top[data-layout="tight"] nav.tabs :is(a, .group-toggle) { padding-inline: max(var(--close), var(--heading-space)); flex-wrap: wrap; }
+header.top[data-layout="tight"] li.group > .group-links { padding-inline-start: var(--short); }
 /* Reserve the width of both full names before placing their icons. If the icon and
    name no longer fit side by side, they wrap inside the control. */
 header.top[data-layout="tight"] :is(.menu-button, .brand) {
@@ -513,7 +521,7 @@ header.top[data-layout="tight"] :is(.menu-button, .brand) {
 header.top[data-layout="tight"] .menu-button {
   justify-content: center;
   row-gap: 0;
-  padding-inline: clamp(.125rem, calc(100vi - 11rem), .75rem);
+  padding-inline: var(--heading-space);
 }
 header.top[data-layout="tight"] .brand { margin-inline-start: auto; justify-content: flex-end; gap: var(--close); font-size: 1rem; }
 header.top[data-layout="tight"] .brand .mark { width: var(--long); height: var(--long); }

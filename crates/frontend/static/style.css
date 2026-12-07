@@ -401,10 +401,11 @@ html:has(.overview .chart summary:active) { overflow-anchor: none; }
   .overview .card.figure .context { grid-column: 1 / -1; margin-top: var(--short); }
 }
 @container overview-controls (max-width: 34rem) {
-  .overview fieldset.range { inline-size: 100%; box-sizing: border-box; grid-template-columns: max-content repeat(3, minmax(0, 1fr)); }
-  .overview .range button { white-space: nowrap; padding-inline: var(--close); }
+  .overview fieldset.range { inline-size: 100%; min-inline-size: 0; box-sizing: border-box; display: flex; }
+  .overview .range button { flex: 1 0 auto; padding-inline: var(--close); }
 }
 @container overview-controls (max-width: 21rem) {
+  .overview fieldset.range { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .overview .customize { justify-content: center; min-inline-size: 2.75rem; min-block-size: 2.75rem; }
   .overview .customize-label { display: none; }
 }
@@ -429,8 +430,7 @@ html:has(.overview .chart summary:active) { overflow-anchor: none; }
   .overview .metric-quantity { white-space: normal; overflow-wrap: anywhere; }
 }
 @container overview-controls (max-width: 15rem) {
-  .overview fieldset.range { min-inline-size: 0; grid-template-columns: repeat(auto-fit, minmax(min(100%, 4.5rem), 1fr)); }
-  .overview .range button { white-space: normal; }
+  .overview fieldset.range { grid-template-columns: repeat(auto-fit, minmax(min(100%, 6rem), 1fr)); }
 }
 @container overview-controls (max-width: 12rem) {
   .overview .page-head h1 { grid-column: 1 / -1; }

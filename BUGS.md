@@ -1,5 +1,17 @@
 # Bugs
 
+## Fixed in 1.0.9
+
+### The phone menu and SmartGuard name took separate rows with a wider system font
+
+At 390 pixels and double text size, the menu and brand fitted on the first row with Noto Sans. With DejaVu Sans the brand dropped below the menu. The header now shares the remaining width between the menu padding and the surrounding gaps. The device status and account keep their own row below.
+
+Opening the status or account menu on the same phone exposed another problem. Each panel required more width than the phone provided. The panels now fit the window. On a narrow phone the navigation gives «Raumtemperatur» the full width of the link and places its icon above it when needed.
+
+### The period selector cut off «30 Tage» on a narrow phone
+
+At 320 pixels the overview tried to fit all four period buttons on one row. Only the first button reserved enough space for its label. The selector now uses two columns when space is tight and gives each label its full width on larger screens.
+
 ## Fixed in 1.0.8
 
 ### Device details could move Open settings during a click

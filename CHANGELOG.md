@@ -1,3 +1,7 @@
+- 2026-12-07 **1.0.9**
+    - on narrow phones the overview shows the four periods in two rows. Each button keeps its full label even with wider letters.
+    - with double text size on a phone, the menu stays beside the SmartGuard name. The navigation, device status and account panels fit the window, including the language selector.
+
 - 2026-12-07 **1.0.8**
     - the System page keeps Open settings beside its title, within reach while device details load. Data export is the first section below the title.
     - Data series and Table stay under the pointer when an hourly energy report arrives or a reading changes the height of a card above the chart. Releasing the control opens it on the first click.

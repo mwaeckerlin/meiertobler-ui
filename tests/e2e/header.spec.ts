@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect, type Locator, type Page } from '@playwright/test'
 import { chooseLanguage, chooseLevel, fake, loggedIn, navigation, openPage, reset, type Language, type Level } from './stack'
 import { contrastFindings } from './audit'
 
@@ -11,11 +11,15 @@ test('F30 overview title, recording source and period controls stay readable wit
   await expect(head.locator('.source')).toHaveAttribute('data-recorder', 'active')
   await page.evaluate(() => document.fonts.ready)
   const findings: string[] = []
+  const viewports = [320, 390, 430, 768, 960, 1024, 1280, 1440].map(width => ({ width, spaced: false }))
+  viewports.push({ width: 320, spaced: true }, { width: 390, spaced: true })
   for (const zoom of [100, 200]) {
     await page.evaluate(value => document.documentElement.style.setProperty('font-size', value + '%', 'important'), zoom)
-    for (const width of [320, 390, 430, 768, 960, 1024, 1280, 1440]) {
+    for (const { width, spaced } of viewports) {
       await page.setViewportSize({ width, height: 900 })
-      const result = await head.evaluate(head => {
+      const result = await head.evaluate((head, spaced) => {
+        const buttons = head.querySelectorAll<HTMLButtonElement>('fieldset.range button')
+        for (const button of buttons) button.style.letterSpacing = spaced ? '0.12em' : ''
         const title = head.querySelector('h1')!
         const source = head.querySelector('.source')!
         const period = head.querySelector('fieldset.range')!.getBoundingClientRect()
@@ -36,16 +40,18 @@ test('F30 overview title, recording source and period controls stay readable wit
             if (overlap(box, arrange)) conflicts.push(el.tagName + '/arrange')
           }
         }
-        for (const button of head.querySelectorAll('fieldset.range button')) {
+        for (const button of buttons) {
           const border = button.getBoundingClientRect()
-          if (textBoxes(button).some(box => box.left < border.left - 1 || box.right > border.right + 1)) {
-            conflicts.push('period label ' + button.textContent)
+          for (const box of textBoxes(button)) {
+            if (box.left < border.left - 1 || box.right > border.right + 1) {
+              conflicts.push(`period label ${button.textContent} (${box.width.toFixed(1)}px in ${border.width.toFixed(1)}px)`)
+            }
           }
         }
         if (overlap(period, arrange)) conflicts.push('period/arrange')
         return { conflicts, compact: title.getBoundingClientRect().bottom > period.top && arrange.top < period.bottom }
-      })
-      findings.push(...result.conflicts.map(pair => width + 'px, ' + zoom + '%, ' + pair))
+      }, spaced)
+      findings.push(...result.conflicts.map(pair => `${width}px, ${zoom}%${spaced ? ', increased letter spacing' : ''}, ${pair}`))
       if (width === 1440 && zoom === 100) expect(result.compact, 'the wide overview keeps its controls in one band').toBe(true)
     }
   }
@@ -354,6 +360,19 @@ test('F27 the account button shows the user name in one line and its symbol in t
   }
 })
 
+async function expectHeaderPanelFits (panel: Locator, view: string): Promise<void> {
+  await expect(panel).toBeVisible()
+  await expect.poll(() => panel.evaluate(content => {
+    const surface = content.closest('.popover') ?? content
+    const box = surface.getBoundingClientRect()
+    const viewport = document.documentElement.clientWidth
+    const errors = []
+    if (box.left < -1 || box.right > viewport + 1) errors.push(`panel [${box.left}, ${box.right}] in ${viewport}`)
+    if (surface.scrollWidth > surface.clientWidth + 1) errors.push(`content ${surface.scrollWidth} in ${surface.clientWidth}`)
+    return errors
+  }), { message: view }).toEqual([])
+}
+
 test('F27 double text size keeps the named menu beside the full brand and the status beside the account', async ({ page }) => {
   await loggedIn(page, 'live')
   const header = page.locator('header.top')
@@ -364,14 +383,21 @@ test('F27 double text size keeps the named menu beside the full brand and the st
     }
     await expect(header.locator(`.status[data-state="${state}"]`)).toBeVisible()
     await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
-    for (const width of [390, 320]) {
+    for (const [width, wideFont] of [[390, false], [320, false], [390, true], [375, true], [320, true]] as const) {
+      await page.evaluate(async useWideFont => {
+        const root = document.documentElement
+        root.style.fontFamily = useWideFont ? '"DejaVu Sans", sans-serif' : ''
+        root.style.scrollbarGutter = useWideFont ? 'stable' : ''
+        await document.fonts.ready
+      }, wideFont)
       const m = await widthOf(page, width)
       const first = m.parts.filter(p => ['menu-button', 'brand'].includes(p.name))
       const second = m.parts.filter(p => ['status-area', 'account'].includes(p.name))
       expect(first).toHaveLength(2)
       expect(second).toHaveLength(2)
-      expect(oneLine(first), `${width}px: menu and brand share a row`).toBe(true)
-      expect(oneLine(second), `${width}px: installation status and account share a row`).toBe(true)
+      const view = `${width}px, ${wideFont ? 'DejaVu Sans with scrollbar gutter' : 'system font'}`
+      expect(oneLine(first), `${view}: menu and brand share a row ${JSON.stringify(first)}`).toBe(true)
+      expect(oneLine(second), `${view}: installation status and account share a row ${JSON.stringify(second)}`).toBe(true)
       expect(Math.max(...first.map(p => p.bottom))).toBeLessThanOrEqual(Math.min(...second.map(p => p.top)) + 0.5)
       for (const part of [...first, ...second]) {
         expect(part.left).toBeGreaterThanOrEqual(m.header.left - 0.5)
@@ -382,15 +408,39 @@ test('F27 double text size keeps the named menu beside the full brand and the st
       await expect(header.locator('.menu-button > .label')).toBeVisible()
       await expect(header.locator('.brand .name')).toBeVisible()
       for (const chip of m.chips) expect(chip.overflow, chip.name).toBeLessThanOrEqual(1)
+      if (width === 320 || (width === 390 && wideFont)) {
+        await header.getByRole('button', { name: 'Menü', exact: true }).click()
+        const menu = navigation(page)
+        await expectHeaderPanelFits(menu, view + ' navigation')
+        for (const name of ['Übersicht', 'Raumtemperatur']) {
+          const label = menu.getByRole('link', { name, exact: true }).locator('.label')
+          await expect(label).toBeVisible()
+          const lines = await label.evaluate(el => {
+            const range = document.createRange()
+            range.selectNodeContents(el)
+            return new Set(Array.from(range.getClientRects(), line => Math.round(line.top))).size
+          })
+          expect(lines, view + ' ' + name).toBe(1)
+        }
+        const last = menu.getByRole('link').last()
+        await last.click({ trial: true })
+        await expect(last).toBeInViewport()
+        expect(await menu.evaluate(el => el.scrollTop), view + ' scroll to the final link').toBeGreaterThan(0)
+        await page.keyboard.press('Escape')
+        await header.locator('.status').click()
+        await expectHeaderPanelFits(header.locator('.status-panel'), view + ' installation status')
+        await page.keyboard.press('Escape')
+        await header.locator('.account-button').click()
+        const account = header.locator('.account-panel')
+        await expectHeaderPanelFits(account, view + ' account')
+        await expect(account.locator('.account-name')).toContainText('installer')
+        const language = account.getByRole('combobox')
+        await language.selectOption('fr')
+        await expect(page.locator('html')).toHaveAttribute('lang', 'fr')
+        await language.selectOption('de')
+        await expect(page.locator('html')).toHaveAttribute('lang', 'de')
+        await page.keyboard.press('Escape')
+      }
     }
-    await header.getByRole('button', { name: 'Menü', exact: true }).click()
-    await expect(navigation(page).getByRole('link', { name: 'Übersicht', exact: true })).toBeVisible()
-    await page.keyboard.press('Escape')
-    await header.locator('.status').click()
-    await expect(header.locator('.status-panel')).toBeVisible()
-    await page.keyboard.press('Escape')
-    await header.locator('.account-button').click()
-    await expect(header.locator('.account-panel .account-name')).toContainText('installer')
-    await page.keyboard.press('Escape')
   }
 })
