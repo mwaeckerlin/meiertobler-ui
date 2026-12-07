@@ -1,67 +1,312 @@
 # meiertobler-ui
 
-Web interface for the Meier Tobler SmartGuard 2.0 heat pump controller: every datapoint of its local API read and written, with graphs of the history.
+Read your heat pump's temperatures and operating states, adjust its documented settings and follow changes over time. meiertobler-ui provides a local web interface for the Meier Tobler SmartGuard 2.0 controller, with validated writes, device read-back and an optional recorded history.
 
 ![Overview](doc/screenshots/overview.png)
 
-The SmartGuard 2.0 offers a local HTTPS API with 184 datapoints, but no interface of its own beyond the page that sets its login. meiertobler-ui is that interface: one container in the home network that logs in with the SmartGuard login, shows every value of the installation, changes every writable setting with validation and read-back, and records the history the device does not keep.
+The catalogue covers 184 datapoints from the manufacturer's local API documentation; 32 entries are documented as writable. The installed heat pump model and components determine which values the controller actually provides. The interface runs in one container on the home network. A PostgreSQL, MariaDB or MySQL database preserves measurements and setting changes that the controller does not keep.
 
-- [Features](FEATURES.md) · [Tests](TESTS.md) · [Architecture](ARCHITECTURE.md) · [Changelog](CHANGELOG.md) · [Bugs](BUGS.md) · [Security workarounds](SECURITY-WORKAROUNDS.md)
+[Features](FEATURES.md) · [Tests](TESTS.md) · [Architecture](ARCHITECTURE.md) · [Changelog](CHANGELOG.md) · [Bugs](BUGS.md) · [Security workarounds](SECURITY-WORKAROUNDS.md)
 
 ## Usage
+
+### Sign in and navigate
+
+Open the address supplied by the operator. In the sample installation this is `http://localhost:8467`. Sign in with the SmartGuard API username and password. If the operator enables OpenID Connect, Log in opens the identity provider instead. The interface has no separate local user account.
+
+A failed login keeps the entered username and password in the current form and names the reason. Sessions have no time limit by default. The operator can set an idle timeout, a maximum age or both. Automatic requests from an open page count as activity for the idle timeout. Sign out, a configured timeout, a server restart or a SmartGuard login refusal ends the session; the page explains why another login is needed.
+
+The header gives access to the pages, the installation status and your account. Choose how much detail to show:
+
+- Beginner shows Overview, Room temperature and Energy costs.
+- Standard is the default. It also shows System components, Changes, Errors and System.
+- Expert adds Settings to the navigation and shows specialist details.
+
+System components lists the components in use. On a phone, open Menu to reach the same pages; choosing a page or pressing Escape closes it. System also links to components not in use and every documented heat pump model.
+
+Open the status button to see fault reports, the SmartGuard connection, recording and electricity-grid signals. Active blocking and electricity-grid signals have separate buttons. The time on the button for the blocking signal identifies a recorded change or the first observation of an already active signal. The signal describes the controller's report; it does not establish whether the heat pump has physically stopped.
+
+When the current tariff template identifies Stadtwerk Winterthur, the status panel and the help for the blocking command and status also show the operator's published guidance, with links in the status panel. The operator says heat-pump curtailment is no longer necessary and announces the shutdown of its ripple-control service for 1 January 2028. Existing controls may remain in use until then. The indication comes from the selected tariff; it does not verify the physical network connection. The installation's actual blocking signal remains visible and authoritative, including after the announced date. Saving another tariff updates the indication immediately.
+
+Open your user name to choose Language or Display, open All settings or Sign out. The display levels change the amount of detail and the editors shown. Your access rights stay the same. A setting above your level has a button that switches to the required level.
+
+Language and Display are also in Settings; the login page has its own language choice. A saved language takes priority over the first supported browser language, with German as the fallback. Numbers and dates follow that language. Colours follow the browser's light or dark theme.
+
+<img src="doc/screenshots/phone.png" alt="Interface on a phone" width="320">
+
+### Overview and history
+
+Overview groups current values before the history:
+
+- Now shows the outdoor temperature and its lowest and highest recorded values for the selected period, hot water with its target temperature, today's estimated energy costs with the two largest consumers and yesterday's cost up to the same time. Each heat pump has a card with heating power, electrical power and coefficient of performance (COP).
+- Rooms has one card per circuit in use. It shows the desired room temperature, heating correction, current operating state and mode, and flow temperature. Adjust room temperature opens the adjustment for that circuit.
+- Electricity grid shows the reported blocking and grid signals.
+
+A fault banner appears while a fault is reported. Card values refresh at the recording interval.
+
+The charts show temperatures, electrical and heating power, COP, compressor running hours and starts per day, flow temperature against outdoor temperature, and operating states. COP is approximate because the device reports power in whole kilowatts.
+
+- The plot comes first. Use the pointer or touch a point to read a measurement. With keyboard focus on a line chart, use the arrow keys to step through the readings or Home and End for the first and last. Open **Data series** to show or hide individual lines. Their readings remain in the table.
+- Constant recorded values use dashed reference lines. A value far outside the measured range is named below the chart. Show all limits draws those references.
+- Room temperature targets are initially hidden from the circuit chart. Switch them on in Data series.
+- Two hot water sensors can share a line when at least 95% of their paired readings differ by no more than the configured threshold. The default difference is 0.5 kelvin, equal to a 0.5°C temperature difference. Show separately draws both sensors; their individual values remain in the tooltip and table.
+- Operating states with no recorded change are grouped below the timeline. Expand that group to see their names and values.
+
+To change your overview:
+
+1. Open Customize overview.
+2. Move, resize or hide cards with their controls. To build a chart, use **Find series** to look up a measurement by name, circuit, unit or datapoint number. Select up to four series with the same unit and choose **Add chart**.
+3. Save keeps the arrangement; Cancel discards the draft. A failed save keeps the draft so you can retry.
+
+With a database, your arrangement follows your sign-in to other devices. Without one, the browser keeps it locally. Restore default resets the overview and its chart choices for your current display level.
+
+| Choose which measurements to display | Build a chart for your overview |
+| --- | --- |
+| ![Data series with a switch beside each measurement](doc/screenshots/chart-settings.png) | ![The overview editor with the measurement search](doc/screenshots/overview-customize.png) |
 
 | Temperatures | Heating curve |
 | --- | --- |
 | ![Temperatures](doc/screenshots/temperatures.png) | ![Heating curve](doc/screenshots/heating-curve.png) |
-| **Compressor** | **Dark theme** |
+| Compressor | Dark theme |
 | ![Compressor](doc/screenshots/compressor.png) | ![Dark theme](doc/screenshots/overview-dark.png) |
-| **Parts** | **Write dialog** |
-| ![Parts](doc/screenshots/unit.png) | ![Write dialog](doc/screenshots/write.png) |
-| **Changes** | **Settings dialog** |
-| ![Changes](doc/screenshots/changes.png) | ![Settings dialog](doc/screenshots/settings.png) |
 
-**Phone**
+With recording enabled, choose 24 hours, 7 days, 30 days or 1 year. The source text says whether the chart uses individual readings or 15-minute averages. Without recording, the charts contain only readings collected since the page opened.
 
-<img src="doc/screenshots/phone.png" alt="Phone" width="320">
+Open **Table** below any chart to read its measurements and timestamps. On the state timeline, the table gives the start and end of each operating state.
 
-- **Login:** the SmartGuard login, or OpenID Connect
-- **Übersicht:** faults, current values, graphs
-- **Parts:** one page per part of the installation, every datapoint, writable ones editable with confirmation and read-back
-- **Änderungen:** every change of a setting with time, old and new value, user
-- **System:** identity, versions, configuration, settings dialog
-- **Languages:** German, English
+### Controller and system components
 
-## SmartGuard Login
+Open a controller or component page to read its configuration label, whether it is in use, and its datapoints. Readings, States and Settings group numbers, options or booleans, and writable settings. Every row shows the datapoint name and ID, its value and the documented range. Refresh all values reads them again.
 
-The SmartGuard opens its API only after a login is set (manufacturer document, pages 6 and 7): press the upper Wi-Fi button of the SmartGuard with a pin, join the Wi-Fi `SmartGuard_<GDI>` with the key on its QR label, open `http://192.168.8.1`, enter a username and a password of at least 12 characters with upper and lower case, digits and special characters at the bottom of the page and save it with the floppy symbol. This login is the one for meiertobler-ui.
+![System component](doc/screenshots/unit.png)
 
-## Operation
+The documented range describes the manufacturer's catalogue. The actual installation can omit a sensor or refuse a datapoint. A missing reading, an unavailable datapoint and a failed connection have different messages. A previous successful reading can remain visible with its age and actual read time when a later read fails; its age updates while the page stays open.
+
+### Datapoint help
+
+An information button beside a datapoint opens its explanation. The interface includes 83 help texts describing values, units, model-specific limits and chart relationships where those facts are known. At Beginner the help shows its first paragraph and More; at Expert it ends with the datapoint number, its page in the manufacturer's document and its data type. Close the text with Close, Escape or a click outside the popover.
+
+A documented writable range does not guarantee that every installed heat pump accepts that value. Read-only points stay read-only. The help links to related settings on the same component where they are available.
+
+### Change a device setting
+
+Select Edit beside a writable value to open its numeric field, option list or yes/no switch. If a higher display level is required, select Switch to ‹level› in the explanation to open the editor. Numeric fields accept a decimal point or comma and either the ordinary minus sign or `−`. Values remain subject to the documented type, range and options.
+
+1. Enter or select the new value, then select Save. An invalid value produces a reason and sends nothing.
+2. Check the confirmation, which names the datapoint and its previous and proposed values.
+3. Select Confirm to write, or Cancel to leave the device unchanged. Escape also cancels an open confirmation.
+4. Read the result. A confirmed write shows what the SmartGuard returned. A different read-back shows the actual device value. If read-back fails, the message says that the device accepted the write but its resulting value could not be read.
+
+![Write confirmation](doc/screenshots/write.png)
+
+Confirmation, validation errors and write results appear in a popover at Save. A rejected write reports its cause. A failed change-log entry is reported separately from the saved device value. When the change log is available, History beside the value opens that datapoint's entries. Its tooltip includes the time and user of the last recorded change, when one exists.
+
+### Room temperature
+
+Room temperature adjusts the room temperature setpoint of each heating/cooling circuit in use. Heating (5203) and cooling (5204) have separate corrections from −5 to +5K. Plus raises the desired temperature; minus lowers it. Select −0.5K or +0.5K to change the proposed value, then Apply to write it. The service validates the value and reads it back after writing. The result at Apply distinguishes a confirmed value, a different read-back, a failed read-back and a rejected write. With a database configured, the change log records the setting change and its user. The reported value remains separate from the value being edited.
+
+Room temperature responds slowly. It can take around a day before the effect of an adjustment becomes clear. The information button on an overview circuit card explains its reported states; the card also links to the circuit page and to Room temperature.
+
+### Changes
+
+Changes lists setting changes with their time, component or settings section, datapoint, previous and new values, and user. Entries are labelled Heating system for device settings or Local settings for settings of this interface. Filter by Type, Origin, Section and Datapoint; Newer and Older move between pages. A History link from a writable row opens the log with that datapoint selected.
+
+![Changes](doc/screenshots/changes.png)
+
+Device writes through this interface record the signed-in user, the sign-in method and whether read-back confirmed the request, returned a different value or failed. OpenID Connect entries include the identity provider's user identifier. Changes detected on the controller or through another application appear as `<external>`. Their time is the interval between the last reading of the old value and the first reading of the new value.
+
+The change log requires a database. Periodic detection of device changes also requires working recorder credentials. A server save of changed operating settings, energy settings or the personal view creates one Local settings entry under Settings. Show changes opens its list of previous and new values. Secret values are omitted; the entry records only that they changed. Browser-only preferences, unchanged saves and automatic view bookkeeping create no entry.
+
+### Energy costs
+
+Use Energy costs to estimate the electricity used by each heating/cooling circuit, hot water and the two immersion heaters, and the cost under your tariff. The table shows recorded and projected kWh and CHF, each consumer's share and the total. Two charts show energy and cost over time, with each consumer’s projected amount in that consumer’s colour, using a light fill and dashed outline. The charts stack positive amounts above zero and negative amounts, including credits, below zero. Their tables list both.
+
+![Energy costs](doc/screenshots/energy.png)
+
+Choose Day, Month, Year or Custom range. A day shows hours, a month shows days and a year shows months; Earlier and Later move by the selected day, month or year. Both dates of a custom range are included, and its chart interval follows its length. Dates and tariff windows use Swiss local time, including summer time.
+
+#### Understand the estimate
+
+The documented SmartGuard catalogue provides electrical power in whole kilowatts, rather than an energy meter reading. The calculation estimates energy from these recorded power values over time. Their limited precision and changes between readings affect the result. Each series uses the recorder interval and keepalive saved for its recording time. A recorded value holds until the next one if that arrives within their sum. While no following value has arrived, it can provisionally hold within that same allowance. If the allowance is exceeded, only the original recording interval counts and the rest is a gap. A missing value contributes no recorded energy. The coverage notice reports how much of the elapsed period has usable power data and how much is projected. Fixed fees still apply during gaps; the displayed total can therefore contain fixed fees without recorded consumption.
+
+The page projects elapsed time without usable power data, and the time from now to the end of the selected day, month, year or range, for each heat pump consumer where recordings from the last 365 days support a model. A few recorded minutes or hours already give a projection. Circuits follow the heating degree hours by a regression with a base load from 48 covered hours on. Where that is not possible, the circuits follow the recorded energy per heating degree hour, so summer months without heating degree hours get no heating. Hot water uses a weekly or daily profile when its slots have enough coverage. Otherwise each consumer uses its mean recorded power. An hour without a recorded outdoor temperature uses the 1991–2020 monthly mean of the MeteoSwiss station Aadorf/Tänikon. The immersion heaters and historical pool classifications are not projected. Fit intervals containing such an old classification are excluded as a whole; their amounts remain in historical reports. A day shows exactly the 24 hours up to now; any other date shows its calendar day.
+
+The page names the method of each consumer. With at least 48 covered hours for every projecting model, it can show a model-based estimate range for the total. The range describes the scatter around the models; it does not fully account for correlated changes over time, uncertainty in the fitted models or uncertainty in the climate means. Actual consumption can fall outside it. Projected energy uses the entered tariff of its quarter hour; the displayed costs depend on the tariff periods and price components entered in the settings.
+
+Assignment to a consumer follows operating states. It estimates which consumer used the electricity; it is not a separate meter reading for that consumer.
+
+An available heat pump status on models 1004 and 1008 takes priority. Heating and cooling go to a single circuit in the matching operating state. With several matching circuits, the energy remains under Heating (circuit unknown) or Cooling (circuit unknown). Hot water follows its reported status. A status without a circuit identifier, including the manufacturer's pool state, identifies no particular circuit. Defrosting retains the preceding assignment for at most one hour from its start; other states count as Unassigned.
+
+A single-circuit assignment requires current valid states for every relevant circuit: 0 means Standby, 1 Heating and 2 Cooling. Missing, stale and undocumented states keep energy unassigned.
+
+Without this status, the configured temperature-rise threshold estimates hot water preparation. Otherwise a single active heating/cooling circuit receives the energy. Several active circuits remain unassigned. A buffer tank can receive heat while a circuit is idle and supply a circuit while the heat pump is off. Operating states and temperatures therefore provide an assignment estimate. Individual heat meters would measure the water passing through each circuit and its flow/return temperature difference. The documented circuit datapoints provide no volume-flow measurement. Operating mode 1114 on Panasonic model 1007 remains a recorded numeric code.
+
+The table lists known circuits, hot water and the configured immersion heaters directly, followed by shared or indeterminate consumption where present. A circuit with no assigned energy shows Unassigned when common energy remains. Its energy and cost shares remain open; explicitly assigned fixed fees stay visible as fees, including without usable power readings or a projection model. The charts omit a false zero-consumption series for that circuit. Every consumer is counted once in the total. Historical rows retain their recorded amounts; an old pool classification appears as Unassigned (historical), with no new pool estimate or house/pool grouping. Retained estimates can still reflect earlier assignment methods where the original raw readings no longer support recalculation.
+
+Each immersion heater uses its recorded on-time multiplied by the constant power you enter from its rating plate. Without that power, the page reports its recorded on-time and excludes its energy and energy cost from the total. This estimate does not replace an electricity meter or the supplier's bill.
+
+#### Enter your tariff
+
+The tariffs and the assignment are in the Energy costs group of Settings (`/settings#energy`); Set tariff periods and assignment on the Energy costs page leads there, and the former address `/energy/settings` does too. Enter the price components shown on your bill in Rp./kWh, the fixed fees in CHF per month or year, and whether all amounts include value added tax.
+
+![Tariff settings](doc/screenshots/energy-settings.png)
+
+A tariff period applies from its Valid from date until the next one starts. Add a new tariff period for a price change; editing an existing tariff period also changes reports for its dates.
+
+For time before the first tariff period, the calculation assumes that period's prices and marks this assumption on the page. Without any tariff period the energy stays shown and its costs are marked incomplete.
+
+When a new 2026 tariff period is first filled from a template, its proposed date moves to 2026-01-01 if no other tariff period starts between that date and the proposed date. A date entered by hand stays unchanged.
+
+A single-rate tariff has one price at all times. For a dual-rate tariff, enter the high tariff windows by weekday in quarter hours; the low tariff applies outside those windows and all day on the dates you enter as Low tariff days. There is no automatic public holiday calendar. Use your supplier's actual rules. Fixed fees are spread over the days of their month or year: up to now as costs, after now as projected costs. Allocate them by each day's estimated energy shares, by fixed percentages adding up to 100, or leave them in a separate row. A day without energy leaves fixed fees unallocated when allocation follows energy shares.
+
+Choose Zürich, Genève, Basel, Lausanne, Bern, Winterthur, Luzern, St. Gallen, Lugano or Biel/Bienne, then the tariff, captioned like "KlimaBronze, dual-rate tariff". Choose the electricity product and single-rate or dual-rate tariff shown on your bill. Separate consumption for the high tariff and low tariff identifies a dual-rate tariff. Winterthur lists KlimaGold, KlimaSilber and KlimaBronze, the dual-rate tariff first; its single-rate tariff applies only with a meter that cannot distinguish tariff times (Winterthur tariff regulation, Art. 3 para. 2), and it counts holidays as normal tariff days. The 2026 [tariff inventory](crates/catalogue/tariffs-2026.json) records the supplier sources. Check the supplier, meter, annual consumption band and conditions against your own documents: Luzern has both ewl and CKW supply areas, and interruptible tariffs can require a separate meter and an eligible installation. The page displays the relevant supplier area, profile and product conditions. Applying a template fills only the current tariff period's price components, high tariff windows and whether prices include VAT; its name, date, VAT percentage and manually entered fixed fees stay unchanged. Templates add no fixed fees, whether monthly, annual, metering or capacity. Other supplies use manual entry.
+
+For each price component, confirm whether VAT applies. A template keeps a price component's tax treatment unconfirmed when its source does not establish it. For prices excluding VAT, the calculation initially treats that price component as taxable until you confirm its treatment, and the report identifies that assumption. Confirmed exempt price components receive no VAT addition. The tariff period's gross/net setting applies to all entered amounts; for net prices, its VAT percentage also applies to every fixed fee.
+
+Dynamic profiles fill their published fixed price components and identify prices to enter manually. CKW Home dynamic has a changing grid price. AIL Casa & PMI dinamica has changing energy and grid prices for four daily bands, published by 18:00 on the previous day. The interface calculates a single-rate or a dual-rate tariff; it does not automatically reproduce AIL's four changing daily prices. Complete and check the required manual prices against your actual tariff documents. The template's published minima and maxima are limits, not rates to apply.
+
+The settings identify prices the selected template explicitly requires you to enter manually and provide an add-line button for each missing line. These include dynamic energy/grid prices and the municipality-dependent concession levy in CKW Netz E, Netz ES and Home dynamic. A price component already included in another published line, such as SIG system services, is not an additional missing price. The cost report identifies an absent line and links to these settings; the consumer amounts and total are marked incomplete. They include only the entered price components and fixed fees. Adding an assigned price line starts it at zero; check and edit its displayed amount before saving. Zero and negative entered prices are valid. A line being present records an input, not verification against the supplier's tariff. The missing-price warning also applies to the cost chart for the affected tariff dates.
+
+The original imported price component names stay editable. A recognized name has an explanation in the selected language; translated display captions preserve its calculation and selection identity. Your manually changed name and entered prices remain stored as entered when you change language. Select a conditional option only when you meet its stated conditions. The selected template's conditional option keeps a separate association with its price line after you rename that line. Turning the option off removes that line; turning it on adds one line. Renaming an enabled line survives saving and reloading. A manual line with the same name stays separate from the option.
+
+For a tariff period saved before option associations were recorded, a previously renamed option line can remain when you disable the option. Check its saved price components and remove that old line manually where appropriate before enabling the option again.
+
+Set the temperature-rise threshold for estimated hot water preparation (default 3K/h), and the two immersion heater powers. Field help explains each setting. Save validates these values with the other settings and identifies invalid fields. Changed energy settings are included in the save's single Local settings entry in Changes. Users allowed to change operating settings may also change these settings; other signed-in users can read them. A database is required, and `SETTINGS_DIALOG=false` does not hide the energy settings.
+
+#### Keep historical estimates
+
+The recorder stores calculated quarter-hour energy without a retention limit. Those stored values remain after raw readings expire. Changing the temperature-rise threshold starts recalculation from the remaining raw data. A bucket keeps its stored values if the new data covers less time than its stored rows; buckets before the remaining raw history also stay unchanged. Coverage alone does not establish that every input for the new assignment is still available. Changing heater power or tariff prices changes the corresponding reports without recalculating the stored energy. Quarter hours stored by an earlier calculation are recalculated once at the next start where the raw recordings still cover them. Earlier assignments without sufficient raw recordings remain historical estimates. The page shows a notice while reassignment runs.
+
+### Errors
+
+Errors lists datapoints whose latest read failed, with the component, datapoint name and ID, cause and time. Its entries come from failed reads observed by the running service. Open the page again to load the current list. A later successful read of a datapoint removes its entry; restarting the service clears the list. Component-configuration failures appear on their corresponding pages.
+
+If the SmartGuard reports that this installation does not provide a datapoint (status 416), that row is hidden on the component page and its cause appears in Errors. That response alone does not identify why the datapoint is unavailable.
+
+### System
+
+System shows the controller's identity, hardware and software versions, identified heat pump model, recording state, recording interval and the latest sampling, settings-check and aggregation times. A failed recording round includes its cause.
+
+The component tables separate In use and Not in use. Their links open the component pages in both cases. Reload configuration refreshes the detected installation. Under All heat pump models, expand a model to reach its nine documented instances. These pages query the actual SmartGuard; a model listed in the document need not exist in the installation.
+
+Open settings leads to the operating settings. The Datapoints section states the catalogue counts and documented writability.
+
+### Export data
+
+Open **System → Export data**. Tick the areas you need and select **Download**. For a snapshot of the installation, select **Current readings**. Add **User configuration** to include your settings in the same file. **Time series**, **Log** and the optional CSV files require a history database.
+
+System shows the export phase and the number of completed readings or rows. Download stays disabled during preparation and transfer. You can leave the page and return to it in the same browser session. If your browser blocks the automatic download or the transfer stops, choose **Download file** to retrieve the prepared file. It stays available for an hour after preparation or the last transfer. Starting another export replaces it.
+
+![System showing the progress of a data export](doc/screenshots/export.png)
+
+The default download is one JSON file. Select **Time series** and **Include CSV files** to receive a ZIP archive with the same JSON file and five spreadsheet files, one per time-series table. The JSON header gives the export time, units and included tables. Each table lists its row count and time range.
+
+| Choice | Content |
+| --- | --- |
+| Current readings | Fresh reads of every readable catalogue point of the controller and discovered enabled parts. Includes raw JSON and response text with credentials redacted, interpreted values, per-request times and individual errors. The device identity and firmware/hardware/parameter version documents appear under `current.device`, each with its own times and error state. Labels, enablement and configuration failures are included in discovery. The separate `recorder_snapshot` keeps the earlier recorder round, age and stale flags. |
+| Time series | `history_raw`, `history_aggregate`, `energy_quarter`, `recorder_timing` and `history_meta`: every retained row, nothing thinned or interpolated, with the dictionary of the series and consumers |
+| Log | Retained change events in `change_log`, including user, origin, sign-in method and previous, new and requested values; device-setting observation intervals in the separate `settings_history` table |
+| User configuration | Saved operating settings, effective values and their sources, all energy settings and tariff periods, and your own saved display level and overview layout. Includes the browser's current language and, when stored locally, its display level and overview layout. Supplied browser settings appear under `browser_preferences`; when none are supplied, this field reports `source: "not_provided"`. |
+
+A `null` unit means that no unit is specified. For known datapoints this can mean a switch or option with no physical unit; for unknown catalogue series the unit is unavailable. Reading availability is recorded separately. A missing raw reading has a `null` value; its cause is not stored, so the export cannot distinguish a missing sensor from a failed read. Each `energy_quarter` row names its `amount_unit`: kWh for heat-pump consumers or hours switched on for electric heating elements. Times are UTC, with ISO 8601 text alongside seconds since 1970. CSV files use UTF-8 with a byte order mark, semicolon separators and decimal points; their rows and columns match the corresponding JSON tables. Exportable columns are explicitly listed. Recorder credentials, including their username, encrypted password and key, tokens and secret files are excluded. Archive entries are stored without compression.
+
+The service collects current readings once per export, before opening a database transaction. Reads share the configured device pacing with the recorder and can take a minute or longer on a large installation. They are sequential observations, with capture start/end and each request’s own times. A local missing or refused point remains in the file; a connection, certificate or timeout failure stops further requests and marks the remaining points `not_attempted`. A global discovery failure marks the current section as failed, with no fresh observations; the selected stored areas still download. An individual unit-configuration error remains in discovery. A refused device login invalidates the session and refuses the download. Schema version 3 separates these fresh observations from `recorder_snapshot`; schema version 2 exposed only that earlier recorder round. Raw JSON is retained with credential fields redacted; non-JSON response text and unstructured error bodies are omitted.
+
+Any signed-in user can export. The log identifies who changed each setting. For another user's overview, it records the change and keeps their personal arrangement private. The configuration section contains only your own saved view. A preparation failure appears on System with its cause. The browser receives the file only after the service finishes writing it.
+
+### Operating settings
+
+Settings starts with Language and Display. Standard and Expert also show Overview, with your customization count, Customize overview and Restore default. Each signed-in user changes his own view.
+
+At Beginner, choose Standard or Expert in Display to reach the operating and energy settings. The account menu's All settings link reaches this page at every level.
+
+Open System > Open settings, or All settings in the account menu, to change recording and settings-check intervals, retention, maximum chart points, the temperature difference allowed when combining hot water sensor curves, SmartGuard request timing or session timeouts. Each field shows the effective value and whether it comes from the dialog, an environment variable or the default. Its information button explains the purpose, format, range, default and when a change takes effect.
+
+![Operating settings](doc/screenshots/settings.png)
+
+Every change on this page, language, display level, Restore default, a field, a reset and the energy costs, first changes a draft; the bar below the groups shows Unsaved changes. Save stores the whole draft at once: either every change is stored or none, and each rejected field is named and marked beside its value while your entries stay. Cancel restores the stored values. Use environment variable marks the saved override for removal, so the variable applies after Save; Use default does the same when that variable is unset. Removing the recorder credentials stays a separate button. An empty retention or session-timeout field means no limit. Retention changes affect deletion at the next database maintenance. Setting bounds and permissions are described in the [operator reference](#operating-settings-reference).
+
+The page ends with the Energy costs group of the [tariffs and assignment](#enter-your-tariff), which the Save of the page stores with everything else and which stays when the dialog is disabled. The operator can disable this dialog. It also needs the history database and recording credentials. With OpenID Connect, a configured admin group limits who can change values; other signed-in users can view them.
+
+### Read failures
+
+A connection failure, timeout, certificate mismatch, rejected login and rejected value have distinct messages. Open the technical details for the underlying diagnostic when asking the operator for help. A failed read can show the last known value with its age and cause; it must not be read as a fresh measurement.
+
+The browser retries a GET once when it loses the connection before receiving an answer. It does not automatically repeat a write. Separately, the backend retries a device connection once after 500ms if the connection could not be established, including a DNS lookup failure. This also applies before a write, since no request reached the device. It does not repeat a write after an established connection drops. Recheck the reported result before submitting a setting again. If the SmartGuard no longer accepts the session's login, the interface returns to sign-in and states that reason.
+
+## Administration
+
+### Installation
+
+The sample needs Docker Engine with Compose and Node.js/npm. The SmartGuard must be reachable from the container by its full DNS name or IP address. A short name such as `meier-tobler` resolves only if Docker supplies the host's DNS search domain; use a name such as `meier-tobler.home.arpa` when needed.
+
+### SmartGuard login
+
+The controller needs an API username and password before meiertobler-ui can sign in. An existing API login can be used directly. To create one, use the controller's local setup page.
+
+#### Credentials
+
+| Access | Credentials |
+| --- | --- |
+| Controller setup Wi-Fi | The network key printed on the controller's QR label |
+| SmartGuard API and meiertobler-ui | A username and password saved on the controller; the password needs at least 12 characters, including uppercase and lowercase letters, digits and special characters |
+
+#### Setup connection
+
+A short press of the upper Wi-Fi button enables the controller's setup network; use a thin pin to reach the button. Connect a phone or laptop to `SmartGuard_<GDI>` using the key from the QR label. `<GDI>` is the SmartGuard ID shown on that label.
+
+#### API activation
+
+While connected to that Wi-Fi, open `http://192.168.8.1` in a browser. Enter the chosen API username and password in the credentials area at the bottom of the page, then save with the floppy-disk icon. The saved login enables API access and can be used to sign in to meiertobler-ui.
+
+The manufacturer's [SmartGuard – Netzwerk und Datenzugangspunkte](https://dokumente.meiertobler.ch/files/product-assets/90355/lvxlo.pdf), pages 6–7, specifies the controller's access requirements. The [datapoint catalogue](crates/catalogue/README.md) documents the source of the API data.
+
+### Start the sample
+
+Set the device address and certificate fingerprint, then start the service:
+
+```sh
+SMARTGUARD_URL='https://<SmartGuard-full-name-or-IP>' SMARTGUARD_CERT_SHA256='<fingerprint>' npm start
+```
+
+The sample starts the interface and MariaDB. Open `http://localhost:8467`; the startup log names the published address. `PUBLIC_URL` sets the browser-facing origin, and `PORT` and `BIND_ADDRESS` set the host mapping, defaulting to 8467 and 127.0.0.1. The service listens on 8080 inside the container.
+
+Sign in once with the SmartGuard account to enable recording. The service stores the username and encrypted password in the database and keeps the encryption key separately in its data volume. Recording then continues after signing out and after a restart. The sample preserves both volumes. Plain `http://` device access and HTTPS without a fingerprint are available for testing; production uses HTTPS with a verified fingerprint.
 
 ### Configuration
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `SMARTGUARD_URL` | `https://meier-tobler` | Address of the SmartGuard; only `https://` |
-| `SMARTGUARD_CA_FILE` | none | PEM file of the CA that issued the SmartGuard certificate (issuer CN=IssuingCADevices) |
-| `SMARTGUARD_CERT_SHA256` | none | SHA-256 fingerprint of the SmartGuard certificate, 64 hex digits, colons allowed |
-| `SMARTGUARD_TLS_NAME` | host of `SMARTGUARD_URL` | Name the certificate must carry as common name or DNS name when `SMARTGUARD_CA_FILE` is set; the real device carries `6151`, its global device ID |
+| `BIND_ADDRESS` | `127.0.0.1` | Host address used by the sample Compose port mapping |
+| `PORT` | `8467` | Host port mapped to the application's container port 8080 in the sample stack |
+| `SMARTGUARD_URL` | `https://meier-tobler` | Address of the SmartGuard, `https://` or `http://` |
+| `SMARTGUARD_CERT_SHA256` | none, optional | SHA-256 fingerprint of the SmartGuard certificate, 64 hex digits, colons allowed; set, only the certificate with this fingerprint is accepted, not set, every certificate is trusted; no effect over `http://` |
 | `SMARTGUARD_TIMEOUT` | `10s` | Timeout of every request to the SmartGuard |
 | `SMARTGUARD_MIN_GAP` | `250ms` | Minimum gap between two requests; the service sends one request at a time |
-| `SESSION_IDLE_TIMEOUT` | `30m` | A session ends after this time without a request |
-| `SESSION_MAX_AGE` | `12h` | A session ends this long after its login |
+| `SESSION_IDLE_TIMEOUT` | empty, without limit | A session ends after this time without a request, when a limit is set |
+| `SESSION_MAX_AGE` | empty, without limit | A session ends this long after its login, when a limit is set |
 | `LOGIN_RATE_LIMIT` | `10` | Login attempts allowed per client address within `LOGIN_RATE_WINDOW` |
 | `LOGIN_RATE_WINDOW` | `15m` | Window of the login rate limit |
 | `CLIENT_ADDRESS_HEADER` | none | Header that carries the client address behind a reverse proxy, for example `X-Forwarded-For`; without it the peer address counts |
 | `TRUSTED_PROXIES` | `1` | Number of reverse proxies that append to `CLIENT_ADDRESS_HEADER`; the service counts the entry this many places from the right, the first one a client cannot forge |
-| `HISTORY_MAX_POINTS` | `1000` | Most points per series in one history answer; longer series are averaged with their minimum and maximum kept |
+| `HISTORY_MAX_POINTS` | `1000` | Maximum points per series sent for one chart; groups are averaged with their minimum and maximum kept; this limit leaves stored measurements unchanged |
+| `CHART_TOGETHER_THRESHOLD` | `0.5` | Kelvin; a chart draws two hot water sensors as one line while they differ by at most this much on 95% of their paired readings |
 | `SMARTGUARD_USERNAME_FILE` | none | Secret file with the username the recorder logs in with |
 | `SMARTGUARD_PASSWORD_FILE` | none | Secret file with the password the recorder logs in with |
-| `DATABASE_URL` | none | History database: `postgres://user:password@host/database` or `mysql://user:password@host/database` (also `mariadb://`) |
-| `DATABASE_URL_FILE` | none | Secret file with the same address; set this or `DATABASE_URL` |
-| `DATABASE_PASSWORD_FILE` | none | Secret file with the database password, for an address without one; the service inserts it URL-encoded. An address that holds a password as well stops the start |
+| `MYSQL_HOST` | none; the sample uses `meiertobler-ui-db` | MariaDB or MySQL hostname, optionally followed by `:port`; enables the `MYSQL_*` settings |
+| `MYSQL_DATABASE` | `meiertobler` | MariaDB or MySQL database name |
+| `MYSQL_USER` | `meiertobler` | MariaDB or MySQL database account |
+| `MYSQL_PASSWORD` | none | Password for that database account; set this or `MYSQL_PASSWORD_FILE` |
+| `MYSQL_PASSWORD_FILE` | none | Secret file containing that database account's password |
+| `POSTGRES_HOST` | none | PostgreSQL hostname, optionally followed by `:port`; enables the `POSTGRES_*` settings |
+| `POSTGRES_DB` | `meiertobler` | PostgreSQL database name |
+| `POSTGRES_USER` | `meiertobler` | PostgreSQL database account |
+| `POSTGRES_PASSWORD` | none | Password for that database account; set this or `POSTGRES_PASSWORD_FILE` |
+| `POSTGRES_PASSWORD_FILE` | none | Secret file containing that database account's password |
+| `DATA_DIR` | `/data` | Persistent, writable directory containing `recorder.key`, the key for the stored recorder password |
 | `BASE_PATH` | `/` | Path prefix the service answers below, for example `/meiertobler/`; a reverse proxy passes it on without stripping it |
 | `SESSION_COOKIE_SECURE` | `true` | Whether the session cookie carries `Secure`; `false` only where the interface is served over plain HTTP |
-| `PUBLIC_URL` | none | Origin the browser uses, for example `https://swarm-01`, without a path; required with OpenID Connect |
+| `PUBLIC_URL` | none | Origin the browser uses, for example `https://swarm-01`, without a path; required with OpenID Connect; `npm start` sets it to the published address, which the start log names |
 | `OIDC_ISSUER_URL` | none | Issuer of OpenID Connect, for example `http://swarm-01/auth/application/o/meiertobler/`; when set, users sign in there and the SmartGuard login form is gone |
 | `OIDC_CLIENT_ID` | none | Client ID at the identity provider |
 | `OIDC_CLIENT_SECRET_FILE` | none | Secret file with the client secret |
@@ -69,61 +314,190 @@ The SmartGuard opens its API only after a login is set (manufacturer document, p
 | `OIDC_REQUIRED_GROUP` | none | Group the `groups` claim must contain, as a second check beside the policy of the identity provider |
 | `OIDC_JWKS_FILE` | none | File with the signing keys of the provider (its JWKS document); when set, ID tokens are checked against these keys instead of the keys read from `jwks_uri` |
 | `OIDC_ADMIN_GROUP` | none | Group whose members may change the settings dialog; without it every signed-in user may |
-| `RECORDER_INTERVAL` | `60s` | Interval of the recorder; also the refresh of the overview |
+| `RECORDER_INTERVAL` | `60s` | Interval of device reads; also the refresh of the overview |
+| `RECORDER_KEEPALIVE` | `15m` | Controls repeat storage of unchanged readings; reads still follow `RECORDER_INTERVAL` |
 | `SETTINGS_INTERVAL` | `15m` | Interval in which the recorder reads every writable datapoint for the change log |
 | `RECORDER_RAW_RETENTION` | empty, without limit | How long every sample is kept |
 | `RECORDER_AGGREGATE_RETENTION` | empty, without limit | How long the 15-minute minimum, average and maximum are kept |
 | `CHANGES_RETENTION` | empty, without limit | How long the settings history and the change log are kept |
+| `EXPORT_MAX_BODY_BYTES` | `16777216` (16MB) | Maximum export request body in bytes. Locally stored overview settings travel in this body; larger requests are rejected with the configured limit |
 | `SETTINGS_DIALOG` | `true` | Whether the settings dialog is on; `false` hides it, refuses changes and ignores its stored values, so only the variables apply |
+| `METRICS_PORT` | empty, no metrics | Port inside the container on which the service answers `GET /metrics` for Prometheus; the port reserved for it is `8619`; 1 to 65535 other than 8080; see [Monitoring](#monitoring) |
+| `METRICS_TOKEN_FILE` | `/run/secrets/meiertobler_ui_metrics_token` | Secret file with the bearer token `/metrics` requires; read only with `METRICS_PORT` set, and then a missing, empty or unreadable file, or a token with a space or a character outside printable ASCII, prevents startup |
 | `RUST_LOG` | `info` | Log level |
 
-Durations are written `250ms`, `10s`, `30m`, `12h`, `30d` or `10y`. The service listens on port 8080 in its container. At least one of `SMARTGUARD_CA_FILE` and `SMARTGUARD_CERT_SHA256` is required; without them the service does not start and names both.
+Durations are written `250ms`, `10s`, `30m`, `12h`, `30d` or `10y`. The service listens on port 8080 in its container, and with `METRICS_PORT` set also on that port for `/metrics`. In production use `https://` with `SMARTGUARD_CERT_SHA256` set, so the certificate is checked against it; `http://`, and `https://` without the fingerprint, are meant for testing. [Device certificate](#device-certificate) explains how to read the fingerprint.
 
-### Settings Dialog
+Configure one database through `MYSQL_HOST` and its settings or `POSTGRES_HOST` and its settings. The host settings require either the corresponding password variable or its secret file. Setting both database hosts or both password forms prevents startup. The sample uses the `MYSQL_*` settings for its MariaDB.
 
-«System» › «Einstellungen öffnen» changes these settings while the service runs: `RECORDER_INTERVAL`, `SETTINGS_INTERVAL`, `RECORDER_RAW_RETENTION`, `RECORDER_AGGREGATE_RETENTION`, `CHANGES_RETENTION`, `HISTORY_MAX_POINTS`, `SMARTGUARD_MIN_GAP`, `SMARTGUARD_TIMEOUT`, `SESSION_IDLE_TIMEOUT` and `SESSION_MAX_AGE`. A value from the dialog takes precedence over its variable, the variable over the default. The dialog shows for each setting the value in effect and where it comes from, checks a new value like the variable, puts it into effect at once, and «Auf Variable zurücksetzen» lets the variable apply again, or «Auf Vorgabe zurücksetzen» the default where no variable is set. The values live in the history database, so the dialog is off without one; `SETTINGS_DIALOG=false` switches it off as well. Addresses, secrets, the certificate trust, OpenID Connect, `BASE_PATH`, `SESSION_COOKIE_SECURE`, `TRUSTED_PROXIES` and the login rate limit stay with their variables. With the SmartGuard login every logged-in user may change the settings; with OpenID Connect the members of `OIDC_ADMIN_GROUP`, or every signed-in user when it is not set. Every change enters the change log with its user.
+For an existing deployment, replace `DATABASE_URL`, `DATABASE_URL_FILE` and `DATABASE_PASSWORD_FILE` with the named settings above. These three old variables now prevent startup with a message naming the replacement settings; they are not ignored. For example, a PostgreSQL address becomes `POSTGRES_HOST`, `POSTGRES_DB`, `POSTGRES_USER` and `POSTGRES_PASSWORD_FILE`.
 
-Every operating setting, from the dialog or from its variable, stays within bounds that keep the service usable; a value outside them is refused with its reason, and the service does not start with such a variable:
+For SmartGuard credentials, use the first successful interface sign-in or configure both `SMARTGUARD_USERNAME_FILE` and `SMARTGUARD_PASSWORD_FILE` as Docker secrets. Configured files take precedence over stored recorder credentials. The old direct variables `SMARTGUARD_USERNAME` and `SMARTGUARD_PASSWORD` now prevent startup and name these two supported alternatives.
 
-| Setting | Bounds | Why |
-| --- | --- | --- |
-| `RECORDER_INTERVAL`, `SETTINGS_INTERVAL` | 1s to 1d | a shorter interval keeps the device busy, a longer one records nothing useful |
-| `RECORDER_RAW_RETENTION`, `RECORDER_AGGREGATE_RETENTION`, `CHANGES_RETENTION` | empty (without limit), or at least 1d | a shorter retention erases the history and the change log, including who changed what |
-| `SMARTGUARD_TIMEOUT` | 1s to 5m | a shorter timeout fails every request, a longer one leaves the user waiting |
-| `SMARTGUARD_MIN_GAP` | 0s to 60s | a longer gap stops every request to the device, the login included |
-| `SESSION_IDLE_TIMEOUT`, `SESSION_MAX_AGE` | at least 1m, and `SESSION_MAX_AGE` not below `SESSION_IDLE_TIMEOUT` | a shorter session ends at its next request, so nobody could sign in |
-| `HISTORY_MAX_POINTS` | 10 to 100000 | fewer points show no curve, more slow the browser down |
+### Operating settings reference
 
-A changed request gap applies at once, also to a request that waits out the old one.
+System > Open settings changes these settings at runtime: `RECORDER_INTERVAL`, `RECORDER_KEEPALIVE`, `SETTINGS_INTERVAL`, `RECORDER_RAW_RETENTION`, `RECORDER_AGGREGATE_RETENTION`, `CHANGES_RETENTION`, `HISTORY_MAX_POINTS`, `CHART_TOGETHER_THRESHOLD`, `SMARTGUARD_MIN_GAP`, `SMARTGUARD_TIMEOUT`, `SESSION_IDLE_TIMEOUT` and `SESSION_MAX_AGE`.
 
-One instance of the service writes to one database. The service keeps a write and the reading of the settings apart within its own process; two instances on the same database could log the same change twice or attribute it to nobody.
+Saved overrides take precedence over environment variables, which take precedence over defaults. Each field shows its effective value and source. Save validates all requested server changes together and applies them after the database transaction succeeds. An invalid value leaves all requested changes unsaved. Use environment variable and Use default mark the override for removal on the next Save. `POST /api/settings` handles the combined save; the individual operating, energy and view endpoints use the same validation and persistence path.
 
-### Change Log
+The history database stores operating overrides even when recorder credentials are not yet available. `SETTINGS_DIALOG=false` disables operating-setting changes and ignores saved operating overrides. Personal preferences and energy settings remain available. Addresses, secrets, certificate trust, OpenID Connect, `BASE_PATH`, `SESSION_COOKIE_SECURE`, `TRUSTED_PROXIES` and the login rate limit remain environment settings.
 
-«Änderungen» lists every change of a setting, newest first: the time, the part, the datapoint, the old and the new value, and the user. A write through this interface enters the log with the user who wrote it (the SmartGuard username, or `preferred_username` or `email` from OpenID Connect): with the written value once its read-back confirms it, with the value the device reports where that differs from the value sent, or with the value sent and the note that the read-back failed. Right before the write the service reads the current value from the device, so a change made elsewhere since the last read of the settings enters the log first and the write names the value it really replaces. Every `SETTINGS_INTERVAL` the recorder reads every writable datapoint of the controller and of every part in use and stores each value with the time of its read; a value that differs from the last stored one enters the log as «extern», with the span between the last read of the old value and the first read of the new one. The log needs the history database and the recorder login, like the history.
+Every user signed in with the SmartGuard login may change operating settings. With OpenID Connect, `OIDC_ADMIN_GROUP` limits changes to its members; without that group setting, every signed-in user may change them. The change history records each change with its user.
 
-The history is recorded only when both a database (`DATABASE_URL` or `DATABASE_URL_FILE`) and the recorder login (`SMARTGUARD_USERNAME_FILE` and `SMARTGUARD_PASSWORD_FILE`) are set. Without them the graphs show the values read since the page opened. The default interval of 60 seconds leaves room: one round reads about 40 datapoints on an installation like the measured one (37 with two circuits, the buffers and one heat pump), which takes about 10 seconds at the gap of 250 milliseconds, and the requests of the browsers queue behind it.
+The same validation applies to dialog values and environment variables:
+
+| Setting | Accepted values |
+| --- | --- |
+| `RECORDER_INTERVAL`, `SETTINGS_INTERVAL` | 1s to 1d |
+| `RECORDER_KEEPALIVE` | 1m to 1d |
+| `RECORDER_RAW_RETENTION`, `RECORDER_AGGREGATE_RETENTION`, `CHANGES_RETENTION` | empty for unlimited retention, or 1d to 1000y |
+| `SMARTGUARD_TIMEOUT` | 1s to 5m |
+| `SMARTGUARD_MIN_GAP` | 0s to 60s |
+| `SESSION_IDLE_TIMEOUT`, `SESSION_MAX_AGE` | empty for no limit, or 1m to 1000y; an environment variable may be as short as 1s, so the tests produce an expired session in seconds, and the settings dialog keeps 1m; when both are set, maximum age must be at least the idle timeout |
+| `HISTORY_MAX_POINTS` | an integer from 10 to 100000 |
+| `CHART_TOGETHER_THRESHOLD` | a decimal from 0 to 5, with a point or a comma |
+
+An invalid environment value prevents startup and names its reason. At startup, invalid saved overrides are ignored with a server-log warning, while valid overrides continue to apply. Changing the request gap also wakes a request waiting for the previous gap and applies the new value. New session limits apply to existing sessions from their next request. An empty session-limit environment variable uses the unlimited default, unless a saved dialog value takes precedence.
+
+### Recording and change detection
+
+The recorder reads every documented readable datapoint of the controller and active parts, including settings, using `RECORDER_INTERVAL` (default 60s). Catalogue changes automatically update this selection. The request gap, device response times and concurrent reads determine the time a round takes; the interval does not guarantee its duration. It stores the first value, changed values, missing-value transitions and repeat values when required by `RECORDER_KEEPALIVE` (default 15m). The repeat decision runs on actual recording rounds and accounts for their spacing; it can store a value early. A long recording interval can also leave more than the keepalive duration between saved values. Changing the interval or keepalive starts a new timing record and stores all series on the next successful recording round. Restart compares new readings with the latest saved values. Newly included datapoints acquire history from their first read; existing recorded data remains available.
+
+For Panasonic Aquarea (model 1007), recording includes datapoint 1114 «Heizen/Kühlen/Warmwasser (Betriebsmodus)». Its original numeric value is preserved. The manufacturer's catalogue gives no code list, so the value is not assigned a heating mode or used to divide energy consumption.
+
+Charts reconstruct unchanged values using the timing recorded with them. This reconstruction adds no device measurements. The history uses time-weighted 15-minute averages and retains minimum and maximum values. Each series uses the recorder interval and keepalive saved for its recording time. A recorded value holds until the next one if that arrives within their sum. While no following value has arrived, it can provisionally hold within that same allowance. If the allowance is exceeded, only the original recording interval counts and the rest is a gap. A missing value contributes no energy.
+
+Database maintenance becomes due hourly and starts at the next recording round; a long recording interval can delay it. Maintenance computes closed aggregate buckets and applies configured retention. Before deleting raw readings it stores the energy that can be finalized and retains the samples still needed for open buckets and assignment. A calculation failure or occupied calculation lock leaves raw readings in place for a later maintenance. Stored energy estimates have no retention limit. Changing retention takes effect at a later maintenance, rather than at a guaranteed wall-clock deadline.
+
+Changes lists setting changes newest first, with their time, component, datapoint, previous and new values, and user. Device writes record the SmartGuard username or the OpenID Connect name, chosen from `preferred_username`, then `email`, then `sub`, together with the sign-in method. OpenID Connect entries also include the subject identifier. A successful read-back records the reported value, including any difference from the request. A failed read-back records the requested value and the failure status.
+
+Immediately before writing, the service reads the current device value. A change made elsewhere since the last settings check enters the log first, so the new entry identifies the value the write actually replaces. When a settings check is due, the recorder checks every writable datapoint of the controller and each component in use after a recording round. `SETTINGS_INTERVAL` sets this check interval; a long recorder interval can delay the next check. A difference from its previous sample creates an external entry, with the interval between the last old reading and the first new one. This log needs the history database and recording credentials.
+
+Recording needs a configured history database and SmartGuard credentials. Without configured credentials, the first successful SmartGuard sign-in supplies the recorder. The database stores the username and an encrypted password; `DATA_DIR/recorder.key` holds the separate encryption key. Later sign-ins leave usable recording credentials unchanged. If the SmartGuard rejects the stored credentials, recording pauses until a successful sign-in replaces them. Logging out, expiry of an interface session and a refused interface sign-in leave usable recorder credentials and recording unchanged.
+
+System > Open settings shows which credentials the recorder uses. Delete stored credentials removes the saved login. The current recording round may finish; afterwards, the recorder waits for the next successful SmartGuard sign-in. Users allowed to change operating settings may use this action. Adoption, replacement and removal enter the change history with the old and new usernames; storing credentials also records that the password changed, without its value. Operator-configured credentials take precedence and are preserved by this action.
+
+On first use, the data directory must allow the service to create its key file. Later starts must be able to read that same key. Without a usable key, the server logs the reason and cannot adopt or load stored credentials. The history database can still open.
+
+A successful interface sign-in can still open the overview when its recording credentials cannot be saved. System and the settings page then explain the storage problem: a missing data directory, a key file that could not be created or written, an invalid or unreadable key file, or a failed database save. Fixing the key storage requires a service restart; a later successful SmartGuard sign-in can then supply recording credentials. System also shows the time of the last completed recording round.
+
+Without a configured database, graphs contain only readings collected since the page opened. An earlier measurement on an installation with two circuits, buffers and one heat pump counted 37 datapoints and roughly 10s per round with the default 250ms request gap. The actual number of reads depends on the parts and series being recorded. Browser requests share the same queue. The default recording interval is 60s.
+
+### Stop, backup and logs
+
+The sample stores its database in the named `db-data` volume at `/var/lib/mysql` and the recording encryption key in the `data` volume at `/data`. `npm stop`, restarting and rebuilding preserve both volumes. `docker compose down -v` deletes both. Back up the database and `DATA_DIR/recorder.key` before removing them. Keep the key backup protected and separate from the database backup. Restoring both lets the service reuse the stored recorder login; without the matching key, sign in again to store new credentials.
+
+For the sample's fixed development database credentials:
+
+```sh
+docker compose exec meiertobler-ui-db mariadb-dump -umeiertobler -pmeiertobler meiertobler > meiertobler-backup.sql
+```
+
+Production uses its configured database account and secrets. The service creates its tables at startup. Run one service instance per history database; its settings lock applies within that process.
+
+```sh
+docker compose ps
+docker compose logs meiertobler-ui meiertobler-ui-db
+npm stop
+```
+
+The startup log reports the public address, recording status and certificate policy. System shows the latest recorder outcome and times. `RUST_LOG` selects the log level.
 
 ### OpenID Connect
 
-With `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET_FILE` and `PUBLIC_URL` set, users sign in through the identity provider with the authorization code flow and PKCE; the service checks state, nonce, issuer, audience and the signature of the ID token against the keys of the provider. The SmartGuard login form disappears, and the service talks to the device with its own login from `SMARTGUARD_USERNAME_FILE` and `SMARTGUARD_PASSWORD_FILE`, which are then required. The redirect URI to register at the provider is `PUBLIC_URL` + `BASE_PATH` + `auth/callback`, for example `http://swarm-01/meiertobler/auth/callback`. An issuer over plain HTTP is accepted, for an identity provider inside a closed network.
+Set `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET_FILE` and `PUBLIC_URL` to enable sign-in through the identity provider with the authorization code flow and PKCE. The service checks state, nonce, issuer, audience and the ID token's signature against the provider's keys. This replaces the SmartGuard login form. The service then requires its own SmartGuard username and password through `SMARTGUARD_USERNAME_FILE` and `SMARTGUARD_PASSWORD_FILE`. The identity-provider sign-in does not supply SmartGuard credentials.
 
-In Authentik: create an OAuth2/OpenID provider (confidential client, signing key set, the scopes `openid`, `profile` with the `groups` claim, `email`), an application with it, and bind the group that may enter (for example «Home») to the application. `OIDC_REQUIRED_GROUP` repeats that check in the service. «Abmelden» ends the session of the service and then opens the `end_session_endpoint` of the provider.
+Register `PUBLIC_URL` + `BASE_PATH` + `auth/callback` as the redirect URI, for example `http://swarm-01/meiertobler/auth/callback`. A plain-HTTP issuer is accepted; its [security implications](#security-trade-offs) require a trusted network.
 
-### Device Certificate
+In Authentik, create an OAuth2/OpenID provider with a confidential client, a signing key, and the scopes `openid`, `profile` with the `groups` claim, and `email`. Create an application for that provider and bind the permitted group, for example "Home", to the application. `OIDC_REQUIRED_GROUP` repeats that check in the service. Sign out ends the service session and then opens the provider's `end_session_endpoint`.
 
-The SmartGuard answers only HTTPS (TLS 1.3) with a certificate from a private CA (C=CH, O=MeierTobler, CN=6151, issuer CN=IssuingCADevices). The certificate names the device only in its common name, so a check against the address `meier-tobler` alone would fail. The service therefore offers two checks, alone or together:
+### Monitoring
 
-- **Fingerprint** (`SMARTGUARD_CERT_SHA256`): the certificate must be exactly this one. The check needs no name and ends when the device gets a new certificate.
-- **CA** (`SMARTGUARD_CA_FILE` with `SMARTGUARD_TLS_NAME=6151`): the certificate must be signed by the CA and carry the name. It survives a new certificate of the same CA.
+With `METRICS_PORT` set, a Prometheus server reads the state of the heating from `GET /metrics` on that port. Its alert rules decide when the heating is not right, its Alertmanager sends the messages, for example to Telegram, and Grafana shows the values. The service sends no alarm itself; a threshold such as a deviation of more than 2°C is part of the alert rules of the monitoring deployment.
+
+- The second listener serves `/metrics` at the root of `METRICS_PORT`, outside `BASE_PATH`, and answers 404 for every other path. Port 8080 has no metrics route, so a reverse proxy that publishes the interface does not publish the metrics.
+- Every request needs `Authorization: Bearer <token>` with the token of `METRICS_TOKEN_FILE`. Without it, or with another token, the answer is 401. The service compares the token in constant time and writes it to no log.
+- A scrape sends no request to the SmartGuard. The values come from the last recorder round and change at `RECORDER_INTERVAL`, so a scrape interval equal to it is enough. The recorder runs only with a database and a recorder login; without them `/metrics` holds the service values only, with `meiertobler_recorder_login_usable 0`.
+- Monitoring uses the complete existing recorder round, including the controller fault inputs 1004 to 1006 and the heat pump datapoints 1024, 1026, 1028 and 1137 where the model has them. Enabling it adds no device reads. The missing-sensor flags cover the established monitoring inputs; additional catalogue points remain available in the full recording and export.
+
+The service with the metrics and the token as a Docker secret at the default path of `METRICS_TOKEN_FILE`:
+
+```yaml
+services:
+  meiertobler-ui:
+    environment:
+      METRICS_PORT: "8619"
+    secrets: [meiertobler_ui_metrics_token]
+secrets:
+  meiertobler_ui_metrics_token:
+    file: secrets/meiertobler_ui_metrics_token
+```
+
+The scrape job of Prometheus, with the same token in its own secret file:
+
+```yaml
+scrape_configs:
+  - job_name: meiertobler-ui
+    scrape_interval: 60s
+    authorization:
+      type: Bearer
+      credentials_file: /run/secrets/meiertobler_ui_metrics_token
+    static_configs:
+      - targets: ["meiertobler-ui:8619"]
+```
+
+The names carry the prefix `meiertobler_` and their unit. `circuit` is `50`, `60` or `70` for the circuits 1/1 to 1/3, `hot_water`, `heating_buffer`, `cooling_buffer` or `heat_pump_<n>`; `heat_pump` is the instance number of a heat pump. A value the installation does not offer, whose last read failed or whose sensor reads −273.15 has no sample, so Prometheus sees it as absent and never as an old value.
+
+| Metric | Value |
+| --- | --- |
+| `meiertobler_ui_build_info{version}` | 1, with the version of the interface |
+| `meiertobler_device_reachable` | 1 when the SmartGuard answered the last round, 0 after no connection, a timeout or a certificate failure |
+| `meiertobler_last_successful_poll_timestamp_seconds` | Unix time of the last round whose device reads succeeded |
+| `meiertobler_poll_errors_total{reason}` | failed device reads of the sampling rounds and discoveries of the recorder by `unreachable`, `timeout`, `tls`, `unauthorized`, `http` or `invalid_response`; status 416 counts as none, the settings rounds are not counted |
+| `meiertobler_recorder_last_write_timestamp_seconds` | Unix time of the last round the database accepted |
+| `meiertobler_recorder_interval_seconds` | the recorder interval in effect |
+| `meiertobler_recorder_login_usable` | 1 while the recorder has a login it can read with |
+| `meiertobler_recorder_errors_total{source}` | failed recorder rounds by `device` or `database` |
+| `meiertobler_outdoor_celsius` | outdoor temperature, controller 1115 |
+| `meiertobler_flow_celsius{circuit}` | flow of a circuit (1001) or condenser outlet of a heat pump (1009) |
+| `meiertobler_return_celsius{circuit}` | return of a circuit (1002) or condenser inlet of a heat pump (1008) |
+| `meiertobler_actual_celsius{circuit}` | hot water (3/1 1001 where that part is in use, else 1021 of the heat pump), heating buffer (2/1 1001), cooling buffer (4/1 1001), heat pump condenser outlet (1009) |
+| `meiertobler_setpoint_celsius{circuit}` | hot water (1137 on model 1009, else 1131) and heat pump (1026 for heating or 1028 for cooling as its operating mode 1024 says; model 1007 has 1026 only) |
+| `meiertobler_room_setpoint_celsius{circuit,mode}` | room temperature setpoint of a circuit for `heating` (5201) and `cooling` (5202) |
+| `meiertobler_flow_limit_celsius{circuit,limit}` | flow limits of a circuit: `design` 5222, `min_normal` 5223, `max` 5224, `min_reduced` 5225 |
+| `meiertobler_circuit_mode{circuit,mode}` | 5003, one sample each for `standby`, `heating` and `cooling`, 1 for the current state |
+| `meiertobler_heat_pump_status{heat_pump,status}` | 1154 on models 1004 and 1008, one sample each for `off`, `heating`, `pool`, `hot_water`, `cooling`, `defrost`, `flow_monitoring`, `delay` and `lock` |
+| `meiertobler_defrost_active{heat_pump}` | 1 while 1154 reads 10, models 1004 and 1008 |
+| `meiertobler_defrosts_total{heat_pump}` | defrosts seen between two rounds since the start of the service, models 1004 and 1008 |
+| `meiertobler_evu_lock` | utility lock 2053 |
+| `meiertobler_smart_grid_state{state}` | 2703, one sample each for `none`, `normal`, `push`, `eco` and `forced` |
+| `meiertobler_controller_mode{mode}` | 1106, one sample each for `auto`, `manual` and `emergency`; absent where the SmartGuard refuses 1106 |
+| `meiertobler_device_error{source,code,text}` | 1 while a fault input of the controller (`source="controller"`, `code` 1004 to 1006, `text` the name of the datapoint) or the alarm 1168 of a heat pump (`source="heat_pump_<n>"`, `code` the alarm number, `text="Alarm"`) is active |
+| `meiertobler_heat_pump_alarm_code{heat_pump}` | 1168, 0 for no alarm; model 1003 has none |
+| `meiertobler_device_errors_known` | 1 when every fault input and heat pump alarm answered in the last round, 0 otherwise and after a failed round |
+| `meiertobler_reading_missing{unit,datapoint}` | for each monitoring input: 1 when it returned −273.15 or `null`, 0 when it returned a value; failed reads have no sample |
+| `meiertobler_compressor_starts_total{heat_pump}` | 1038, or 1039 + 1040 × 10000; not on models 1004, 1005 and 1008 |
+| `meiertobler_compressor_running_seconds_total{heat_pump}` | compressor hours times 3600, in steps of one hour |
+| `meiertobler_electrical_power_watts{heat_pump}` | 1049 times 1000, in steps of 1000W |
+| `meiertobler_heating_power_watts{heat_pump}` | 1050 times 1000, in steps of 1000W |
+
+The SmartGuard provides no room temperature, no flow setpoint of a circuit, no compressor on/off state and no energy counter, so `/metrics` offers none of them. `tests/fixtures/metrics-exposition.txt` holds the answer of a round against the fake SmartGuard with heat pump model 1007, `tests/fixtures/metrics-exposition-1004.txt` one with model 1004, for the rule tests of the monitoring deployment. `npm run test:e2e` writes them again as `artifacts/metrics-exposition-1007.txt` and `artifacts/metrics-exposition-1004.txt`.
+
+### Device certificate
+
+The SmartGuard answers HTTPS (TLS 1.3) with a certificate from a private CA (C=CH, O=MeierTobler, CN=6151, issuer CN=IssuingCADevices), and also plain HTTP. The service checks the certificate against a fingerprint, or not at all:
+
+- **With `SMARTGUARD_CERT_SHA256`:** the certificate must match this fingerprint. A different certificate fails the request with a certificate-mismatch message. When the device gets a new certificate, set its new fingerprint.
+- **Without `SMARTGUARD_CERT_SHA256`:** the service starts, trusts every certificate and writes one line to the log at the start saying so.
+- **Over `http://`:** there is no certificate. A set `SMARTGUARD_CERT_SHA256` has no effect, and the log says so.
+
+`SMARTGUARD_CA_FILE` and `SMARTGUARD_TLS_NAME` of earlier versions have no effect any more; the log names each one that is still set.
 
 Read the fingerprint of the device from inside the home network:
 
 ```sh
 openssl s_client -connect meier-tobler:443 -tls1_3 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256
 ```
-
-Verification is never switched off. A certificate that matches neither check ends every request with the message «Das Zertifikat des SmartGuard passt nicht zur eingestellten Vertrauensstellung».
 
 ### Deployment
 
@@ -132,20 +506,24 @@ services:
   meiertobler-ui:
     image: mwaeckerlin/meiertobler-ui
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8467:8080"
     environment:
       SMARTGUARD_URL: https://meier-tobler
       SMARTGUARD_CERT_SHA256: "<fingerprint>"
       SMARTGUARD_USERNAME_FILE: /run/secrets/smartguard_username
       SMARTGUARD_PASSWORD_FILE: /run/secrets/smartguard_password
-      DATABASE_URL_FILE: /run/secrets/database_url
-    secrets: [smartguard_username, smartguard_password, database_url]
+      POSTGRES_HOST: database
+      POSTGRES_DB: history
+      POSTGRES_USER: recorder
+      POSTGRES_PASSWORD_FILE: /run/secrets/database_password
+    secrets: [smartguard_username, smartguard_password, database_password]
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     restart: unless-stopped
   database:
     image: postgres
+    user: postgres:postgres
     environment:
       POSTGRES_USER: recorder
       POSTGRES_PASSWORD_FILE: /run/secrets/database_password
@@ -158,33 +536,38 @@ secrets:
     file: secrets/smartguard_username
   smartguard_password:
     file: secrets/smartguard_password
-  database_url:
-    file: secrets/database_url
   database_password:
     file: secrets/database_password
 volumes:
   database:
 ```
 
-`secrets/database_url` holds `postgres://recorder:<password>@database/history`. Where every secret holds one value, set `DATABASE_URL=postgres://recorder@database/history` and give the password alone in `DATABASE_PASSWORD_FILE`, the same file the database reads. For MariaDB or MySQL, replace the `database` service with the `mariadb` or `mysql` image (`MARIADB_USER` or `MYSQL_USER`, `…_PASSWORD_FILE`, `…_DATABASE`, volume `/var/lib/mysql`) and write `mysql://recorder:<password>@database/history`, or `mysql://recorder@database/history` with `DATABASE_PASSWORD_FILE`. The service creates its tables on start; the tests run against PostgreSQL, MariaDB and MySQL 8.
+`secrets/database_password` holds the password shared by the application's `POSTGRES_PASSWORD_FILE` and the database's `POSTGRES_PASSWORD_FILE`. The application uses `POSTGRES_HOST=database`, `POSTGRES_DB=history` and `POSTGRES_USER=recorder` to select that database. The database starts as its image's existing `postgres` user. A reused data directory must already belong to that user. The example mounts `/var/lib/postgresql`, as required by the official image from PostgreSQL 18 onward; earlier images use `/var/lib/postgresql/data`. See the [PostgreSQL image's data, secret and user settings](https://hub.docker.com/_/postgres).
+
+For MariaDB or MySQL, use the `mariadb` or `mysql` image with `MARIADB_USER` or `MYSQL_USER`, its `…_PASSWORD_FILE` and `…_DATABASE` settings, and a volume at `/var/lib/mysql`. Configure the application with `MYSQL_HOST=database`, `MYSQL_DATABASE=history`, `MYSQL_USER=recorder` and `MYSQL_PASSWORD_FILE` pointing to its database password. The service creates its tables at startup; the test stack covers PostgreSQL, MariaDB and MySQL 8.
 
 The session cookie carries the `Secure` flag, so browsers send it only over HTTPS (and to `localhost`): put the service behind a reverse proxy with TLS, such as `mwaeckerlin/reverse-proxy`, and set `CLIENT_ADDRESS_HEADER=X-Forwarded-For` there. Behind a proxy that serves the interface below a path, set `BASE_PATH` to that path and let the proxy keep it.
 
 ### Security trade-offs
 
-- **Login in server memory.** The service keeps the SmartGuard login of every session in its memory, because every request to the device needs it. A restart ends every session. Nothing of it reaches a log, the browser or a disk.
+- **No certificate check without a fingerprint.** Without `SMARTGUARD_CERT_SHA256` the service trusts every certificate, so whoever answers at the SmartGuard address on the network receives each user's SmartGuard login and can return arbitrary values. In production set the fingerprint; [Device certificate](#device-certificate) explains how to read it.
+- **Plain HTTP.** Over `http://` the login travels unencrypted on the network, and the SmartGuard serves its datapoints over HTTP even without a login. Use it for tests only.
+- **Session and recording credentials.** The backend keeps each session's SmartGuard credentials in memory for device requests; a restart ends the sessions. When a successful sign-in supplies the recorder, its password is also stored encrypted in the history database. The separate key in `DATA_DIR/recorder.key` allows recording to resume after a restart. Access to both the database and this key allows the password to be recovered. The API does not return the stored password to the browser. The browser keeps entered credentials in the login form after a failed attempt and does not save the password in browser storage.
 - **Login rate limit.** 10 attempts in 15 minutes per address slow down guessing without locking out a user who mistypes. Behind a reverse proxy without `CLIENT_ADDRESS_HEADER` all users share the address of the proxy and therefore one limit. A proxy like `mwaeckerlin/reverse-proxy` appends the address it saw to `X-Forwarded-For`, after whatever the client sent, so the service counts the last entry (or the entry `TRUSTED_PROXIES` places from the right behind a chain of proxies). Set the header only behind a proxy that writes it, because a client could otherwise send any address.
-- **Timeout.** 10 seconds is the timeout the Home Assistant integration uses against the device. A longer timeout lets a hanging device block the queue of every user that long.
+- **Timeout.** The default SmartGuard request timeout is 10s, matching the [SmartGuard integration for Home Assistant](https://github.com/martins-netizen/ha-meiertobler-smartguard/blob/5b4bd7a6674ea67d75400ba19a6ead156a7a5b97/custom_components/meiertobler_smartguard/const.py). A longer timeout delays other queued device requests when the SmartGuard stops answering.
 - **Cookie without `Secure`.** `SESSION_COOKIE_SECURE=false` lets the session cookie travel over plain HTTP, where anybody on the network path can read and reuse it. It is meant for a closed network only.
-- **Issuer over HTTP.** The service accepts an `http://` issuer. Then the discovery document, the signing keys, the client secret, the authorization code and the ID token all travel over the same unencrypted connection, so whoever can change that traffic can also replace the keys the signature is checked against, and sign in as anybody. An `http://` issuer is safe only on a network that no untrusted party can reach, such as the overlay network of the swarm. `OIDC_JWKS_FILE` pins the signing keys: forged keys then fail, while the client secret and the code still travel readable.
+- **Issuer over HTTP.** An `http://` issuer exposes the discovery document to network interception and modification. That document selects the authorization, token and signing-key endpoints; an attacker who changes it can redirect those requests. If these endpoints also use HTTP, their keys, client secret, authorization code and ID token travel unencrypted. Restrict this configuration to a trusted network. `OIDC_JWKS_FILE` pins the signing keys; it does not encrypt a token exchange.
 - **One origin for several services.** Served below a path such as `http://swarm-01/meiertobler/`, the interface shares its origin with every other service of that host. A script of any of them can call this interface in the user's browser and read the CSRF token from `/meiertobler/api/session`. A host name of its own isolates the interface.
 - **Login request.** The login carries no CSRF token, because there is no session yet; it needs the JSON content type, which a form of a foreign site cannot send without the browser asking this service first.
 - **Session timeouts.** 30 minutes idle and 12 hours in total limit how long a forgotten browser keeps access to the heating.
+- **Metrics.** `/metrics` shows the current state of the house to whoever holds its token: the temperatures, the setpoints, the utility lock and the faults, without a SmartGuard login. It is off until `METRICS_PORT` is set, always needs the token of `METRICS_TOKEN_FILE`, and stays inside the container network unless a port mapping publishes it. Give the token to the Prometheus server only, and keep the port on a network that only Prometheus shares.
 - **Security headers.** Every answer carries a content security policy that allows only the service's own scripts and WebAssembly, `X-Frame-Options: DENY`, `nosniff` and `no-referrer`; API answers are not cached.
 
 ## Development
 
-The product is Rust only: an Axum backend (`crates/server`), a Leptos frontend compiled to WebAssembly and built into the binary (`crates/frontend`, `crates/frontend/static`), the datapoint catalogue (`crates/catalogue`), the translations (`crates/i18n`) and the fake SmartGuard for the tests (`crates/fake`). Everything builds in the image; the host needs Docker, Node.js and the Playwright browsers.
+The application is written in Rust: the Axum backend (`crates/server`), the Leptos frontend compiled to WebAssembly and embedded in the binary (`crates/frontend` and its static assets), the browser interface crate (`crates/ui-kit`), the catalogue (`crates/catalogue`) and translations (`crates/i18n`). `crates/fake` provides the test SmartGuard. [DESIGN.md](DESIGN.md) records the visual system.
+
+The normal build and test flow compiles Rust in Docker. The host needs Docker, Node.js/npm, Python 3.11 or later and the Playwright browsers:
 
 ```sh
 npm install
@@ -194,19 +577,58 @@ npm test
 
 | Command | Effect |
 | --- | --- |
-| `npm run build` | builds the image `mwaeckerlin/meiertobler-ui` |
-| `npm start` | starts it with the settings of the environment |
-| `npm run lock` | writes `Cargo.lock` from the build container |
-| `npm run build:doc` | renders the PlantUML diagrams of the documents |
-| `npm test` | runs every test that has not passed on its current inputs ([TESTS.md](TESTS.md)) |
-| `npm run test:list` | lists every test with its ID and state |
-| `npm run test:clean` | removes a test stack left behind |
+| `npm run build` | Build the application image with Compose |
+| `npm start`, `npm run start:dev` | Build and recreate the sample stack in the foreground |
+| `npm run start:daemon` | Build and recreate the sample stack in the background |
+| `npm stop` | Remove the sample containers and network while preserving named data volumes |
+| `npm run deploy` | Push the Compose image to its configured registry |
+| `npm run lock` | Generate `Cargo.lock` through the Docker build's lock target |
+| `npm run build:doc` | Render the PlantUML diagrams in FEATURES and ARCHITECTURE; needs the `plantuml` command |
+| `npm test` | Run the test inventory and record results in its journal; see [TESTS.md](TESTS.md) |
+| `npm run test:list` | List execution IDs, states and prerequisites |
+| `npm run test:docs` | Select documentation checks |
+| `npm run test:i18n` | Select dictionary and translation-key checks |
+| `npm run test:compose` | Select Compose configuration checks |
+| `npm run test:unit` | Select Rust unit and integration tests |
+| `npm run test:store` | Select database tests |
+| `npm run test:image` | Select the image contract and its prerequisites |
+| `npm run test:e2e` | Select browser end-to-end tests |
+| `npm run test:audit` | Select dependency audits |
+| `npm run test:ci -- <phase>` | Run a phase of the GitHub Actions pipeline; refused outside that environment |
+| `npm run test:clean` | Remove the recorded test stack |
+| `npm run screenshots` | Capture the README's real interface against the fake SmartGuard and seeded history in `doc/screenshots` |
+| `npm run screenshots:review` | Capture the review views in Chromium and Firefox, light and dark, at 1280 and 400 pixels in `build/screenshots` |
+| `npm run check` | Check the Rust code locally without network access; needs Rust/Cargo and cached dependencies |
+| `npm run setup:browsers` | Install Chromium and Firefox for Playwright |
 
-`crates/catalogue/datapoints.json` is the catalogue of the manufacturer document; [its README](crates/catalogue/README.md) names the source.
+The [catalogue README](crates/catalogue/README.md) identifies the manufacturer source for `crates/catalogue/datapoints.json`. Screenshots and their source identity are reviewed separately from automated layout checks.
+
+### Continuous integration
+
+The Docker workflow runs on pushes to `master`, every hour and when started by hand. It keeps the image family's rebuild conditions: a push or a human start, changed parent images or downloaded sources, an image older than seven days, a missing image or a missing version tag. A build publishes `latest`, the UTC date, the package version and the version with that date. Before replacing public tags, it preserves the previous manifest under its own creation date.
+
+Each architecture runs on its native runner. The compiler preparation, application and fixture images, Rust tests, Cargo audit, source checks, database and image checks, and browser ranges have separate jobs. Every job has a 20-minute limit. Browser ranges follow the complete test inventory and allow ten minutes of measured case time per range; a new case initially gets five minutes. `tests/ci/durations.json` records the earlier case measurements. These estimates leave time for dependency installation, image transfer, stack startup and cleanup. A cold build or a slower runner can still exceed its limit and fail the pipeline; native CI timings determine whether the ranges need to be reduced.
+
+The pipeline prepares compiler layers once and builds the application, fake SmartGuard, database-test and Authentik images once per architecture. Test jobs import their archive and check its SHA-256 checksum, source identity, architecture and image IDs before use. They also record the IDs of running application and fixture containers. The final check requires every test of `npm test` to pass on both architectures, with no missing or duplicate result. It then uploads the exact tested application images and joins their immutable registry digests into the public tags. Publication performs no rebuild. Build and test jobs receive no registry credentials.
+
+### ui-kit
+
+The crate `ui-kit` (library `ui_kit`) provides reusable browser components: styles and tokens, header with language choice and account menu, display levels, configurable overview, charts, help popovers and value fields (F27 to F32 of [FEATURES.md](FEATURES.md)). meiertobler-ui is its only consumer; it uses the crate through the workspace path and serves `crates/ui-kit/ui-kit.css` from its container image. Another application can use the same implementation through this repository:
+
+```toml
+[dependencies]
+ui-kit = { git = "https://github.com/mwaeckerlin/meiertobler-ui", package = "ui-kit" }
+```
+
+The [crate README](crates/ui-kit/README.md) describes the stylesheet, the setup, the text keys and the public items.
 
 ## Internals
 
 - **The browser never talks to the device.** The backend accepts only datapoints and parts the catalogue names, validates every write, sends one request at a time and classifies every failure; the frontend translates the code of a failure into a sentence.
 - **The API has no history.** The device answers 404 for every history, statistics or event path tried and 501 for the datapoint listings, so the recorder samples the graph datapoints into a database.
-- **Device answers that differ from the document** are interpreted, not rejected: 2053 sends a boolean where the document names an integer, a missing sensor reads −273.15 °C, and a datapoint may be refused or not offered on an installation.
-- **Paths.** Controller datapoints lie below `/api/v1/1001/<serial>/datapoints/<id>`, the parts below `/api/v1/1001/<serial>/<subsystem>/<instance>/…`. The path scheme 100000 + id on the controller that the Home Assistant integration uses answers 403 on the measured device and is not used.
+- **Device answers that differ from the document** are interpreted, not rejected: 2053 sends a boolean where the document names an integer, a missing sensor reads −273.15°C, and a datapoint may be refused or not offered on an installation.
+- **Paths.** Controller datapoints use `/api/v1/1001/<serial>/datapoints/<id>`; component datapoints add `/<subsystem>/<instance>` before `/datapoints/<id>`. Some core points in the [SmartGuard integration for Home Assistant](https://github.com/martins-netizen/ha-meiertobler-smartguard/blob/5b4bd7a6674ea67d75400ba19a6ead156a7a5b97/custom_components/meiertobler_smartguard/const.py) use 100000 plus the controller ID. Those paths returned 403 on the measured device, so this interface uses the documented controller IDs.
+
+## Licence
+
+The [GPL-3.0-or-later licence](LICENSE) covers this repository. The vendored crate `vendor/paste` keeps its own licences, [MIT](vendor/paste/LICENSE-MIT) and [Apache-2.0](vendor/paste/LICENSE-APACHE). The interface uses Lucide SVG icons. Their ISC licence and the MIT licence for icons derived from Feather are included in [crates/ui-kit/LICENSE-lucide](crates/ui-kit/LICENSE-lucide).

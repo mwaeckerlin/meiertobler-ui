@@ -1,26 +1,30 @@
-name: ${TEST_PROJECT:-meiertobler-ui-test}
+# tests/stack.mjs sets every TEST_ variable: the project and images of its run, the run's labels
+name: ${TEST_PROJECT:?the test runner names the project}
+
+# the run that created a container or volume; only that run removes it
+x-owner: &owner
+  meiertobler-ui.owner: "${TEST_OWNER:?the test runner names the checkout}"
+  meiertobler-ui.run: "${TEST_RUN:?the test runner names the run}"
 
 x-hardening: &hardening
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
   labels:
+    <<: *owner
     claude.machine-run: "${PACTA_LOCK_HOLDER_MACHINE:-}"
 
 x-app: &app
   <<: *hardening
-  image: mwaeckerlin/meiertobler-ui
+  image: "${TEST_IMAGE_APP:?the test runner builds the image}"
+  pull_policy: never
   restart: on-failure
   depends_on:
     fake:
       condition: service_started
-  volumes:
-    - trust:/trust:ro
 
 # every test logs in from the same address; the limit itself is tested on app-down
-x-ca: &ca
+x-open: &open
   SMARTGUARD_URL: https://fake:8443
-  SMARTGUARD_CA_FILE: /trust/ca.pem
-  SMARTGUARD_TLS_NAME: "6151"
   SMARTGUARD_TIMEOUT: 3s
   SMARTGUARD_MIN_GAP: 20ms
   LOGIN_RATE_LIMIT: "1000"
@@ -41,15 +45,15 @@ x-recorder: &recorder
 services:
   fake:
     <<: *hardening
-    image: meiertobler-ui-fake:test
-    build:
-      context: ..
-      target: fake
+    image: "${TEST_IMAGE_FAKE:?the test runner builds the image}"
+    pull_policy: never
     read_only: true
     environment:
       FAKE_USERNAME: "${TEST_USERNAME:-installer}"
       FAKE_PASSWORD: "${TEST_PASSWORD:-}"
       FAKE_SLOW_SECONDS: "20"
+      # empty: the compressor counters run fast; `real` (the screenshots) runs one hour per hour
+      FAKE_COUNTER_RATE: "${TEST_FAKE_COUNTER_RATE:-}"
     volumes:
       - trust:/trust
     ports:
@@ -87,6 +91,10 @@ services:
       MARIADB_RANDOM_ROOT_PASSWORD: "1"
     volumes:
       - mariadb:/var/lib/mysql
+    # a database of its own for app-recording, so only that service writes what its test reads
+    configs:
+      - source: recording_database
+        target: /docker-entrypoint-initdb.d/recording.sql
     healthcheck:
       test: [CMD, healthcheck.sh, --connect, --innodb_initialized]
       interval: 2s
@@ -112,7 +120,8 @@ services:
 
   store-tests-mysql:
     <<: *hardening
-    image: meiertobler-ui-store-tests:test
+    image: "${TEST_IMAGE_STORE_TESTS:?the test runner builds the image}"
+    pull_policy: never
     profiles: [store]
     # the password test writes its secret file below /tmp; the image has no writable directory
     tmpfs: [/tmp]
@@ -121,10 +130,8 @@ services:
 
   store-tests-postgres:
     <<: *hardening
-    image: meiertobler-ui-store-tests:test
-    build:
-      context: ..
-      target: store-tests
+    image: "${TEST_IMAGE_STORE_TESTS:?the test runner builds the image}"
+    pull_policy: never
     profiles: [store]
     # the password test writes its secret file below /tmp; the image has no writable directory
     tmpfs: [/tmp]
@@ -133,7 +140,8 @@ services:
 
   store-tests-mariadb:
     <<: *hardening
-    image: meiertobler-ui-store-tests:test
+    image: "${TEST_IMAGE_STORE_TESTS:?the test runner builds the image}"
+    pull_policy: never
     profiles: [store]
     # the password test writes its secret file below /tmp; the image has no writable directory
     tmpfs: [/tmp]
@@ -147,10 +155,13 @@ services:
         condition: service_started
       postgres:
         condition: service_healthy
-    secrets: [recorder_username, recorder_password, database_url_postgres]
+    secrets: [recorder_username, recorder_password, database_password]
     environment:
-      <<: [*ca, *recorder]
-      DATABASE_URL_FILE: /run/secrets/database_url_postgres
+      <<: [*open, *recorder]
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: history
+      POSTGRES_USER: recorder
+      POSTGRES_PASSWORD_FILE: /run/secrets/database_password
     ports:
       - "127.0.0.1:${TEST_PORT_POSTGRES:-18082}:8080"
 
@@ -163,11 +174,61 @@ services:
         condition: service_healthy
     secrets: [recorder_username, recorder_password, database_password]
     environment:
-      <<: [*ca, *recorder]
-      DATABASE_URL: mysql://recorder@mariadb/history
-      DATABASE_PASSWORD_FILE: /run/secrets/database_password
+      <<: [*open, *recorder]
+      MYSQL_HOST: mariadb
+      MYSQL_DATABASE: history
+      MYSQL_USER: recorder
+      MYSQL_PASSWORD_FILE: /run/secrets/database_password
     ports:
       - "127.0.0.1:${TEST_PORT_MARIADB:-18083}:8080"
+
+  # no variable gives the recorder a login: the first sign-in becomes it, stored in the database
+  # with the key in the volume recording-data, and recording continues after a restart
+  app-recording:
+    <<: *app
+    depends_on:
+      fake:
+        condition: service_started
+      mariadb:
+        condition: service_healthy
+    secrets: [database_password]
+    environment:
+      <<: *open
+      RECORDER_INTERVAL: 3s
+      RECORDER_KEEPALIVE: 1m
+      MYSQL_HOST: mariadb
+      MYSQL_DATABASE: recording
+      MYSQL_USER: recorder
+      MYSQL_PASSWORD_FILE: /run/secrets/database_password
+    volumes:
+      - recording-data:/data
+    ports:
+      - "127.0.0.1:${TEST_PORT_RECORDING:-18093}:8080"
+
+  # the counterfactual of app-recording: the same database with the stored login, but a data
+  # volume without the key, so the stored login cannot be restored; the test starts it after it
+  # stopped app-recording, which holds the same address
+  app-recording-nokey:
+    <<: *app
+    profiles: [negative]
+    depends_on:
+      fake:
+        condition: service_started
+      mariadb:
+        condition: service_healthy
+    secrets: [database_password]
+    environment:
+      <<: *open
+      RECORDER_INTERVAL: 3s
+      RECORDER_KEEPALIVE: 1m
+      MYSQL_HOST: mariadb
+      MYSQL_DATABASE: recording
+      MYSQL_USER: recorder
+      MYSQL_PASSWORD_FILE: /run/secrets/database_password
+    volumes:
+      - recording-nokey-data:/data
+    ports:
+      - "127.0.0.1:${TEST_PORT_RECORDING:-18093}:8080"
 
   app-mysql:
     <<: *app
@@ -178,9 +239,11 @@ services:
         condition: service_healthy
     secrets: [recorder_username, recorder_password, database_password]
     environment:
-      <<: [*ca, *recorder]
-      DATABASE_URL: mysql://recorder@mysql/history
-      DATABASE_PASSWORD_FILE: /run/secrets/database_password
+      <<: [*open, *recorder]
+      MYSQL_HOST: mysql
+      MYSQL_DATABASE: history
+      MYSQL_USER: recorder
+      MYSQL_PASSWORD_FILE: /run/secrets/database_password
       # the variant with the settings dialog switched off
       SETTINGS_DIALOG: "false"
     ports:
@@ -194,13 +257,54 @@ services:
       RECORDER_INTERVAL: 3s
     ports:
       - "127.0.0.1:${TEST_PORT_LIVE:-18084}:8080"
+      # METRICS_PORT is empty here: nothing may answer on the port reserved for the metrics
+      - "127.0.0.1:${TEST_PORT_METRICS_OFF:-18097}:8619"
+
+  # the recorder with its secret-file login and the metrics on 8619 behind the bearer token
+  app-metrics:
+    <<: *app
+    depends_on:
+      fake:
+        condition: service_started
+      mariadb:
+        condition: service_healthy
+    secrets: [recorder_username, recorder_password, database_password, metrics_token]
+    environment:
+      <<: [*open, *recorder]
+      MYSQL_HOST: mariadb
+      MYSQL_DATABASE: metrics
+      MYSQL_USER: recorder
+      MYSQL_PASSWORD_FILE: /run/secrets/database_password
+      METRICS_PORT: "8619"
+      METRICS_TOKEN_FILE: /run/secrets/metrics_token
+    ports:
+      - "127.0.0.1:${TEST_PORT_METRICS_APP:-18096}:8080"
+      - "127.0.0.1:${TEST_PORT_METRICS:-18095}:8619"
+
+  # scrapes app-metrics with the token as the monitoring deployment does
+  prometheus:
+    <<: *hardening
+    image: prom/prometheus:latest
+    user: "65534:65534"
+    depends_on:
+      app-metrics:
+        condition: service_started
+    secrets: [metrics_token]
+    configs:
+      - source: prometheus_config
+        target: /etc/prometheus/prometheus.yml
+    volumes:
+      - prometheus:/prometheus
+    ports:
+      - "127.0.0.1:${TEST_PORT_PROMETHEUS:-18094}:9090"
 
   app-expiry:
     <<: *app
     read_only: true
     environment:
       <<: *pin
-      SESSION_IDLE_TIMEOUT: 1m
+      # the only case on this variant lets its session idle out; the environment value may be as short as 1s
+      SESSION_IDLE_TIMEOUT: 3s
     ports:
       - "127.0.0.1:${TEST_PORT_EXPIRY:-18085}:8080"
 
@@ -247,8 +351,8 @@ services:
 
   authentik:
     <<: *hardening
-    image: meiertobler-ui-authentik:test
-    build: authentik
+    image: "${TEST_IMAGE_AUTHENTIK:?the test runner builds the image}"
+    pull_policy: never
     user: "1000:1000"
     profiles: [oidc]
     command: server
@@ -275,7 +379,8 @@ services:
 
   authentik-worker:
     <<: *hardening
-    image: meiertobler-ui-authentik:test
+    image: "${TEST_IMAGE_AUTHENTIK:?the test runner builds the image}"
+    pull_policy: never
     user: "1000:1000"
     profiles: [oidc]
     command: worker
@@ -297,9 +402,11 @@ services:
         condition: service_healthy
     secrets: [recorder_username, recorder_password, oidc_client_secret, database_password]
     environment:
-      <<: [*ca, *recorder]
-      DATABASE_URL: postgres://recorder@postgres/history_oidc
-      DATABASE_PASSWORD_FILE: /run/secrets/database_password
+      <<: [*open, *recorder]
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: history_oidc
+      POSTGRES_USER: recorder
+      POSTGRES_PASSWORD_FILE: /run/secrets/database_password
       # no test user is in this group, so the settings stay unchangeable for them
       OIDC_ADMIN_GROUP: Admins
       BASE_PATH: /meiertobler/
@@ -317,8 +424,9 @@ services:
     profiles: [oidc]
     secrets: [recorder_username, recorder_password, oidc_client_secret]
     environment:
-      <<: [*ca, *recorder]
-      SESSION_IDLE_TIMEOUT: 1m
+      <<: [*open, *recorder]
+      # only the expiry case holds a session on this variant (the other case here is refused before a session exists); 5s survive the pause between its steps
+      SESSION_IDLE_TIMEOUT: 5s
       PUBLIC_URL: "http://127.0.0.1:${TEST_PORT_OIDC_GROUP:-18089}"
       OIDC_ISSUER_URL: "http://authentik:${TEST_PORT_AUTHENTIK:-18090}/application/o/meiertobler-open/"
       OIDC_CLIENT_ID: meiertobler-open
@@ -327,13 +435,14 @@ services:
     ports:
       - "127.0.0.1:${TEST_PORT_OIDC_GROUP:-18089}:8080"
 
-  app-notrust:
+  app-nopin:
     <<: *app
     read_only: true
-    restart: "no"
     profiles: [contract]
     environment:
       SMARTGUARD_URL: https://fake:8443
+    ports:
+      - "127.0.0.1:${TEST_PORT_NOPIN:-18092}:8080"
 
 secrets:
   recorder_username:
@@ -342,20 +451,54 @@ secrets:
     environment: TEST_PASSWORD
   oidc_client_secret:
     environment: TEST_OIDC_SECRET
-  database_url_postgres:
-    environment: TEST_DATABASE_URL_POSTGRES
   database_password:
     environment: TEST_DATABASE_PASSWORD
+  metrics_token:
+    environment: TEST_METRICS_TOKEN
 
 configs:
+  recording_database:
+    content: |
+      CREATE DATABASE recording;
+      GRANT ALL PRIVILEGES ON recording.* TO 'recorder'@'%';
+      CREATE DATABASE metrics;
+      GRANT ALL PRIVILEGES ON metrics.* TO 'recorder'@'%';
+  prometheus_config:
+    content: |
+      global:
+        scrape_interval: 3s
+        scrape_timeout: 2s
+      scrape_configs:
+        - job_name: meiertobler-ui
+          authorization:
+            type: Bearer
+            credentials_file: /run/secrets/metrics_token
+          static_configs:
+            - targets: ["app-metrics:8619"]
   oidc_database:
     content: |
       CREATE DATABASE history_oidc OWNER recorder;
 
 volumes:
   trust:
+    labels: *owner
   postgres:
+    labels: *owner
   mariadb:
+    labels: *owner
   mysql:
+    labels: *owner
+  recording-data:
+    labels: *owner
+  recording-nokey-data:
+    labels: *owner
   identity-database:
+    labels: *owner
   identity-media:
+    labels: *owner
+  prometheus:
+    labels: *owner
+
+networks:
+  default:
+    labels: *owner

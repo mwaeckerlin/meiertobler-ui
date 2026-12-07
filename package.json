@@ -1,12 +1,18 @@
 {
   "name": "@mwaeckerlin/meiertobler-ui",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "private": true,
+  "license": "GPL-3.0-or-later",
   "description": "Web interface for the Meier Tobler SmartGuard 2.0 heat pump controller: every datapoint read and written, with graphs",
   "type": "module",
   "scripts": {
     "lock": "docker build --target lock --output type=local,dest=. .",
     "build": "docker compose build",
+    "check:frontend-native": "cargo check --locked -p frontend -p ui-kit",
+    "check:catalogue": "cargo test --locked --no-run -p catalogue",
+    "check:kit-tests": "cargo test --locked --no-run -p ui-kit -p i18n",
+    "check:host": "npm run check:frontend-native && npm run check:catalogue",
+    "check:specs": "playwright test --list && playwright test --list --config tests/review/playwright.config.ts",
     "build:doc": "plantuml -tsvg FEATURES.md ARCHITECTURE.md",
     "start": "docker compose up --build --force-recreate --remove-orphans",
     "start:daemon": "docker compose up -d --build --force-recreate --remove-orphans",
@@ -16,6 +22,7 @@
     "test": "node tests/run.mjs",
     "test:list": "node tests/run.mjs --list",
     "test:docs": "node tests/run.mjs --only docs",
+    "test:runner": "node tests/run.mjs --only runner",
     "test:i18n": "node tests/run.mjs --only i18n",
     "test:compose": "node tests/run.mjs --only compose",
     "test:unit": "node tests/run.mjs --only rust:unit",
@@ -26,6 +33,9 @@
     "test:ci": "node tests/ci.mjs",
     "test:clean": "node tests/stack.mjs down",
     "screenshots": "node tests/screenshots.mjs",
+    "screenshots:review": "node tests/screenshots.mjs --review",
+    "screenshots:review:partial": "CAPTURE_SKIP=energy,energy-settings node tests/screenshots.mjs --review",
+    "check": "cargo check --offline --tests --features meiertobler-ui/test-support -p catalogue -p i18n -p ui-kit -p frontend -p meiertobler-ui",
     "setup:browsers": "playwright install chromium firefox"
   },
   "devDependencies": {

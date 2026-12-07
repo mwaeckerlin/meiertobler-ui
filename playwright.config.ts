@@ -14,6 +14,7 @@ export default defineConfig({
   // the test Authentik is `authentik` inside the stack and on 127.0.0.1 for the browser
   projects: [
     { name: 'chromium', use: { browserName: 'chromium', launchOptions: { args: ['--host-resolver-rules=MAP authentik 127.0.0.1'] } } },
-    { name: 'firefox', use: { browserName: 'firefox', launchOptions: { firefoxUserPrefs: { 'network.dns.localDomains': 'authentik' } } } }
+    // the metrics tests call the metrics port and Prometheus without a page, so one browser runs them
+    { name: 'firefox', testIgnore: 'metrics.spec.ts', use: { browserName: 'firefox', launchOptions: { firefoxUserPrefs: { 'network.dns.localDomains': 'authentik' } } } }
   ]
 })

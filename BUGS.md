@@ -1,36 +1,357 @@
 # Bugs
 
-Found defects with their cause, fix and regression test. No defect is known to be open.
+## Fixed in 1.0.4
+
+### Abbreviation explanations missing from energy totals and the export notice
+
+The totals inside and below the energy cost chart and its bar tooltips displayed CHF without its expansion. The System notice about exports without a database also displayed CSV and JSON as plain text. These texts now use the existing glossary through SVG titles and HTML abbreviation elements and retain their original wording and amounts.
+
+Regression: the existing chart typography case checks the CHF expansion in the drawn totals, the series totals below the chart and a bar tooltip. The existing export-without-database case checks the CSV and JSON expansions in the notice. Execution remains pending.
+
+### Energy comparison table split words and amounts on phones
+
+The actual 390-pixel dark view split consumer names, column headings, totals and percentages across short lines. Its 30rem table minimum allowed the global word-breaking rule to compress seven comparison columns. The table now takes its minimum width from its complete contents and uses the existing horizontal scroll area. All columns, amounts and right alignment remain available at the selected font size. Printed consumer rows align translated labels and right-aligned values in shared columns, so paper needs no horizontal scrolling. Incomplete-price notes stay below their amount. Status dots now belong to readings and the part-status cells; unassigned energy cells retain their text, dash and accessible label without a repeated status dot.
+
+Regression: the existing F7 F24 F30 font/theme/print-media case checks all seven columns and unchanged row contents, text-run line counts, reachable first and last columns, and labelled unknown cells at desktop and phone widths in both themes and normal/doubled base font. Print-media assertions retain the same row contents, match every value label to its column, and check complete row width, shared numeric alignment and the existing font size. A dedicated negative source variant restores only the original 30rem table minimum; status markers remain corrected, so failure reaches the text-wrapping assertion. Execution and native image review are pending.
+
+### Full recording expanded monitoring labels
+
+The recorder inventory now contains every readable catalogue point. The generic missing-sensor loop also exposed each newly recorded point as a Prometheus label combination; the largest-installation regression measured 526 series against its unchanged limit below 500. The missing-sensor family now uses its established monitoring input inventory. Every previous flag and named family is retained, while complete recording and monitor/export snapshots remain unchanged. No extra device request is added.
+
+Regression: the unchanged `metrics::tests::cardinality` and the new complete flag-inventory/snapshot case. Negative proof disables only that label filter. Execution is pending.
+
+### Incomplete current-readings export
+
+The former current area contained only the recorder monitor inventory. The fresh capture now reads the complete discovered catalogue inventory before opening a database transaction. Raw answers, interpreted states and individual times are retained; the old monitor representation remains under `recorder_snapshot`. The full-inventory, raw-mode, failure, cancellation and credential-redaction regressions are written. Execution is pending.
+
+### Chart controls overflowed narrow cards
+
+The plot's 30rem SVG minimum width also applied to the small series colour marker. Its grid column expanded, pushing names beyond the card. The open selection preceded the drawing, and fixed 640/360-unit geometry scaled labels according to the window rather than each card.
+
+The chart renderers now measure their card and base font. The plot follows its title, with compact series controls below it. The colour marker has its own dimensions. Long names wrap; selection lists scroll within their area. Full names and totals stand below a plot that uses the available card width. An open series selection shows the names once in its controls, with hover and keyboard focus identifying the related curve. Tooltip text wraps inside the card. Chart values, gaps, reference controls, projection markers, tables and stored choices are retained.
+
+Regression: the F7 F30 responsive-card case and F7 F24 F30 font/theme/print-media case in `tests/e2e/graphs.spec.ts`, plus the existing history-withheld resizing case in `tests/e2e/overview.spec.ts`. Execution and the native browser/paper review are pending.
+
+### Recording omitted readable datapoints
+
+The recorder selected only graph datapoints, omitting readable values such as Panasonic model 1007 datapoint 1114 «Heizen/Kühlen/Warmwasser (Betriebsmodus)». It now reads all catalogue datapoints of the controller and active parts, including settings. Model and instance matching and duplicate suppression remain in effect. Existing data is preserved, and newly included points acquire history from their first read. Mode codes retain their numeric values without an invented heating-state mapping.
+
+Regression: `recorded_series_follow_enabled_units` covers model-specific selection, formerly omitted points, a catalogue addition and duplicate units. Execution is pending.
+
+### Export download button
+
+The System page hid Download until the user selected an area. It also enabled the button as soon as a preliminary check ended, even while the server was still reading the installation. A second click could report that an export was already running without showing its progress.
+
+Download now stays in place. While the job runs, System shows its phase, completed measurements or rows, and transfer progress. Returning to System resumes the same job. If the browser blocks an automatic download, the user can retrieve the prepared file from the displayed link. A delayed click in another tab cannot replace it.
+
+The F34 browser tests in `tests/e2e/export.spec.ts` cover a dropped start confirmation, temporary gateway errors, a second tab, blocked automatic downloads and the contents of both JSON and ZIP downloads. The session and file-ownership cases in `crates/server/tests/proxy.rs` check the same job through the service API.
+
+### Unsupported house/pool allocation and apparent zero circuit consumption
+
+Energy costs grouped consumers as house and pool and offered a house-baseload split. Simultaneous circuit shares also used temperature differences without measured volume flow. The report now retains common energy as unassigned and lists circuits directly. Historical rows and settings remain readable. A circuit without an assigned share shows unknown consumption; known fixed fees remain visible with their own label.
+
+Regression: catalogue, API/database and browser cases preserve every total, reject temperature-only circuit shares, preserve historical configuration and distinguish unknown consumption from a genuine zero. Execution and native rendering are pending.
+
+### README write-confirmation capture
+
+The README capture tried to fill a datapoint's numeric editor while that editor was still closed. It now opens the row's Edit action before entering the proposed value, following the same path as an interface user.
+
+Regression: `npm run screenshots` must reach the actual write confirmation, capture it with its datapoint row, confirm the write and observe its successful read-back before continuing. Final execution is pending.
+
+### Energy projections and retained circuit history
+
+An installation with 13.4h of recordings showed an annual estimate of 37,398kWh for CHF 16.47. Both circuits received equal shares, coverage read 0%, and its only tariff period began on the recording’s first day. The earlier implementation left projected energy before that tariff unpriced, fell back to mean power throughout the year for short histories, used temperature-only or equal circuit shares, omitted future time and rounded 0.17% coverage to zero.
+
+Reports now identify assumed or missing tariffs, use the supported degree-hour fit through the origin for short histories, retain uncertain shares separately, include future time and show coverage below 1% as «< 1%». Calculation version 4 preserves earlier stored buckets where remaining raw coverage cannot support recalculation; retained amounts can therefore reflect earlier assignment methods.
+
+Sources: `crates/catalogue/src/energy.rs`, `assign` and `costs`; `crates/catalogue/src/projection.rs`, `observed` and `linear`; `crates/frontend/src/energy.rs`, `ReportView` and `report_stacks`.
+
+Regressions retain tariff, degree-hour, coverage and timing obligations. The changed catalogue cases `simultaneous_circuits_keep_their_combined_energy_unassigned_even_with_known_temperatures`, `exclusive_circuit_assignment_requires_every_relevant_state_to_be_current_and_documented`, `a_report_keeps_shared_energy_unassigned_at_its_actual_tariff` and `historical_consumer_rows_and_unallocated_fees_retain_every_amount_in_the_total` protect assignment and totals. Projection tests exclude wholly or partly historical pool fit intervals from a false zero forecast. Execution of these changes is pending.
+
+### Known circuits beside unassigned energy
+
+An earlier report hid circuits without their own assigned energy. A later house/pool grouping and baseload split still gave unsupported shares and apparent zero circuit values. The report now lists the actual consumers directly and preserves common or indeterminate energy separately. A circuit’s assigned amounts stay visible; an unknown amount is marked as unknown, including individual intervals of a mixed period. Known fixed fees remain visible in both the table and cost chart even without power readings.
+
+Historical consumer rows, saved settings, tariff controls, heater controls and total amounts remain available. Current calculations use no house/pool grouping, pool-circuit selection or separate house-baseload split. Physical manufacturer datapoints retain their names and values.
+
+Regression: the catalogue assignment, legacy, mixed-interval and fee cases, the real database/API case `the_energy_settings_list_real_circuits_and_shared_energy_remains_unassigned`, and the browser case «F24 circuit allocations, fixed fees and totals follow the recorded consumers». Execution and native rendering are pending.
+
+### Recording after sign-in
+
+Signing in displayed live readings but did not start history recording. The store opened only when a separate recorder login was configured.
+
+Configured database access now opens the store independently. The first successful SmartGuard sign-in supplies the recorder login unless secret-file credentials are configured. The password is encrypted in the database with a separate persistent key, so recording can resume after restart without another sign-in.
+
+Regression: `crates/server/tests/store.rs`: the_first_sign_in_starts_the_recording_and_the_login_survives_a_restart, a_refused_stored_login_pauses_until_the_next_sign_in_and_can_be_removed, docker_secrets_exclude_the_stored_login. These Rust cases build application states over the test database and a local fake SmartGuard.
+
+### HTTP device addresses
+
+`SMARTGUARD_URL=http://meier-tobler` stopped startup with "is no https address; the SmartGuard answers only https". The device also accepts plain HTTP on port 80.
+
+`SMARTGUARD_URL` accepts `http://` and `https://`. `SMARTGUARD_CERT_SHA256` has no effect over HTTP, and the log states this.
+
+Regression: `crates/server/src/settings.rs`: device_address_is_http_or_https; `crates/server/tests/proxy.rs`: an_http_address_works_and_the_fingerprint_has_no_effect_there.
+
+### Read-back cache
+
+A failed refresh could restore a reading older than a confirmed write. The write's read-back updated the visible row but left the last-known cache unchanged.
+
+Successful device reads and actual write read-backs now update the same cache, including a read-back that differs from the request. An unconfirmed requested value never replaces a measurement.
+
+Regression: the three F5 F10 cases in `tests/e2e/write.spec.ts` for a confirmed read-back, a differing read-back and a refused or unreadable write.
+
+### Reading age
+
+After a failed read, the age of the last known reading stopped increasing. It had been calculated only when the error appeared.
+
+The age now updates every 30s. The time of the successful read remains visible.
+
+Regression: `tests/e2e/failures.spec.ts`: F10 the age of the last known value grows on an open page, and the time of its read stays.
+
+### Fingerprint parsing
+
+A 64-byte fingerprint containing a multibyte character passed the length check. Parsing then sliced through that character and could panic.
+
+The parser checks for hexadecimal characters before splitting the string into pairs. It still accepts mixed case, colon separators and surrounding whitespace.
+
+Regression: `crates/server/src/settings.rs`: a_fingerprint_with_a_character_of_two_bytes_is_refused_without_a_panic; it also retains valid mixed-case, colon-separated and surrounding-whitespace forms.
+
+### Address diagnostics
+
+Startup errors and rejected settings could print credentials embedded in device addresses. Public device errors and retry warnings also included reqwest's request address.
+
+Startup diagnostics omit user information, query parameters and fragments. Rejected settings use fixed reasons. Device errors remove the request address before formatting the remaining cause chain.
+
+Regression: the two address-diagnostic cases in `crates/server/src/settings.rs`; `crates/server/src/device.rs`: a_failed_call_names_no_user_information_or_query_of_the_address_in_its_error_or_its_log.
+
+### Login input
+
+A failed login emptied the password field, including when the device was unreachable.
+
+The form now retains the entered username and password after failure.
+
+Regression: `tests/e2e/login.spec.ts`: F2 a refused login shows the reason and stays on the login; F2 an unreachable device leaves the typed login in the form.
+
+### Unavailable datapoints
+
+An operating-mode card displayed a status 416 error as a large value with a red marker.
+
+Unavailable datapoints now have no overview card or state-timeline row. Status 416 also removes the row from the component page; Errors retains the cause. Other permanent refusals keep an unavailable row with details.
+
+Regression: `tests/e2e/overview.spec.ts`: F6 a datapoint the device refuses is not available; the Errors case in `tests/e2e/ui.spec.ts`.
+
+### Grid-state translations
+
+The Smart Grid status displayed the raw option "None".
+
+Option labels documented in English now have translations in every interface language.
+
+Regression: `tests/e2e/overview.spec.ts`: F6 F3 a state the device names in English reads in the words of the user; `crates/i18n/src/lib.rs`: labels_the_device_documents_in_english_are_translated.
+
+### Blocking-signal display
+
+The blocking signal for the heat pump displayed a developer note and a warning marker.
+
+The Boolean response to datapoint 2053 is accepted as the expected device format. Its inactive value reads "Deaktiviert" with the normal status marker.
+
+Regression: `tests/e2e/overview.spec.ts`: F6 F3 the utility lock reads Deaktiviert in the form the device sends it; `tests/e2e/pages.spec.ts`: F3 values are shown with unit, range and every device quirk as a state.
+
+### State timeline
+
+Labels were clipped, bar text matched its background, and values read in the same round began at different positions. The timeline also lacked a time axis, while its label column occupied too much width.
+
+The timeline now uses a grid with wrapping labels and contrasting bar text. Bars begin at the round's first reading, a time axis identifies the period, and labels move above the bars below 48em.
+
+Regression: the F7 tests of `tests/e2e/overview.spec.ts`.
+
+### Timeline headers
+
+The table under "Zustände" had no header row.
+
+It now names the state, value, start and end columns in every language: "Zustand", "Wert", "Von" and "Bis" in German.
+
+Regression: `tests/e2e/overview.spec.ts`: F7 the table of the state timeline has a header row in every language.
+
+### Axis precision
+
+Tick labels repeated, for example "4 4 4 5 6 6", because their decimal precision did not match the axis step.
+
+Tick precision now follows the step.
+
+Regression: `tests/e2e/overview.spec.ts`: F7 the ticks of every axis differ from each other.
+
+### Contrast and sizing
+
+Muted text, links and the primary button failed the 4.5:1 contrast requirement in the light theme. At a 400px viewport width, chart text shrank to 7.5px.
+
+The initial correction darkened the colour tokens and gave charts a minimum width, with scrolling within their cards. Current layout requirements are in [DESIGN.md](DESIGN.md).
+
+Regression: `tests/e2e/overview.spec.ts`: F3 F6 F7 every text … reaches 4.5:1 in both themes; nothing … is cut off.
 
 ## Fixed in 1.0.3
 
-- **The login page sometimes named a missing session after a refused login.** A page reads with several requests at once. The first request that the SmartGuard refused (401) ended the session at the server, and every other request of the same cookie then got `no_session` instead of `device_login_refused`. The browser takes the reason from the first answer that arrives, so with some orders of arrival the login page showed «Bitte melden Sie sich an» and not «Der SmartGuard nimmt die Anmeldung dieser Sitzung nicht mehr an». Seen in the pipeline as a red `F2 a login the device no longer accepts ends the session with the reason` in Chromium. Fix: the server keeps the id of a refused session, like that of an expired one, so every later request of the cookie answers `device_login_refused`, whichever answer arrives first. Tests: `crates/server/src/session.rs` › a_refused_session_names_the_refusal_to_every_later_request; `crates/server/tests/proxy.rs` › device_failures_are_told_apart; `tests/e2e/login.spec.ts` › F2 a read that meets the session after the refusal names the refusal.
-- **The expiry test acted on a page that was still loading.** `F16 an expired session shows the login with the reason` clicked «System» as soon as the overview heading stood, while the parts of the installation were still being read, and once in the pipeline (Firefox, arm64) the identity was missing after 30 seconds. The cause of that single failure is not proven: 26 repetitions of the same sign-in and click (20 in Chromium, 6 in Firefox) passed locally. Fix: the sign-in of the test waits until the navigation lists the parts, as the SmartGuard login of the other tests does. Test: the same test.
+### Refused sessions
+
+Concurrent requests could produce different login reasons after the device refused a session. The first 401 response removed the session; later requests with the same cookie received `no_session` instead of `device_login_refused`. Depending on response order, the login page displayed "Bitte melden Sie sich an" rather than "Der SmartGuard nimmt die Anmeldung dieser Sitzung nicht mehr an". The Chromium case `F2 a login the device no longer accepts ends the session with the reason` exposed this failure in the pipeline.
+
+The server now retains the identifier of a refused session, as it does for expired sessions. Later requests with that cookie receive `device_login_refused`, regardless of response order.
+
+Regression: `crates/server/src/session.rs`: a_refused_session_names_the_refusal_to_every_later_request; `crates/server/tests/proxy.rs`: device_failures_are_told_apart; `tests/e2e/login.spec.ts`: F2 a read that meets the session after the refusal names the refusal.
+
+### Expiry-test readiness
+
+`F16 an expired session shows the login with the reason` clicked "System" when the overview heading appeared, while the component list was still loading. In one Firefox run on arm64, the identity was still missing after 30s.
+
+The cause of that individual failure remains unconfirmed. The same sign-in and click passed in 26 local repetitions: 20 in Chromium and 6 in Firefox. The test now waits for the navigation to list the components, as the other SmartGuard login tests do.
+
+Regression: the same test.
 
 ## Fixed in 1.0.1
 
-- **The login named no reason after an idle session.** The sweep, every 30 seconds, took expired sessions out of memory, so the next request of such a session read as unknown and the login page named no expiry; with a real idle timeout the sweep always came first. Fix: the sweep keeps the id of an expired session, without its login, for as long as a session may last. Tests: `crates/server/src/session.rs` › a_swept_session_still_reads_as_expired; `tests/e2e/oidc.spec.ts` › F16 an expired session shows the login with the reason.
+### Expired-session reasons
 
-- **The start failed on a stored dialog value.** A stored `SESSION_MAX_AGE=1h`, fine with the idle timeout of 30m when it was saved, stopped the start once the variable `SESSION_IDLE_TIMEOUT` became 2h. Fix: the start leaves out the stored values a failed check concerns, logs them, and applies the rest. Test: `crates/server/src/operating.rs` › a_stored_value_that_no_longer_fits_the_variables_does_not_stop_the_start. The refusal of a raised idle timeout now names the idle timeout (a_raised_idle_timeout_names_the_idle_timeout).
+The 30s cleanup removed expired sessions from memory. A later request treated the cookie as unknown, so the login page gave no expiry reason. With the normal idle timeout, cleanup always happened first.
 
-Found by the review before the release of F19 and F20:
+Cleanup now retains an expired session's identifier without its login for the maximum session lifetime.
 
-- **Settings that lock out or stop the service.** The dialog and the variables took an idle timeout of 0s, a device timeout of 1ms and a request gap of 1000y; the gap made every device request wait while the device lock was held, the login included, and a stored value survived a restart. Fix: bounds per setting (README, «Settings Dialog»), the same for dialog and variables, and a change of the gap wakes the waiting request, so it never waits longer than the current gap; the requests keep their order. Tests: `crates/server/src/operating.rs` › the bound tests; `crates/server/tests/proxy.rs` › a_shorter_gap_applies_to_a_waiting_request; `crates/server/tests/store.rs` › the_settings_dialog_takes_precedence_and_can_be_switched_off.
-- **A retention that erases the log.** A retention of 1s erased the change log, including who changed what, and the history. Fix: a retention that is set keeps at least 1 day. Tests: `operating.rs` › a_set_retention_keeps_at_least_a_day; `tests/e2e/changes.spec.ts` › F20 the settings dialog changes an interval….
-- **A write named an outdated old value.** The old value of a write came from the last settings round: a change on the panel since then was lost, and writing the stored value back logged nothing. Fix: the write reads the current value first and logs a change made elsewhere before itself. Test: `store.rs` › a_write_names_the_value_it_replaces_on_the_device.
-- **An unconfirmed write appeared as «extern».** A write whose read-back failed or showed another value was logged later without its user. Fix: it is logged at once with its user and its outcome. Test: `store.rs` › writes_the_device_does_not_confirm_are_logged_with_their_user.
-- **The refusal of a setting in English.** The dialog showed the English message of the server. Fix: a code with setting and bounds, translated in the frontend. Tests: `store.rs` › the_settings_dialog_takes_precedence_and_can_be_switched_off; `changes.spec.ts` › F20 the settings dialog changes an interval….
-- **Debug notation in the change log.** A value without a known datapoint read like `Some(Number(20.0))`. Fix: `i18n::plain_value`. Test: `crates/i18n/src/lib.rs` › values_without_a_datapoint_read_as_plain_values.
-- **«Auf Variable zurücksetzen» without a variable.** Fix: «Auf Vorgabe zurücksetzen» where no variable is set. Test: `changes.spec.ts` › F20 the settings dialog changes an interval….
-- **The database error in the browser.** A write missing from the change log sent the message of the database to the browser. Fix: the server logs it, the answer carries `change_log_failed` and the interface a translated sentence. Test: `store.rs` › a_write_missing_from_the_change_log_says_so_without_the_database_error.
+Regression: `crates/server/src/session.rs`: a_swept_session_still_reads_as_expired; `tests/e2e/oidc.spec.ts`: F16 an expired session shows the login with the reason.
 
-Found before:
+### Stored timeout conflicts
 
-- **Timeout message with a decimal.** The message of a SmartGuard that answered too late read «nicht innerhalb von 3.0 Sekunden». Cause: the frontend wrote number parameters of an error with their JSON text. Fix: `failure_text` formats them as numbers, whole numbers without decimals. Test: `tests/e2e/failures.spec.ts` › F10 an answer slower than the timeout is reported as such.
-- **No page at the base path.** Below `BASE_PATH`, the address of the prefix with its slash, for example `/meiertobler/`, answered `{"code":"not_found"}`, so neither the start page nor the return after an OpenID Connect sign-in showed the interface. Cause: `nest()` of the router leaves that address out. Fix: the router serves the page there. Tests: `crates/server/tests/proxy.rs` › base_path_and_cookie_flags; `tests/e2e/oidc.spec.ts` › F16 F18 sign-in through Authentik opens the overview below the base path.
-- **«Anmelden» with OpenID Connect stayed on the page.** A click on the link stayed on the login page. Cause: the router of the frontend took the link `auth/login` as a page of its own. Fix: the link carries `rel="external"`, so the browser asks the server. Test: `tests/e2e/oidc.spec.ts` › F16 the service refuses a user without the required group.
-- **Note of a tile at the size of the value.** The tile «EVU-Sperre Status» wrote «Deaktiviert (das Gerät sendet Ja/Nein statt einer Zahl)» in the large type of the value. Fix: the note stands below the value in small type. Test: `tests/e2e/graphs.spec.ts` › F7 F9 graphs without recorder show the values since the page opened.
-- **A changing network showed the interface as not answering.** When the network interfaces of the machine changed, Chromium dropped the reads in flight (`net::ERR_NETWORK_CHANGED`), and every row of the page showed «Diese Oberfläche antwortet zurzeit nicht». Fix: a read that fails in the network before an answer is sent once more after a second. Test: `tests/e2e/failures.spec.ts` › F10 a read the browser loses in the network is sent once more.
-- **The crosshair disappeared with every new reading.** A user who held the pointer on a line chart of the overview lost the crosshair and its tooltip whenever the overview drew its charts anew (every recorder interval, and with every live reading). Cause: each drawing created the chart with an empty pointer state. Fix: the chart keeps the pointer position by its title, and a chart drawn anew shows the crosshair at the nearest time of its new data until the pointer leaves it; leaving the overview forgets the positions. Test: `tests/e2e/graphs.spec.ts` › F7 F8 graphs from the recorder history in postgres, mariadb and mysql, and F7 F9 graphs without recorder show the values since the page opened, each in Chromium and Firefox.
-- **Change log order within one second** (before the release of F19). Two changes of the same second came back in random order. Fix: the key of an entry starts with the microseconds of its insertion. Test: `crates/server/tests/store.rs` › the_settings_dialog_takes_precedence_and_can_be_switched_off.
-- **Button «Ältere» showed program text** (before the release of F19). The comparison in its `disabled` attribute ended the tag in the view macro. Fix: the expression stands in braces. Test: `tests/e2e/changes.spec.ts` › F19 a write through the interface appears in the changes with its user.
+A stored `SESSION_MAX_AGE=1h` was valid with a 30m idle timeout. It prevented startup after `SESSION_IDLE_TIMEOUT` changed to 2h.
+
+Startup now skips and logs the stored values that fail validation, then applies the remaining settings. A rejected increase in the idle timeout also names the idle-timeout setting correctly.
+
+Regression: `crates/server/src/operating.rs`: `a_stored_value_that_no_longer_fits_the_variables_does_not_stop_the_start` and `a_raised_idle_timeout_names_the_idle_timeout`.
+
+### F19/F20 review
+
+#### Unsafe setting limits
+
+The settings dialog and environment variables accepted an idle timeout of 0s, a device timeout of 1ms and a request gap of 1000y. The gap held the device lock and delayed every request, including login. Stored values survived a restart.
+
+The [operating-setting bounds](README.md#operating-settings-reference) now apply to both sources. Changing the request gap wakes a waiting request and applies the new gap without changing request order.
+
+Regression: `crates/server/src/operating.rs`, bound tests; `crates/server/tests/proxy.rs`, a_shorter_gap_applies_to_a_waiting_request; `crates/server/tests/store.rs`, the_settings_dialog_takes_precedence_and_can_be_switched_off.
+
+#### Retention limits
+
+A retention period of 1s erased the change log, including who changed each value, and the measurement history.
+
+A configured retention period now keeps at least one day.
+
+Regression: `operating.rs`: a_set_retention_keeps_at_least_a_day; `tests/e2e/changes.spec.ts`: F20 the settings dialog changes an interval….
+
+#### Previous write value
+
+A write took its previous value from the last settings round. This missed a later change made on the device panel, and writing the cached value back produced no log entry.
+
+The write now reads the current device value first and records an external change before recording its own change.
+
+Regression: `store.rs`: a_write_names_the_value_it_replaces_on_the_device.
+
+#### Unconfirmed-write attribution
+
+A write whose read-back failed or differed from the request was later logged as "extern", without its user.
+
+The service now logs the write immediately with its user and outcome.
+
+Regression: `store.rs`: writes_the_device_does_not_confirm_are_logged_with_their_user.
+
+#### Setting-error translations
+
+The settings dialog displayed the server's English refusal message.
+
+The server now returns an error code, setting and bounds. The frontend translates them into the interface language.
+
+Regression: `store.rs`: the_settings_dialog_takes_precedence_and_can_be_switched_off; `changes.spec.ts`: F20 the settings dialog changes an interval….
+
+#### Change-log values
+
+Values without a known datapoint appeared in debug notation, such as `Some(Number(20.0))`.
+
+The change log now formats these values with `i18n::plain_value`.
+
+Regression: `crates/i18n/src/lib.rs`: values_without_a_datapoint_read_as_plain_values.
+
+#### Reset labels
+
+The reset action read "Auf Variable zurücksetzen" even when no environment variable was set.
+
+In that case it now reads "Auf Vorgabe zurücksetzen".
+
+Regression: `changes.spec.ts`: F20 the settings dialog changes an interval….
+
+#### Database-error disclosure
+
+When a write could not be added to the change log, its database error reached the browser.
+
+The server now logs the error internally. The response carries `change_log_failed`, and the interface displays a translated message.
+
+Regression: `store.rs`: a_write_missing_from_the_change_log_says_so_without_the_database_error.
+
+### Earlier findings
+
+#### Timeout formatting
+
+A device timeout displayed "nicht innerhalb von 3.0 Sekunden". The frontend had inserted numeric error parameters as raw JSON.
+
+`failure_text` now formats numeric parameters as numbers and whole numbers without decimal places.
+
+Regression: `tests/e2e/failures.spec.ts`: F10 an answer slower than the timeout is reported as such.
+
+#### Base-path entry
+
+At `BASE_PATH`, the address ending in a slash, such as `/meiertobler/`, returned `{"code":"not_found"}`. This broke the start page and the return from OpenID Connect sign-in because the nested router's `nest()` omitted that address.
+
+The router now serves the interface there.
+
+Regression: `crates/server/tests/proxy.rs`: base_path_and_cookie_flags; `tests/e2e/oidc.spec.ts`: F16 F18 sign-in through Authentik opens the overview below the base path.
+
+#### Identity-provider navigation
+
+The OpenID Connect "Anmelden" link stayed on the login page because the frontend router treated `auth/login` as an application page.
+
+The link now has `rel="external"`, so the browser requests the address from the server.
+
+Regression: `tests/e2e/oidc.spec.ts`: F16 the service refuses a user without the required group.
+
+#### Value-note sizing
+
+The "EVU-Sperre Status" card displayed "Deaktiviert (das Gerät sendet Ja/Nein statt einer Zahl)" in the large value font.
+
+The note now appears below the value in smaller type.
+
+Regression: `tests/e2e/graphs.spec.ts`: F7 F9 graphs without recorder show the values since the page opened.
+
+#### Interrupted browser reads
+
+After a network-interface change, Chromium could cancel in-flight reads with `net::ERR_NETWORK_CHANGED`. Every row then reported "Diese Oberfläche antwortet zurzeit nicht".
+
+A read that fails at the network layer before receiving a response is now retried once after 1s.
+
+Regression: `tests/e2e/failures.spec.ts`: F10 a read the browser loses in the network is sent once more.
+
+#### Chart pointer state
+
+The crosshair and tooltip disappeared whenever the overview redrew its charts, including at each recorder interval and each live reading, although the pointer had not moved. Each redraw started with empty pointer state.
+
+Charts now keep the pointer position by chart title. After a redraw, the crosshair selects the nearest time in the new data and remains until the pointer leaves. Leaving the overview clears the stored positions.
+
+Regression: `tests/e2e/graphs.spec.ts`: F7 F8 graphs from the recorder history in postgres, mariadb and mysql, and F7 F9 graphs without recorder show the values since the page opened, each in Chromium and Firefox.
+
+#### Same-second ordering
+
+Before the F19 release, changes recorded within one second could appear in an arbitrary order.
+
+Each entry's key now begins with its insertion time in microseconds.
+
+Regression: `crates/server/tests/store.rs`: the_settings_dialog_takes_precedence_and_can_be_switched_off.
+
+#### Older-page button
+
+Before the F19 release, the "Ältere" button displayed program text. A comparison in its `disabled` attribute prematurely closed the tag in the view macro.
+
+The expression now uses braces.
+
+Regression: `tests/e2e/changes.spec.ts`: F19 a write through the interface appears in the changes with its user.

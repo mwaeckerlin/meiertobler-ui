@@ -1,13 +1,17 @@
 // The screenshots of the README: the compose test stack with the fake SmartGuard and the recorder
 // in PostgreSQL, three days of history seeded into the recorder's tables, then Chromium.
-//   npm run screenshots   (writes doc/screenshots/*.png)
-import { chromium } from '@playwright/test'
-import { mkdirSync } from 'node:fs'
+//   npm run screenshots          (writes doc/screenshots/*.png)
+//   npm run screenshots:review   (the pages of the review in both browsers, themes and widths, into
+//                                 build/screenshots, with REVISION.txt; tests/review/screenshots.spec.ts)
+import { chromium, expect } from '@playwright/test'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
-import { run, compose, upBase, down, waitFor } from './stack.mjs'
+import { run, compose, upBase, waitFor, session, buildImages, browserEnvironment, failure, stopStatus } from './stack.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const review = process.argv.includes('--review')
 const out = path.join(root, 'doc', 'screenshots')
 const DAYS = 3
 const STEP = 300
@@ -23,7 +27,6 @@ const curve = (t) => {
   const midday = (t - dayStart) > 11 * 3600 && (t - dayStart) < 14 * 3600
   return {
     'controller/1115': r1(outdoor + noise(1)),
-    'controller/1106': 0,
     'controller/2053': 0,
     'controller/2703': midday ? 2 : 1,
     ...Object.fromEntries([1, 2].flatMap((i) => [
@@ -47,14 +50,23 @@ const curve = (t) => {
 function seedSql (now) {
   const start = now - DAYS * 86400
   const values = []
-  let hours = 1254 - DAYS * 16
-  let cycles = 5237 - DAYS * 28
-  for (let t = start - (start % STEP); t < now - 60; t += STEP) {
-    // the compressor runs more when it is cold outside
-    const running = (10 - (4 + 6 * Math.sin(2 * Math.PI * t / 86400))) / 20
-    hours += STEP / 3600 * running
-    cycles += STEP / 3600 * 1.2
-    const sample = { ...curve(t), '1007/1/1033': Math.floor(hours), '1007/1/1038': Math.floor(cycles) }
+  // the counters of the fake at the transition: the last seeded value is exactly this, so the first live reading adds no jump
+  const LIVE_HOURS = 1254
+  const LIVE_CYCLES = 5237
+  const times = []
+  for (let t = start - (start % STEP); t < now - 60; t += STEP) times.push(t)
+  // the compressor runs more when it is cold outside
+  const hourStep = (t) => STEP / 3600 * ((10 - (4 + 6 * Math.sin(2 * Math.PI * t / 86400))) / 20)
+  const cycleStep = STEP / 3600 * 1.2
+  let hoursLeft = times.reduce((sum, t) => sum + hourStep(t), 0)
+  let cyclesLeft = times.length * cycleStep
+  for (const t of times) {
+    hoursLeft -= hourStep(t)
+    cyclesLeft -= cycleStep
+    // cumulative and non-decreasing, ending at the live value; what is left of the integral is subtracted from it
+    const hours = LIVE_HOURS - Math.max(0, hoursLeft)
+    const cycles = LIVE_CYCLES - Math.max(0, cyclesLeft)
+    const sample = { ...curve(t), '1007/1/1033': Math.floor(hours + 1e-6), '1007/1/1038': Math.floor(cycles + 1e-6) }
     for (const [series, v] of Object.entries(sample)) values.push(`('${series}',${t},${v === null ? 'NULL' : v})`)
   }
   const current = now - (now % BUCKET)
@@ -77,8 +89,37 @@ function seedSql (now) {
 
 async function shoot (page, name, target) {
   const file = path.join(out, `${name}.png`)
-  await (target ?? page).screenshot({ path: file, ...(target ? {} : { fullPage: false }) })
+  await page.mouse.move(0, 0)
+  await (target ?? page).screenshot({ path: file, animations: 'disabled', ...(target ? {} : { fullPage: false }) })
   console.log('wrote', path.relative(root, file))
+}
+
+/** The area that holds all of the elements, for example a row and the popover at its button. */
+async function shootArea (page, name, targets) {
+  const boxes = await Promise.all(targets.map((t) => t.boundingBox()))
+  const left = Math.min(...boxes.map((b) => b.x))
+  const top = Math.min(...boxes.map((b) => b.y))
+  const right = Math.max(...boxes.map((b) => b.x + b.width))
+  const bottom = Math.max(...boxes.map((b) => b.y + b.height))
+  const file = path.join(out, `${name}.png`)
+  await page.screenshot({ path: file, clip: { x: left, y: top, width: right - left, height: bottom - top } })
+  console.log('wrote', path.relative(root, file))
+}
+
+/** build/screenshots/REVISION.txt: the source state the screenshots show. */
+function writeRevision () {
+  const git = (args) => spawnSync('git', args, { cwd: root, encoding: 'utf8' }).stdout.trim()
+  const files = git(['status', '--short', '--', '.', ':!build'])
+  writeFileSync(path.join(root, 'build', 'screenshots', 'REVISION.txt'), [
+    `Commit: ${git(['rev-parse', '--short', 'HEAD'])}`,
+    'State: working tree with uncommitted 1.0.4 changes',
+    ...(process.env.CAPTURE_SKIP ? [`PARTIAL capture: the views ${process.env.CAPTURE_SKIP} were left out (CAPTURE_SKIP)`] : []),
+    '',
+    'Changed files (git status --short):',
+    files,
+    ''
+  ].join('\n'))
+  console.log('wrote build/screenshots/REVISION.txt')
 }
 
 async function signIn (page, url, username, password) {
@@ -89,30 +130,112 @@ async function signIn (page, url, username, password) {
   await page.getByRole('heading', { level: 1, name: 'Übersicht' }).waitFor()
 }
 
-/** Waits until the overview has read every tile and drawn its graphs from the history. */
+/** Waits until the overview has read every card and drawn its graphs from the history, and the status of the header is in order. */
 async function overviewReady (page) {
   await page.locator('.source[data-recorder="active"]').waitFor()
-  await waitFor('tiles', async () => (await page.locator('.tile[data-state="loading"]').count()) === 0, 60)
+  await page.locator('section.board .slot').first().waitFor({ timeout: 60_000 })
+  await waitFor('cards', async () => (await page.locator('.slot .card[data-state="loading"]').count()) === 0, 60)
   await page.locator('figure.chart svg path.series[d*="L"]').first().waitFor({ timeout: 60_000 })
-  await page.locator('section.alarm[data-state="success"]').waitFor({ timeout: 60_000 })
+  await page.locator('header.top .status[data-state="ok"]').waitFor({ timeout: 60_000 })
   await page.evaluate(() => document.fonts.ready)
 }
 
+/** The energy views use the review's flat tariff and the same three-day history as the other README images. */
+async function energyScreenshots (page, app) {
+  const session = await page.request.get(`${app}/api/session`)
+  if (!session.ok()) throw new Error(`reading the capture session failed: ${session.status()}`)
+  const { csrf } = await session.json()
+  if (typeof csrf !== 'string' || !csrf) throw new Error('the capture session has no CSRF token')
+  const stored = await page.request.post(`${app}/api/energy/settings`, {
+    headers: { 'x-csrf-token': csrf },
+    data: {
+      periods: [{
+        valid_from: '2026-01-01', name: 'Test', time_of_use: true,
+        components: [{ name: 'Energie', price: 30, price_low: 30 }],
+        high_windows: [{ days: [1, 2, 3, 4, 5], from: '07:00', to: '20:00' }], low_dates: [],
+        fees: [{ name: 'Grundpreis', amount: 10, interval: 'month' }], vat_included: true, vat_percent: 8.1
+      }],
+      fee_allocation: { mode: 'energy' },
+      assignment: { hot_water_rise: 3, heater_buffer_kw: null, heater_hot_water_kw: null }
+    }
+  })
+  if (!stored.ok()) throw new Error(`storing the capture tariff failed: ${stored.status()}`)
+  await waitFor('the capture tariff calculation', async () => {
+    const answer = await page.request.get(`${app}/api/energy/settings`)
+    if (!answer.ok()) throw new Error(`reading the capture tariff failed: ${answer.status()}`)
+    return !(await answer.json()).recalculating
+  }, 90)
+  const [report] = await Promise.all([
+    page.waitForResponse(response => response.url().startsWith(`${app}/api/energy/report?`) && new URL(response.url()).searchParams.get('step') === 'day'),
+    page.goto(`${app}/energy`)
+  ])
+  await expect(page.getByRole('heading', { level: 1, name: 'Energiekosten', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Monat', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  expect(report.status(), 'the monthly capture report succeeds').toBe(200)
+  expect((await report.json()).report.total.kwh, 'the seeded history supplies recorded energy').toBeGreaterThan(0)
+  const charts = page.locator('section.energy-page figure[data-chart]')
+  await expect(charts).toHaveCount(2)
+  for (const chart of await charts.all()) await expect(chart.locator('svg rect[data-value]').first()).toBeAttached()
+  await expect(page.locator('section.energy-page .message[role="status"]')).toHaveCount(0)
+  await expect(page.locator('[data-energy="recalculating"]')).toHaveCount(0)
+  await page.locator('header.top .status[data-state="ok"]').waitFor()
+  await page.evaluate(() => document.fonts.ready)
+  // The native capture uses this same comparison of the plot and its actual card width.
+  await expect(async () => {
+    const boxes = await charts.locator('svg[role="img"]').evaluateAll(plots => plots.map(plot => {
+      const figure = plot.closest('figure')
+      const style = getComputedStyle(figure)
+      const fontScale = parseFloat(getComputedStyle(document.documentElement).fontSize) / 16
+      return [plot.viewBox.baseVal.width, (figure.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)) / fontScale]
+    }))
+    expect(boxes).toHaveLength(2)
+    expect(boxes.every(([actual, wanted]) => Math.abs(actual - wanted) <= 1), 'both energy plots fit their cards').toBe(true)
+  }).toPass({ timeout: 30_000 })
+  const energyImage = path.join(out, 'energy.png')
+  await page.screenshot({ path: energyImage, fullPage: true })
+  console.log('wrote', path.relative(root, energyImage))
+  await page.goto(`${app}/settings#energy`)
+  await expect(page.getByRole('heading', { level: 2, name: 'Energiekosten', exact: true })).toBeFocused()
+  const period = page.locator('fieldset.energy-period[data-period="2026-01-01"]')
+  await expect(period).toBeVisible()
+  await expect(period.locator('[data-field="period/2026-01-01/component/1/name"] input')).toHaveValue('Energie')
+  await expect(page.locator('form.settings-form .form-actions').getByRole('button', { name: 'Speichern', exact: true })).toBeVisible()
+  await page.evaluate(() => document.fonts.ready)
+  await shoot(page, 'energy-settings')
+}
+
+const { cleanup } = session(review ? 'screenshots:review' : 'screenshots')
+let failed = null
 let state
 try {
   mkdirSync(out, { recursive: true })
-  for (const [command, args] of [['docker', ['compose', 'build']], ['docker', ['compose', '-f', 'tests/compose.yml', 'build', 'fake']]]) {
-    if ((await run(command, args)).code !== 0) throw new Error(`${command} ${args.join(' ')} failed`)
-  }
+  // the seeded history ends at the counters of the fake; with one hour per hour its counters stay there during the capture
+  process.env.TEST_FAKE_COUNTER_RATE = 'real'
+  await buildImages(['app', 'fake'], 'capture')
   state = await upBase({ identity: false })
   // the history is seeded before the service and its recorder start, so nothing writes beside it
   const seeded = await compose(state, ['exec', '-T', 'postgres', 'psql', '-q', '-v', 'ON_ERROR_STOP=1', '-U', 'recorder', '-d', 'history'],
     { input: seedSql(Math.floor(Date.now() / 1000)), quiet: true })
-  if (seeded.code !== 0) throw new Error(`seeding the history failed: ${seeded.output}`)
-  if ((await compose(state, ['up', '-d', 'app-postgres'])).code !== 0) throw new Error('app-postgres does not start')
+  if (seeded.code !== 0) throw new Error(`seeding the history failed: ${failure(seeded)}`)
+  const started = await compose(state, ['up', '-d', 'app-postgres'])
+  if (started.code !== 0) throw new Error(`app-postgres does not start: ${failure(started)}`)
   const app = `http://127.0.0.1:${state.ports.postgres}`
   await waitFor('app-postgres', async () => (await fetch(`${app}/healthz`)).ok, 120)
 
+  if (review) {
+    // the settings page with the stored recorder login needs the variant that has no recorder variable
+    const recording = await compose(state, ['up', '-d', 'app-recording'])
+    if (recording.code !== 0) throw new Error(`app-recording does not start: ${failure(recording)}`)
+    await waitFor('app-recording', async () => (await fetch(`http://127.0.0.1:${state.ports.recording}/healthz`)).ok, 120)
+    // the status with the recording off needs the variant without a database
+    const live = await compose(state, ['up', '-d', 'app-live'])
+    if (live.code !== 0) throw new Error(`app-live does not start: ${failure(live)}`)
+    await waitFor('app-live', async () => (await fetch(`http://127.0.0.1:${state.ports.live}/healthz`)).ok, 120)
+    mkdirSync(path.join(root, 'build', 'screenshots'), { recursive: true })
+    const result = await run('npx', ['playwright', 'test', '--config', 'tests/review/playwright.config.ts'], { env: browserEnvironment() })
+    if (result.code !== 0) throw new Error(`the review screenshots failed: ${failure(result)}`)
+    writeRevision()
+  } else {
   const browser = await chromium.launch()
   try {
     const desktop = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'de-CH', colorScheme: 'light', deviceScaleFactor: 1 })
@@ -121,24 +244,60 @@ try {
     await overviewReady(page)
     await shoot(page, 'overview')
     const chart = (title) => page.locator('figure.chart').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
-    await shoot(page, 'temperatures', chart('Heiz-/Kühlkreis 50: Vorlauf, Rücklauf, Sollwerte und Grenzen'))
-    await shoot(page, 'heating-curve', chart('Heiz-/Kühlkreis 50: Vorlauf gegen Aussentemperatur'))
+    const circuit = chart('Heiz-/Kühlkreis 50: Vorlauf, Rücklauf, Sollwerte und Grenzen')
+    await shoot(page, 'temperatures', circuit)
+    const series = circuit.locator('details.series')
+    if (!await series.evaluate(details => details.open)) await series.locator('summary').click()
+    await expect(series.getByRole('switch').first()).toBeVisible()
+    await shoot(page, 'chart-settings', circuit)
+    await series.locator('summary').click()
+    await page.locator('.page-head button.customize').click()
+    const customChart = page.locator('.editor-cards .custom-chart')
+    await customChart.getByRole('searchbox').fill('Vorlauftemperatur')
+    await customChart.getByRole('checkbox').first().check()
+    await expect(customChart.getByRole('button', { name: 'Grafik hinzufügen' })).toBeEnabled()
+    await shoot(page, 'overview-customize', customChart)
+    await page.locator('.edit-bar').getByRole('button', { name: 'Abbrechen' }).click()
+    await page.goto(`${app}/system#export`)
+    const exportSection = page.locator('section.export')
+    await exportSection.locator('[data-export-choice="current"]').check()
+    await exportSection.locator('[data-export-choice="series"]').check()
+    await exportSection.locator('[data-export-choice="csv"]').check()
+    const download = exportSection.locator('[data-export="download"]')
+    const received = page.waitForEvent('download')
+    await download.click()
+    await expect(download).toBeDisabled()
+    await expect(exportSection.getByRole('progressbar')).toBeVisible()
+    await shoot(page, 'export', exportSection)
+    // A fast export can finish between two progress updates. Keep its initial progress in that case.
+    const measured = exportSection.locator('progress[value]:not([value="0"]):visible')
+    const showsCount = measured.waitFor().then(() => true, () => false)
+    if (await Promise.race([showsCount, received.then(() => false)])) await shoot(page, 'export', exportSection)
+    const file = await received
+    expect(await file.failure()).toBeNull()
+    await page.goto(app)
+    await overviewReady(page)
+    await shoot(page, 'heating-curve', chart('Heiz-/Kühlkreis 50: Vorlauf in Abhängigkeit von der Aussentemperatur'))
     await page.getByRole('button', { name: '7 Tage' }).click()
     await page.locator('.source').filter({ hasText: 'Mittelwerte' }).waitFor()
     await chart('Laufstunden pro Tag').locator('path.fill').nth(1).waitFor()
-    await shoot(page, 'compressor', page.locator('section.charts').filter({ has: page.getByRole('heading', { name: 'Verdichter pro Tag' }) }))
+    // the row «Verdichter» of the overview: its heading and its cards
+    await page.locator('h2#row-compressor').scrollIntoViewIfNeeded()
+    await shootArea(page, 'compressor', [page.locator('h2#row-compressor'), page.locator('.board-cards[data-row="compressor"]')])
 
     await page.goto(`${app}/unit/1/1`)
     await page.locator('tr[data-datapoint="5201"] .reading').waitFor()
     await waitFor('unit page', async () => (await page.locator('tr[data-datapoint] [data-state="loading"]').count()) === 0, 60)
     const settings = page.locator('section.datapoints').filter({ has: page.getByRole('heading', { name: 'Einstellungen' }) })
-    await settings.scrollIntoViewIfNeeded()
+    await settings.evaluate(el => el.scrollIntoView({ block: 'start' }))
     await shoot(page, 'unit')
     const row = page.locator('tr[data-datapoint="5201"]')
-    await row.locator('input[type="number"]').fill('21.5')
+    await row.locator('button[data-action="edit"]').click()
+    await row.locator('.editor input:not([type="checkbox"])').fill('21.5')
     await row.getByRole('button', { name: 'Speichern' }).click()
-    await row.getByRole('alertdialog').waitFor()
-    await shoot(page, 'write', row)
+    const confirmation = row.getByRole('alertdialog')
+    await confirmation.waitFor()
+    await shoot(page, 'write', confirmation)
     // the change log: this write, and a change on the panel of the device that the next settings round sees
     await row.getByRole('button', { name: 'Bestätigen' }).click()
     await row.locator('.message.success').waitFor()
@@ -155,13 +314,15 @@ try {
       await page.locator('table.changes, [data-changes]').first().waitFor()
       return false
     }, 120)
-    // the navigation lists the parts once the discovery of the newly loaded page has answered
-    const navigation = () => page.getByRole('navigation').getByRole('link', { name: 'Heiz-/Kühlkreis 50' }).waitFor({ timeout: 60_000 })
+    // the navigation lists the parts once the discovery of the newly loaded page has answered; the group «Anlagenteile» holds them closed
+    const navigation = () => page.getByRole('navigation', { includeHidden: true }).getByRole('link', { name: 'Heiz-/Kühlkreis 50', includeHidden: true }).waitFor({ state: 'attached', timeout: 60_000 })
     await navigation()
+    await page.locator('header.top .status[data-state="ok"]').waitFor()
     await shoot(page, 'changes')
     await page.goto(`${app}/settings`)
-    await page.locator('form[data-setting]').first().waitFor()
+    await page.locator('.operating-field[data-setting]').first().waitFor()
     await navigation()
+    await page.locator('header.top .status[data-state="ok"]').waitFor()
     await page.evaluate(() => document.fonts.ready)
     await shoot(page, 'settings')
     await desktop.close()
@@ -179,9 +340,21 @@ try {
     await overviewReady(small)
     await shoot(small, 'phone')
     await phone.close()
+
+    // Add the two energy views after every existing image, preserving the earlier capture states.
+    const energy = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'de-CH', colorScheme: 'light', deviceScaleFactor: 1 })
+    try {
+      const page = await energy.newPage()
+      await signIn(page, app, state.username, state.password)
+      await energyScreenshots(page, app)
+    } finally { await energy.close() }
   } finally {
     await browser.close()
   }
-} finally {
-  if (state) await down()
+  }
+} catch (e) {
+  failed = e
+  console.error(e.stack ?? e.message)
 }
+const errors = await cleanup()
+process.exit(stopStatus() ?? (failed || errors.length ? 1 : 0))

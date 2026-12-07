@@ -1,15 +1,17 @@
 [workspace]
 resolver = "2"
-members = ["crates/catalogue", "crates/i18n", "crates/server", "crates/fake", "crates/frontend"]
+members = ["crates/catalogue", "crates/i18n", "crates/server", "crates/fake", "crates/frontend", "crates/ui-kit"]
 default-members = ["crates/catalogue", "crates/i18n", "crates/server", "crates/fake"]
 
 [workspace.package]
-version = "1.0.3"
+version = "1.0.4"
 edition = "2024"
+license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 catalogue = { path = "crates/catalogue" }
 i18n = { path = "crates/i18n" }
+ui-kit = { path = "crates/ui-kit" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 axum = "0.8"
@@ -27,3 +29,7 @@ opt-level = "s"
 lto = true
 strip = true
 codegen-units = 1
+
+# wasm-bindgen must read the Wasm feature metadata before processing the module.
+[profile.release.package.frontend]
+strip = false

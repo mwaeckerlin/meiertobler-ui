@@ -88,6 +88,8 @@ struct Pending {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Identity {
     pub name: String,
+    /// The `sub` claim: the identifier of the user at the provider, which never changes.
+    pub subject: String,
     pub id_token: String,
     /// Member of `OIDC_ADMIN_GROUP`, or every user when that group is not set.
     pub may_configure: bool,
@@ -254,8 +256,9 @@ impl Oidc {
             }
         }
         let may_configure = may_configure(self.settings.admin_group.as_deref(), claims.groups.as_deref());
+        let subject = claims.sub.clone();
         let name = claims.preferred_username.or(claims.email).unwrap_or(claims.sub);
-        Ok(Identity { name, id_token: id_token.to_owned(), may_configure })
+        Ok(Identity { name, subject, id_token: id_token.to_owned(), may_configure })
     }
 
     async fn verify(&self, token: &str, provider: &Provider) -> Result<Claims, OidcError> {

@@ -1,0 +1,930 @@
+import { test, expect, type Locator, type Page, type Route } from '@playwright/test'
+import { readFileSync } from 'node:fs'
+import {
+  accountMenu, base, card, closeAccountMenu, csrf, loggedIn, logout, navigation, openPage, overviewReady, password, reset, resetView, saveSettings, settled,
+  username, type Level, type Variant
+} from './stack'
+import { helpBlocks, helpParts } from './help'
+
+test.beforeEach(async () => { await reset() })
+
+// a held answer is dropped with its route; the cases on PostgreSQL put the stored view of the test user back to a new user's
+test.afterEach(async ({ page }) => {
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+  if (page.url().startsWith(base('postgres'))) await resetView(page, 'postgres')
+})
+
+const german: Record<string, string> = JSON.parse(readFileSync('crates/i18n/de.json', 'utf8'))
+
+/** The number of rows of the overview at «Standard» and at «Einsteiger» on the fake installation. */
+const STANDARD_ROWS = 7
+const BEGINNER_ROWS = 3
+/** The navigation at «Einsteiger». */
+const BEGINNER_PAGES = ['Übersicht', 'Raumtemperatur', 'Energiekosten']
+
+/** The answer of a service whose database fails. */
+const FAILED = { status: 500, contentType: 'application/json', body: JSON.stringify({ code: 'internal', message: 'the database does not answer', params: {} }) }
+
+/** The entries of the first level of the navigation: a link, or the button of a group. */
+const topLevel = (page: Page): Promise<string[]> => navigation(page).locator(':scope > ul > li').evaluateAll((items) => items.map((li) => (li.querySelector(':scope > a, :scope > button.group-toggle')?.textContent ?? '').trim()))
+
+/** The overview with every row of its level drawn: the charts follow the cards of current values. */
+async function boardDrawn (page: Page, rows: number): Promise<void> {
+  await overviewReady(page)
+  await expect(page.locator('section.board > h2.board-row')).toHaveCount(rows, { timeout: 60_000 })
+}
+
+/** The rows of the board with the keys of their cards, in their order. */
+const keysOf = (page: Page): Promise<Array<{ row: string | null, cards: Array<string | null> }>> =>
+  page.locator('section.board').evaluate((section) => Array.from(section.querySelectorAll(':scope > h2.board-row')).map((h2) => {
+    const row = h2.nextElementSibling as HTMLElement
+    return { row: row.getAttribute('data-row'), cards: Array.from(row.querySelectorAll(':scope > .slot')).map((s) => s.getAttribute('data-card')) }
+  }))
+
+/** The stored view of the signed-in user, as the service answers it. */
+async function storedView (page: Page, variant: Variant): Promise<{ stored: boolean, user: string, level: string | null, layout: Record<string, any> | null }> {
+  return (await page.request.get(`${base(variant)}/api/view`)).json()
+}
+
+/** Stores a view for the signed-in user through the service; `chosen` keeps the overview from counting its visits. */
+async function storeView (page: Page, variant: Variant, level: Level, layout: Record<string, unknown> = { chosen: true }): Promise<void> {
+  const answer = await page.request.post(`${base(variant)}/api/view`, { headers: { 'x-csrf-token': await csrf(page, base(variant)) }, data: { level, layout } })
+  expect(answer.status(), 'the view is stored').toBe(200)
+}
+
+/** The view this browser keeps where the service has no database. */
+const browserView = (page: Page): Promise<{ level?: string, layout?: Record<string, any> } | null> => page.evaluate(() => JSON.parse(window.localStorage.getItem('meiertobler-ui.view') ?? 'null'))
+
+const lineChart = (page: Page, title: string): Locator => page.locator('figure.line-chart').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
+
+/**
+ * Acts in the list «Datenreihen» of a chart. The overview draws its charts anew with every round of readings, which closes the list:
+ * the list is opened and the action done in one step, repeated while a new drawing closed it in between, under the bound of 30 s.
+ */
+async function inSeries (chart: Locator, act: (list: Locator) => Promise<void>): Promise<void> {
+  await expect(async () => {
+    const details = chart.locator('details.series')
+    if (!(await details.evaluate((d) => (d as HTMLDetailsElement).open))) await details.locator('summary').click({ timeout: 2000 })
+    await act(details.locator('.series-list'))
+  }).toPass({ timeout: 30_000 })
+}
+
+const accountButton = (page: Page): Locator => page.locator('header.top .account-button')
+
+/** The line directly below the header that names a failed load or store of the view. */
+const viewNote = (page: Page): Locator => page.locator('header.top + p.view-note[role="alert"]')
+
+/**
+ * The errors the page throws from now on. A panic of the application ends it with «unreachable»: the page stays as it was drawn and
+ * answers nothing more, so a case that reads the page afterwards checks this list as well.
+ */
+function pageErrors (page: Page): string[] {
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  return errors
+}
+
+/** Chooses a level in the account menu without waiting for the service to store it. */
+async function pickLevel (page: Page, level: Level): Promise<void> {
+  const radio = (await accountMenu(page)).locator(`input[name="level-menu"][value="${level}"]`)
+  await radio.check()
+  await expect(radio).toBeChecked()
+  await closeAccountMenu(page)
+}
+
+/** Signs in on the login page the browser shows, without loading the page anew. */
+async function signIn (page: Page): Promise<void> {
+  await page.getByLabel('Benutzername').fill(username())
+  await page.getByLabel('Passwort').fill(password())
+  await page.getByRole('button', { name: 'Anmelden' }).click()
+}
+
+/** Counts the stores of the view the page sends. */
+function viewStores (page: Page): () => number {
+  let count = 0
+  page.on('request', (request) => { if (new URL(request.url()).pathname === '/api/view' && request.method() === 'POST') count++ })
+  return () => count
+}
+
+/** Holds the next request of `method` to /api/view until the case answers it; every other request passes. */
+async function holdView (page: Page, method: 'GET' | 'POST'): Promise<{ held: Promise<Route> }> {
+  let take: (route: Route) => void = () => {}
+  const held = new Promise<Route>((resolve) => { take = resolve })
+  let taken = false
+  await page.route('**/api/view', async (route) => {
+    if (!taken && route.request().method() === method) {
+      taken = true
+      take(route)
+      return
+    }
+    await route.continue()
+  })
+  return { held }
+}
+
+/** Time for an answer that must change nothing to arrive and be handled by the page. */
+const handled = (page: Page): Promise<void> => page.waitForTimeout(2_000)
+
+type Point = { t: number, v: number | null }
+
+/**
+ * Answers every history request of the page with series made by `make`, one reading every 5 minutes over the requested period;
+ * a series `make` leaves out alternates between 0 and 1.
+ */
+async function craftHistory (page: Page, make: (key: string, times: number[]) => Point[] | undefined): Promise<void> {
+  await page.route((url) => url.pathname.endsWith('/api/history'), async (route) => {
+    const url = new URL(route.request().url())
+    const from = Number(url.searchParams.get('from'))
+    const to = Number(url.searchParams.get('to')) - 1
+    const times: number[] = []
+    for (let t = from + 150; t <= to; t += 300) times.push(t)
+    const series: Record<string, Point[]> = {}
+    for (const key of (url.searchParams.get('series') ?? '').split(',').filter((k) => k !== '')) {
+      series[key] = make(key, times) ?? times.map((t, i) => ({ t, v: i % 2 }))
+    }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ resolution: 'raw', series }) })
+  })
+}
+
+/** The local midnight in Zurich before `seconds`, in seconds. */
+function zurichMidnight (seconds: number): number {
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Zurich', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(seconds * 1000))
+  const part = (type: string): number => Number(parts.find((p) => p.type === type)?.value ?? 0)
+  return seconds - (part('hour') * 3600 + part('minute') * 60 + part('second'))
+}
+
+/** The energy and cost of one consumer in a row of a report (`ConsumerCost` of `crates/catalogue/src/energy.rs`). */
+const consumerCost = (chf: number, kwh: number, projectedChf = 0, projectedKwh = 0): Record<string, number> =>
+  ({ kwh, energy_chf: chf, fee_chf: 0, chf, untariffed_kwh: 0, high_kwh: kwh, low_kwh: 0, projected_kwh: projectedKwh, projected_chf: projectedChf, projected_untariffed_kwh: 0 })
+
+/** A row of a report (`ReportRow`), empty but for `fields`. */
+const reportRow = (fields: Record<string, unknown>): Record<string, unknown> => ({
+  label: '',
+  start: 0,
+  end: 0,
+  seconds: 0,
+  covered: 0,
+  consumers: {},
+  fees_unallocated_chf: 0,
+  fees_chf: 0,
+  kwh: 0,
+  chf: 0,
+  untariffed_kwh: 0,
+  partial: false,
+  projected_seconds: 0,
+  forecast_seconds: 0,
+  projected_kwh: 0,
+  projected_chf: 0,
+  projected_untariffed_kwh: 0,
+  projected_fees_unallocated_chf: 0,
+  assumed: false,
+  ...fields
+})
+
+/** The answer of `/api/energy/report` with a report of these rows (`Report`). */
+const reportAnswer = (step: 'hour' | 'day', rows: Array<Record<string, unknown>>, fields: Record<string, unknown> = {}): string => JSON.stringify({
+  active: true,
+  report: {
+    from: '',
+    to: '',
+    step,
+    consumers: ['circuit_1_1'],
+    rows,
+    total: reportRow({ label: 'total' }),
+    heater_hours_without_power: {},
+    tariffs: true,
+    vat_unchecked: false,
+    partial: [],
+    assumed_from: null,
+    circuits_unknown: false,
+    ...fields
+  }
+})
+
+/** The days from `from` to `to`, both included, as `YYYY-MM-DD`. */
+function daysBetween (from: string, to: string): string[] {
+  const days: string[] = []
+  for (let day = Date.parse(`${from}T00:00:00Z`); day <= Date.parse(`${to}T00:00:00Z`); day += 86_400_000) days.push(new Date(day).toISOString().slice(0, 10))
+  return days
+}
+
+// F27 header and status
+
+test('F27 a failed re-read of a fault input turns the status to «Störmeldungen nicht lesbar» while the other reads answer, until that input answers again', async ({ page }) => {
+  let failing = false
+  await page.route('**/api/units/controller/datapoints/1004', async (route) => {
+    if (failing && route.request().method() === 'GET') {
+      await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ code: 'device_unreachable', message: 'the SmartGuard does not answer', params: {} }) })
+    } else {
+      await route.continue()
+    }
+  })
+  await loggedIn(page, 'live')
+  await overviewReady(page)
+  const status = page.locator('header.top button.status')
+  await expect(status.locator('.text')).toHaveText('Keine Störung gemeldet')
+  // the fault input 1004 answered «no fault»; its next read fails
+  failing = true
+  await expect(status.locator('.text')).toHaveText('Störmeldungen nicht lesbar', { timeout: 30_000 })
+  await expect(status).toHaveAttribute('data-state', 'warning')
+  // the other datapoints answer meanwhile, and the status stays a warning over three rounds
+  for (let round = 0; round < 6; round++) {
+    await page.waitForTimeout(1_500)
+    expect(await status.getAttribute('data-state'), `round ${round}`).toBe('warning')
+  }
+  await expect(status.locator('.text')).toHaveText('Störmeldungen nicht lesbar')
+  await status.click()
+  const panel = page.locator('.popover:not([hidden]) .status-panel')
+  const faults = panel.locator('section').nth(0).locator('p.dot')
+  await expect(faults).toHaveText(/^Die Störmeldungen konnten nicht gelesen werden: .+/)
+  await expect(faults).toHaveAttribute('data-state', 'warning')
+  await expect(panel).not.toContainText('Keine Störung gemeldet.')
+  await page.keyboard.press('Escape')
+  // the input answers again
+  failing = false
+  await expect(status.locator('.text')).toHaveText('Keine Störung gemeldet', { timeout: 30_000 })
+  await expect(status).toHaveAttribute('data-state', 'ok')
+})
+
+test('F27 after a quick sign-out and sign-in one status poller reads the recorder once per interval', async ({ page }) => {
+  await loggedIn(page, 'live')
+  await overviewReady(page)
+  const interval = (await (await page.request.get(`${base('live')}/api/recorder`)).json()).interval_seconds as number
+  expect(interval, 'the recorder interval of the test stack').toBeGreaterThan(0)
+  // sign-out and sign-in within one interval: the poller of the first session still waits for its next round
+  await logout(page)
+  await signIn(page)
+  await overviewReady(page)
+  let polls = 0
+  page.on('request', (request) => { if (new URL(request.url()).pathname === '/api/recorder') polls++ })
+  const rounds = 5
+  await page.waitForTimeout(rounds * interval * 1000)
+  // one poller reads once per interval; two would read about twice as often
+  expect(polls, `reads of /api/recorder in ${rounds} intervals of ${interval} s`).toBeLessThanOrEqual(rounds + 1)
+  expect(polls, `reads of /api/recorder in ${rounds} intervals of ${interval} s`).toBeGreaterThanOrEqual(rounds - 2)
+})
+
+test('F27 F29 «Mehr dazu» by keyboard puts the focus on the revealed text, Tab stays in the help, and Escape returns the focus to (i)', async ({ page }) => {
+  const parts = helpParts(german['help.circuit.5201'])
+  expect(parts.length, 'help.circuit.5201 has more than one block').toBeGreaterThan(1)
+  await loggedIn(page, 'live')
+  await pickLevel(page, 'beginner')
+  await page.goto(`${base('live')}/unit/1/1`)
+  await settled(page)
+  const help = page.locator('tr[data-datapoint="5201"] button.help')
+  await help.focus()
+  await page.keyboard.press('Enter')
+  const popover = page.locator('.popover:not([hidden])')
+  await expect(popover).toHaveCount(1)
+  await expect(helpBlocks(popover)).toHaveText([parts[0], 'Mehr dazu'])
+  await popover.getByRole('button', { name: 'Mehr dazu' }).focus()
+  await page.keyboard.press('Enter')
+  await expect(helpBlocks(popover)).toHaveText(parts)
+  const continued = popover.locator('[data-help-continued]')
+  await expect(continued).toHaveCount(1)
+  await expect(continued).toBeFocused()
+  // the next element of the keyboard order stands in the help
+  await page.keyboard.press('Tab')
+  await expect.poll(() => page.evaluate(() => document.activeElement?.closest('.popover:not([hidden])') != null)).toBe(true)
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.popover:not([hidden])')).toHaveCount(0)
+  await expect(help).toBeFocused()
+})
+
+test('F27 F29 a help opened at the lower edge of the window and expanded with «Mehr dazu» stays inside the window, and «Schliessen» closes it', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 420 })
+  await loggedIn(page, 'live')
+  await pickLevel(page, 'beginner')
+  await page.goto(`${base('live')}/unit/1/1`)
+  await settled(page)
+  const help = page.locator('tr[data-datapoint="5201"] button.help')
+  // the page scrolls until the (i) button stands at the lower edge of the window
+  await help.evaluate((button) => { window.scrollBy(0, button.getBoundingClientRect().bottom - window.innerHeight + 8) })
+  expect(await help.evaluate((button) => button.getBoundingClientRect().bottom / window.innerHeight), 'the (i) button stands low in the window').toBeGreaterThan(0.8)
+  await help.click()
+  const popover = page.locator('.popover:not([hidden])')
+  await popover.getByRole('button', { name: 'Mehr dazu' }).click()
+  await expect(popover.locator('[data-help-continued]')).toHaveCount(1)
+  // the expanded help is placed anew: its box lies in the window
+  await expect.poll(() => popover.evaluate((p) => {
+    const r = p.getBoundingClientRect()
+    return r.top >= -0.5 && r.left >= -0.5 && r.bottom <= window.innerHeight + 0.5 && r.right <= document.documentElement.clientWidth + 0.5
+  }), { timeout: 10_000 }).toBe(true)
+  const close = popover.getByRole('button', { name: 'Schliessen' })
+  await expect(close).toBeVisible()
+  await close.click()
+  await expect(page.locator('.popover:not([hidden])')).toHaveCount(0)
+})
+
+test('F27 F29 at «Einsteiger» a link of a help text that leads to a setting shows that setting in the window', async ({ page }) => {
+  await loggedIn(page, 'live')
+  await pickLevel(page, 'beginner')
+  await boardDrawn(page, BEGINNER_ROWS)
+  // the help of the circuit card names the operating mode 5004 on the page of the circuit, in a block after «Mehr dazu»
+  await card(page, 'circuit:1/1').locator('button.help').click()
+  const popover = page.locator('.popover:not([hidden])')
+  await popover.getByRole('button', { name: 'Mehr dazu' }).click()
+  const link = popover.locator('a[data-datapoint="5004"]')
+  await expect(link).toBeVisible()
+  await link.click()
+  await expect(page).toHaveURL(/\/unit\/1\/1#dp-5004$/)
+  const row = page.locator('tr[data-datapoint="5004"]')
+  await expect(row).toBeVisible()
+  await expect(row).toBeInViewport()
+  await expect(accountButton(page)).toHaveText('installer · Einsteiger')
+})
+
+// F28 the stored view
+
+test('F28 F29 while the stored view is late the page waits, stores nothing, and applies the stored level when it arrives', async ({ page }) => {
+  await loggedIn(page, 'postgres')
+  await storeView(page, 'postgres', 'beginner')
+  const stores = viewStores(page)
+  const { held } = await holdView(page, 'GET')
+  await page.reload()
+  const answer = await held
+  await expect(page.locator('p.message.info[role="status"]', { hasText: 'Die Oberfläche startet' })).toBeVisible()
+  await expect(page.locator('header.top')).toHaveCount(0)
+  await handled(page)
+  await expect(page.locator('header.top')).toHaveCount(0)
+  expect(stores(), 'nothing is stored before the view is known').toBe(0)
+  await answer.continue()
+  await expect(accountButton(page)).toHaveText('installer · Einsteiger')
+  expect(await topLevel(page)).toEqual(BEGINNER_PAGES)
+  await expect(viewNote(page)).toHaveCount(0)
+  expect(stores(), 'the stored view is not written back').toBe(0)
+})
+
+test('F28 F29 a failed read of the stored view shows the default view with the reason, stores no change, and «Erneut versuchen» loads it', async ({ page }) => {
+  await loggedIn(page, 'postgres')
+  await storeView(page, 'postgres', 'expert')
+  let failing = true
+  await page.route('**/api/view', async (route) => {
+    if (failing && route.request().method() === 'GET') await route.fulfill(FAILED)
+    else await route.continue()
+  })
+  const stores = viewStores(page)
+  await page.reload()
+  await boardDrawn(page, STANDARD_ROWS)
+  const note = viewNote(page)
+  await expect(note).toHaveText(/^Deine gespeicherte Ansicht liess sich nicht laden\. Die Seite zeigt die Standardansicht und speichert keine Änderung\. Grund: .+Erneut versuchen$/)
+  // the default: «Standard», whatever is stored
+  await expect(accountButton(page)).toHaveText('installer')
+  // a series switched off applies on the page and is not stored
+  const chart = lineChart(page, 'Aussen und Wärmepumpe')
+  await expect(chart.locator('path.series[data-series="1007/1/1008"]')).toHaveCount(1, { timeout: 60_000 })
+  await inSeries(chart, async (list) => { await list.locator('label.series-row[data-series="1007/1/1008"] input[role="switch"]').uncheck({ timeout: 2000 }) })
+  await expect(chart.locator('path.series[data-series="1007/1/1008"]')).toHaveCount(0)
+  // the board keeps its draft and names the reason
+  await page.locator('.page-head button.customize').click()
+  await card(page, 'outdoor').locator('div.edit').getByRole('button', { name: 'Ausblenden' }).click()
+  const bar = page.locator('.edit-bar')
+  await bar.getByRole('button', { name: 'Speichern' }).click()
+  await expect(bar.locator('.message.error[role="alert"]')).toHaveText(/^Speichern fehlgeschlagen\. Deine Änderungen bleiben im Editor erhalten\. Grund: .+$/)
+  await expect(page.locator('section.board')).toHaveAttribute('data-editing', 'true')
+  await expect(card(page, 'outdoor')).toHaveCount(0)
+  await bar.getByRole('button', { name: 'Abbrechen', exact: true }).click()
+  // a level applies on the page and is not stored
+  await pickLevel(page, 'beginner')
+  await expect(accountButton(page)).toHaveText('installer · Einsteiger')
+  expect(await topLevel(page)).toEqual(BEGINNER_PAGES)
+  await handled(page)
+  expect(stores(), 'no change is sent to the service').toBe(0)
+  const stored = await storedView(page, 'postgres')
+  expect([stored.level, stored.layout?.series_off ?? {}, stored.layout?.hidden ?? []], 'the stored view stays').toEqual(['expert', {}, []])
+  // the service answers again: «Erneut versuchen» loads the stored view
+  failing = false
+  await note.getByRole('button', { name: 'Erneut versuchen' }).click()
+  await expect(note).toHaveCount(0)
+  await expect(accountButton(page)).toHaveText('installer · Profi')
+})
+
+test('F28 F29 a level the service fails to store stays in effect until sign-out, the line below the header names the reason, and «Erneut versuchen» stores it', async ({ page }) => {
+  // the answer of each store, the counted visit after sign-in included, arrives after the page was drawn anew
+  const errors = pageErrors(page)
+  await loggedIn(page, 'postgres')
+  await storeView(page, 'postgres', 'standard')
+  await page.reload()
+  await boardDrawn(page, STANDARD_ROWS)
+  let failing = true
+  await page.route('**/api/view', async (route) => {
+    if (failing && route.request().method() === 'POST') await route.fulfill(FAILED)
+    else await route.continue()
+  })
+  await pickLevel(page, 'beginner')
+  await expect(accountButton(page)).toHaveText('installer · Einsteiger')
+  const note = viewNote(page)
+  await expect(note).toHaveText(/^Deine Ansicht ist nicht gespeichert\. Sie gilt bis zum Abmelden\. Grund: .+Erneut versuchen$/)
+  expect(await topLevel(page)).toEqual(BEGINNER_PAGES)
+  expect((await storedView(page, 'postgres')).level).toBe('standard')
+  failing = false
+  await note.getByRole('button', { name: 'Erneut versuchen' }).click()
+  await expect(note).toHaveCount(0)
+  await expect.poll(async () => (await storedView(page, 'postgres')).level).toBe('beginner')
+  await expect(accountButton(page)).toHaveText('installer · Einsteiger')
+  // the page still answers: the next level applies and is stored
+  await pickLevel(page, 'standard')
+  await expect(accountButton(page)).toHaveText('installer')
+  await expect.poll(async () => (await storedView(page, 'postgres')).level).toBe('standard')
+  await expect(note).toHaveCount(0)
+  expect(errors, 'the page throws no error').toEqual([])
+})
+
+test('F28 F30 a series switch the service fails to store stays in effect, the line below the header names the reason, and «Erneut versuchen» stores it', async ({ page }) => {
+  const errors = pageErrors(page)
+  await loggedIn(page, 'postgres')
+  await storeView(page, 'postgres', 'standard')
+  await page.reload()
+  await boardDrawn(page, STANDARD_ROWS)
+  const chart = lineChart(page, 'Aussen und Wärmepumpe')
+  await expect(chart.locator('path.series[data-series="1007/1/1008"]')).toHaveCount(1, { timeout: 60_000 })
+  let failing = true
+  await page.route('**/api/view', async (route) => {
+    if (failing && route.request().method() === 'POST') await route.fulfill(FAILED)
+    else await route.continue()
+  })
+  await inSeries(chart, async (list) => { await list.locator('label.series-row[data-series="1007/1/1008"] input[role="switch"]').uncheck({ timeout: 2000 }) })
+  await expect(chart.locator('path.series[data-series="1007/1/1008"]')).toHaveCount(0)
+  const note = viewNote(page)
+  await expect(note).toHaveText(/^Deine Ansicht ist nicht gespeichert\. Sie gilt bis zum Abmelden\. Grund: .+Erneut versuchen$/)
+  expect((await storedView(page, 'postgres')).layout?.series_off ?? {}, 'nothing is stored').toEqual({})
+  failing = false
+  await note.getByRole('button', { name: 'Erneut versuchen' }).click()
+  await expect(note).toHaveCount(0)
+  await expect.poll(async () => (await storedView(page, 'postgres')).layout?.series_off).toEqual({ 'chart:outdoor': ['1007/1/1008'] })
+  await expect(chart.locator('path.series[data-series="1007/1/1008"]')).toHaveCount(0)
+  // the page still answers: the series switches on again and that is stored
+  await inSeries(chart, async (list) => { await list.locator('label.series-row[data-series="1007/1/1008"] input[role="switch"]').check({ timeout: 2000 }) })
+  await expect(chart.locator('path.series[data-series="1007/1/1008"]')).toHaveCount(1)
+  await expect.poll(async () => (await storedView(page, 'postgres')).layout?.series_off ?? {}).toEqual({})
+  expect(errors, 'the page throws no error').toEqual([])
+})
+
+test('F28 F29 without a database a browser that refuses the entry gets the line with its reason, and the chosen level stays in effect', async ({ page }) => {
+  await page.addInitScript(() => {
+    const original = Storage.prototype.setItem
+    Storage.prototype.setItem = function (this: Storage, key: string, value: string): void {
+      if (key === 'meiertobler-ui.view') throw new DOMException('the browser refuses the entry', 'QuotaExceededError')
+      original.call(this, key, value)
+    }
+  })
+  await loggedIn(page, 'live')
+  await overviewReady(page)
+  await pickLevel(page, 'beginner')
+  await expect(accountButton(page)).toHaveText('installer · Einsteiger')
+  expect(await topLevel(page)).toEqual(BEGINNER_PAGES)
+  await expect(viewNote(page)).toHaveText('Deine Ansicht ist nicht gespeichert. Sie gilt bis zum Abmelden. Grund: Dieser Browser speichert die Ansicht nicht. Erneut versuchen')
+  expect(await browserView(page), 'the browser holds no view').toBeNull()
+})
+
+test('F28 an answer of the stored view that arrives after a new sign-in leaves the view of the new session', async ({ page }) => {
+  await loggedIn(page, 'postgres')
+  await storeView(page, 'postgres', 'beginner')
+  const { held } = await holdView(page, 'GET')
+  await page.reload()
+  const stale = await held
+  await expect(page.locator('p.message.info[role="status"]', { hasText: 'Die Oberfläche startet' })).toBeVisible()
+  // the session ends at the service; the next read of the page meets its end and shows the login
+  const ended = await page.request.post(`${base('postgres')}/api/logout`, { headers: { 'x-csrf-token': await csrf(page, base('postgres')) }, data: {} })
+  expect(ended.ok(), 'the session ends').toBe(true)
+  await expect(page.getByRole('button', { name: 'Anmelden' })).toBeVisible({ timeout: 60_000 })
+  // the same user signs in again: a new session with a token of its own
+  await signIn(page)
+  await expect(accountButton(page)).toHaveText('installer · Einsteiger')
+  // the answer of the earlier session arrives now and names another level
+  await stale.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ stored: true, user: username(), level: 'expert', layout: {}, together_k: 0.5 }) })
+  await handled(page)
+  await expect(accountButton(page)).toHaveText('installer · Einsteiger')
+  expect(await topLevel(page)).toEqual(BEGINNER_PAGES)
+  await expect(viewNote(page)).toHaveCount(0)
+})
+
+test('F2 F28 a session end answered to a request of the earlier session leaves the new session signed in', async ({ page }) => {
+  await loggedIn(page, 'postgres')
+  await storeView(page, 'postgres', 'beginner')
+  const { held } = await holdView(page, 'GET')
+  await page.reload()
+  const stale = await held
+  await expect(page.locator('p.message.info[role="status"]', { hasText: 'Die Oberfläche startet' })).toBeVisible()
+  const ended = await page.request.post(`${base('postgres')}/api/logout`, { headers: { 'x-csrf-token': await csrf(page, base('postgres')) }, data: {} })
+  expect(ended.ok(), 'the session ends').toBe(true)
+  await expect(page.getByRole('button', { name: 'Anmelden' })).toBeVisible({ timeout: 60_000 })
+  await signIn(page)
+  await expect(accountButton(page)).toHaveText('installer · Einsteiger')
+  // the held read of the earlier session now meets the end of that session
+  await stale.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ code: 'session_expired', message: 'the session expired', params: {} }) })
+  await handled(page)
+  await expect(page.getByRole('button', { name: 'Anmelden' })).toHaveCount(0)
+  await expect(page.locator('[data-reason="session_expired"]')).toHaveCount(0)
+  await expect(accountButton(page)).toHaveText('installer · Einsteiger')
+  expect((await page.request.get(`${base('postgres')}/api/session`)).status(), 'the new session holds at the service').toBe(200)
+})
+
+test('F28 the answer of a store sent before a new sign-in reports nothing in the new session', async ({ page }) => {
+  await loggedIn(page, 'postgres')
+  await storeView(page, 'postgres', 'standard')
+  // away from the overview, which stores its visits
+  await page.goto(`${base('postgres')}/system`)
+  await expect(page.locator('[data-field="serialNumber"]')).toBeVisible()
+  const { held } = await holdView(page, 'POST')
+  await pickLevel(page, 'beginner')
+  const store = await held
+  await logout(page)
+  await expect(page.getByRole('button', { name: 'Anmelden' })).toBeVisible()
+  await signIn(page)
+  await expect(accountButton(page)).toHaveText('installer')
+  // the store of the earlier session fails now
+  await store.fulfill(FAILED)
+  await handled(page)
+  await expect(viewNote(page)).toHaveCount(0)
+  await expect(accountButton(page)).toHaveText('installer')
+  expect((await storedView(page, 'postgres')).level).toBe('standard')
+})
+
+test('F28 while «Speichern» waits for the service the board takes no input, success closes the editor with the saved draft, failure keeps it open', async ({ page }) => {
+  await loggedIn(page, 'postgres')
+  await storeView(page, 'postgres', 'standard')
+  await page.reload()
+  await boardDrawn(page, STANDARD_ROWS)
+  const first = await holdView(page, 'POST')
+  const board = page.locator('section.board')
+  const bar = page.locator('.edit-bar')
+  await page.locator('.page-head button.customize').click()
+  await card(page, 'outdoor').locator('div.edit').getByRole('button', { name: 'Ausblenden' }).click()
+  const draft = await keysOf(page)
+  expect(draft[0].cards).toEqual(['hot_water', 'cost', 'pump:1007/1'])
+  await bar.getByRole('button', { name: 'Speichern' }).click()
+  let store = await first.held
+  await expect(board).toHaveAttribute('aria-busy', 'true')
+  await expect(board).toHaveJSProperty('inert', true)
+  await expect(bar.getByRole('button', { name: 'Standard wiederherstellen' })).toBeDisabled()
+  await expect(bar.getByRole('button', { name: 'Speichern' })).toBeDisabled()
+  // a click on «Eine Position früher» of the second card does nothing while the board is inert
+  const forward = card(page, 'cost').locator('div.edit button').first()
+  await expect(forward).toHaveText('Eine Position früher')
+  await expect(forward).toHaveJSProperty('disabled', false)
+  await forward.click({ force: true })
+  await page.waitForTimeout(500)
+  expect(await keysOf(page), 'the draft as it was sent').toEqual(draft)
+  await store.continue()
+  await expect(board).toHaveAttribute('data-editing', 'false')
+  await expect(board).toHaveAttribute('aria-busy', 'false')
+  await expect(board).toHaveJSProperty('inert', false)
+  expect(await keysOf(page), 'the board shows the saved draft').toEqual(draft)
+  const stored = await storedView(page, 'postgres')
+  expect([stored.layout?.hidden, stored.layout?.order ?? {}]).toEqual([['outdoor'], {}])
+  // a failed store keeps the editor open with its draft
+  await page.unroute('**/api/view')
+  const second = await holdView(page, 'POST')
+  await page.locator('.page-head button.customize').click()
+  await card(page, 'cost').locator('div.edit').getByRole('button', { name: 'Ausblenden' }).click()
+  await bar.getByRole('button', { name: 'Speichern' }).click()
+  store = await second.held
+  await expect(board).toHaveAttribute('aria-busy', 'true')
+  await store.fulfill(FAILED)
+  await expect(bar.locator('.message.error[role="alert"]')).toHaveText(/^Speichern fehlgeschlagen\. Deine Änderungen bleiben im Editor erhalten\. Grund: .+$/)
+  await expect(board).toHaveAttribute('data-editing', 'true')
+  await expect(board).toHaveAttribute('aria-busy', 'false')
+  await expect(board).toHaveJSProperty('inert', false)
+  await expect(card(page, 'cost')).toHaveCount(0)
+  const hidden = page.locator('.editor-cards .hidden-cards li span')
+  await expect(hidden).toHaveCount(2)
+  await expect(hidden.filter({ hasText: 'Energiekosten' })).toHaveCount(1)
+  await expect(bar.getByRole('button', { name: 'Speichern' })).toBeEnabled()
+  // the editor reports the failed store, the line below the header does not
+  await expect(viewNote(page)).toHaveCount(0)
+  expect((await storedView(page, 'postgres')).layout?.hidden, 'the stored arrangement stays').toEqual(['outdoor'])
+})
+
+test('F28 without a database a board the browser refuses to keep stays in the editor with the reason, and the line below the header stays away', async ({ page }) => {
+  await loggedIn(page, 'live')
+  await boardDrawn(page, STANDARD_ROWS)
+  // a level chosen while the browser keeps the view: the overview counts no more visits, so nothing is stored on the next load
+  await pickLevel(page, 'expert')
+  await expect.poll(async () => (await browserView(page))?.level).toBe('expert')
+  // from the next load on, the browser refuses the entry of the view
+  await page.addInitScript(() => {
+    const original = Storage.prototype.setItem
+    Storage.prototype.setItem = function (this: Storage, key: string, value: string): void {
+      if (key === 'meiertobler-ui.view') throw new DOMException('the browser refuses the entry', 'QuotaExceededError')
+      original.call(this, key, value)
+    }
+  })
+  await page.reload()
+  await boardDrawn(page, STANDARD_ROWS)
+  await expect(accountButton(page)).toHaveText('installer · Profi')
+  await expect(viewNote(page)).toHaveCount(0)
+  await page.locator('.page-head button.customize').click()
+  await card(page, 'outdoor').locator('div.edit').getByRole('button', { name: 'Ausblenden' }).click()
+  const bar = page.locator('.edit-bar')
+  await bar.getByRole('button', { name: 'Speichern' }).click()
+  await expect(bar.locator('.message.error[role="alert"]')).toHaveText('Speichern fehlgeschlagen. Deine Änderungen bleiben im Editor erhalten. Grund: Dieser Browser speichert die Ansicht nicht.')
+  await expect(page.locator('section.board')).toHaveAttribute('data-editing', 'true')
+  await expect(card(page, 'outdoor')).toHaveCount(0)
+  await expect(page.locator('.editor-cards .hidden-cards li span')).toHaveText(['Aussentemperatur IST'])
+  await expect(bar.getByRole('button', { name: 'Speichern' })).toBeEnabled()
+  await handled(page)
+  await expect(viewNote(page)).toHaveCount(0)
+  expect((await browserView(page))?.layout?.hidden ?? [], 'the browser keeps the view as it was').toEqual([])
+})
+
+// F20 F29 the settings at «Einsteiger»
+
+// the groups of the settings dialog need its database: on PostgreSQL
+test('F20 F29 at «Einsteiger» the settings show language and level with «Alle Einstellungen»; the address of a group and the account menu show every group at once, and the level stays', async ({ page }) => {
+  await loggedIn(page, 'postgres')
+  await pickLevel(page, 'beginner')
+  await expect.poll(async () => (await storedView(page, 'postgres')).level).toBe('beginner')
+  await page.goto(`${base('postgres')}/settings`)
+  const showAll = page.locator('[data-action="show-all-settings"]')
+  await expect(showAll).toHaveText('Alle Einstellungen')
+  await expect(page.locator('section.operating-page h2')).toHaveText(['Sprache', 'Darstellung'])
+  await expect(page.locator('.operating-field[data-setting]')).toHaveCount(0)
+  await expect(page.locator('#energy')).toHaveCount(0)
+  await showAll.click()
+  await expect(page.locator('section.operating-group').first()).toBeVisible()
+  await expect(page.locator('.operating-field[data-setting]').first()).toBeVisible()
+  await expect(page.locator('#energy').getByRole('heading', { level: 2, name: 'Energiekosten' })).toBeVisible()
+  await expect(showAll).toHaveCount(0)
+  await expect(accountButton(page)).toHaveText('installer · Einsteiger')
+  await expect(page.locator('input[name="level-settings"][value="beginner"]')).toBeChecked()
+  // the address of the group of the energy costs, loaded anew, shows it at once, in view and with its heading focused
+  await page.goto('about:blank')
+  await page.goto(`${base('postgres')}/settings#energy`)
+  const energy = page.getByRole('heading', { level: 2, name: 'Energiekosten' })
+  await expect(energy).toBeVisible()
+  await expect(energy).toBeFocused()
+  await expect(energy).toBeInViewport()
+  await expect(page.locator('.operating-field[data-setting]').first()).toBeAttached()
+  await expect(page.locator('[data-action="show-all-settings"]')).toHaveCount(0)
+  // «Alle Einstellungen» of the account menu
+  const link = (await accountMenu(page)).getByRole('link', { name: 'Alle Einstellungen', exact: true })
+  await expect(link).toHaveAttribute('href', '/settings?all')
+  await link.click()
+  await expect(page).toHaveURL(/\/settings\?all$/)
+  await expect(page.locator('.operating-field[data-setting]').first()).toBeVisible()
+  await expect(page.getByRole('heading', { level: 2, name: 'Energiekosten' })).toBeVisible()
+  await expect(page.locator('[data-action="show-all-settings"]')).toHaveCount(0)
+  await expect(accountButton(page)).toHaveText('installer · Einsteiger')
+  // the link «Einstellungen» of the status panel and «Einstellungen öffnen» of the system page lead to every group as well
+  const allShown = async (): Promise<void> => {
+    await expect(page).toHaveURL(/\/settings\?all$/)
+    await expect(page.locator('.operating-field[data-setting]').first()).toBeVisible()
+    await expect(page.getByRole('heading', { level: 2, name: 'Energiekosten' })).toBeVisible()
+    await expect(page.locator('[data-action="show-all-settings"]')).toHaveCount(0)
+    await expect(accountButton(page)).toHaveText('installer · Einsteiger')
+  }
+  await page.goto(`${base('postgres')}/`)
+  await overviewReady(page)
+  await page.locator('header.top button.status').click()
+  const statusLink = page.locator('.popover:not([hidden]) .status-panel').getByRole('link', { name: 'Einstellungen', exact: true })
+  await expect(statusLink).toHaveAttribute('href', '/settings?all')
+  await statusLink.click()
+  await allShown()
+  await page.goto(`${base('postgres')}/system`)
+  await expect(page.locator('[data-field="serialNumber"]')).toBeVisible()
+  const systemLink = page.getByRole('link', { name: 'Einstellungen öffnen' })
+  await expect(systemLink).toHaveAttribute('href', '/settings?all')
+  await systemLink.click()
+  await allShown()
+  // the link of the page «Energiekosten» reaches the group at this level
+  await openPage(page, 'Energiekosten')
+  await expect(page.getByRole('heading', { level: 1, name: 'Energiekosten' })).toBeVisible()
+  await page.getByRole('link', { name: 'Tarifperioden und Zuordnung einstellen' }).last().click()
+  await expect(page).toHaveURL(/\/settings#energy$/)
+  await expect(page.getByRole('heading', { level: 2, name: 'Energiekosten' })).toBeFocused()
+  await expect(page.getByRole('heading', { level: 2, name: 'Energiekosten' })).toBeInViewport()
+  await expect(accountButton(page)).toHaveText('installer · Einsteiger')
+})
+
+// without a database the dialog is off: «Alle Einstellungen» shows its explanation instead of the groups
+test('F20 F29 without a database «Alle Einstellungen» at «Einsteiger» shows why the settings dialog is off, the energy costs and the personal choices, and the level stays', async ({ page }) => {
+  await loggedIn(page, 'live')
+  await pickLevel(page, 'beginner')
+  await page.goto(`${base('live')}/settings`)
+  const showAll = page.locator('[data-action="show-all-settings"]')
+  await expect(page.locator('section.operating-page h2')).toHaveText(['Sprache', 'Darstellung'])
+  await expect(page.locator('.view-settings section').filter({ has: page.getByRole('heading', { level: 2, name: 'Darstellung' }) }).locator('p')).toHaveText(german['view.scope_browser'])
+  await showAll.click()
+  await expect(page.locator('p[data-operating="off"][data-reason="no_database"]')).toHaveText(german['operating.off_no_database'])
+  await expect(page.locator('section.operating-group')).toHaveCount(0)
+  await expect(page.locator('.operating-field[data-setting]')).toHaveCount(0)
+  await expect(page.locator('#energy').getByRole('heading', { level: 2, name: 'Energiekosten' })).toBeVisible()
+  await expect(showAll).toHaveCount(0)
+  await expect(page.locator('.view-settings h2')).toHaveText(['Sprache', 'Darstellung'])
+  await expect(page.locator('input[name="level-settings"][value="beginner"]')).toBeChecked()
+  await expect(page.locator('.view-settings select[name="language-settings"]')).toHaveValue('de')
+  await expect(accountButton(page)).toHaveText('installer · Einsteiger')
+})
+
+test('F20 F30 a changed «Temperaturfühler zusammenfassen bis» applies to the hot water chart on the way back to the overview, without a reload or a new sign-in', async ({ page }) => {
+  // the tank B40 and the hot water of the heat pump run 0.7 K apart
+  await craftHistory(page, (key, times) => {
+    const tank = (i: number): number => 45 + 2 * Math.sin(i / 10)
+    if (key === '3/1/1001') return times.map((t, i) => ({ t, v: tank(i) }))
+    if (key === '1007/1/1021') return times.map((t, i) => ({ t, v: tank(i) + 0.7 }))
+    return undefined
+  })
+  await loggedIn(page, 'postgres')
+  const threshold = async (value: string | null): Promise<void> => {
+    const answer = await page.request.post(`${base('postgres')}/api/operating`, { headers: { 'x-csrf-token': await csrf(page, base('postgres')) }, data: { name: 'CHART_TOGETHER_THRESHOLD', value } })
+    expect(answer.status(), `CHART_TOGETHER_THRESHOLD ${value ?? 'reset'}`).toBe(200)
+  }
+  await threshold(null)
+  try {
+    await storeView(page, 'postgres', 'standard')
+    await page.reload()
+    await boardDrawn(page, STANDARD_ROWS)
+    const chart = lineChart(page, 'Warmwasser')
+    await expect(chart.locator('path.series[data-series="3/1/1001"]')).toHaveCount(1, { timeout: 60_000 })
+    await expect(chart.locator('path.series[data-series="1007/1/1021"]')).toHaveCount(1)
+    await expect(chart.locator('p.facts[data-facts="together"]')).toHaveCount(0)
+    // a mark of this page: a reload would remove it
+    await page.evaluate(() => { (window as unknown as { kept: boolean }).kept = true })
+    await (await accountMenu(page)).getByRole('link', { name: 'Alle Einstellungen', exact: true }).click()
+    const field = page.locator('.operating-field[data-setting="CHART_TOGETHER_THRESHOLD"]')
+    // the unit of the label stands beside the field
+    await expect(field.locator('label .name')).toHaveText('Temperaturfühler zusammenfassen bis')
+    await expect(field.locator('.form-value > .unit')).toHaveText('Kelvin')
+    await field.locator('input').fill('1')
+    await saveSettings(page)
+    await expect(field.locator('[data-field="source"]')).toHaveText('im Dialog gespeichert')
+    await openPage(page, 'Übersicht')
+    await boardDrawn(page, STANDARD_ROWS)
+    const together = chart.locator('p.facts[data-facts="together"]')
+    await expect(together).toContainText('Zusammengefasst:', { timeout: 60_000 })
+    await expect(together).toContainText('«Speicher B40»')
+    await expect(chart.locator('path.series[data-series="1007/1/1021"]')).toHaveCount(0)
+    await expect(chart.locator('path.series[data-series="3/1/1001"]')).toHaveCount(1)
+    expect(await page.evaluate(() => (window as unknown as { kept?: boolean }).kept), 'the page was not loaded anew').toBe(true)
+  } finally {
+    await threshold(null)
+  }
+})
+
+// F23 F30 the cost card and the charts per day
+
+test('F23 F30 the cost card sums today from midnight and yesterday up to the same time, leaves the forecast out, and names a partial price, an assumed tariff and a missing tariff', async ({ page }) => {
+  let scenario: 'complete' | 'partial' | 'assumed' | 'untariffed' = 'complete'
+  await page.route((url) => url.pathname.endsWith('/api/energy/report') && url.searchParams.has('until'), async (route) => {
+    const until = Math.floor(Number(new URL(route.request().url()).searchParams.get('until')))
+    const midnight = zurichMidnight(until)
+    const today = until > Date.now() / 1000 - 43_200
+    const rows = today
+      ? [
+          // before midnight: left out
+          reportRow({ label: 'before', start: midnight - 3600, end: midnight, seconds: 3600, covered: 3600, chf: 100, kwh: 100 }),
+          // since midnight: 1 CHF recorded, and of the projected 2 CHF the share of the time up to now, 600 of 2400 s
+          reportRow({
+            label: 'today',
+            start: midnight,
+            end: until,
+            seconds: until - midnight,
+            covered: 1800,
+            chf: 1,
+            kwh: 2,
+            projected_chf: 2,
+            projected_kwh: 4,
+            projected_seconds: 600,
+            forecast_seconds: 1800,
+            partial: scenario === 'partial',
+            assumed: scenario === 'assumed',
+            consumers: { circuit_1_1: consumerCost(1, 2, 2, 4) }
+          }),
+          // after now: left out
+          reportRow({ label: 'later', start: until + 60, end: until + 3600, forecast_seconds: 3540, projected_chf: 50, projected_kwh: 50 })
+        ]
+      : [reportRow({ label: 'yesterday', start: midnight, end: until, seconds: until - midnight, covered: until - midnight, chf: 0.75, kwh: 1.5, consumers: { circuit_1_1: consumerCost(0.75, 1.5) } })]
+    await route.fulfill({ status: 200, contentType: 'application/json', body: reportAnswer('hour', rows, { tariffs: scenario !== 'untariffed', assumed_from: scenario === 'assumed' ? '2026-01-01' : null }) })
+  })
+  await loggedIn(page, 'live')
+  const cost = card(page, 'cost')
+  const value = cost.locator('p.value')
+  const context = cost.locator('p.context')
+  const state = cost.locator('article.card')
+  await expect(value).toHaveText('CHF 1.50', { timeout: 60_000 })
+  await expect(state).toHaveAttribute('data-state', 'ok')
+  await expect(context).toContainText(/Gestern bis .+: CHF 0\.75\./)
+  scenario = 'partial'
+  await page.reload()
+  await expect(value).toHaveText('CHF 1.50 unvollständig', { timeout: 60_000 })
+  await expect(state).toHaveAttribute('data-state', 'warning')
+  scenario = 'assumed'
+  await page.reload()
+  await expect(context).toContainText(/Vor dem .+ fehlt eine Tarifperiode\./, { timeout: 60_000 })
+  await expect(value).toHaveText('CHF 1.50')
+  await expect(state).toHaveAttribute('data-state', 'warning')
+  scenario = 'untariffed'
+  await page.reload()
+  await expect(value).toHaveText('3.0kWh', { timeout: 60_000 })
+  await expect(context).toContainText('Ohne Tarifperiode lassen sich die Kosten nicht berechnen.')
+  await expect(context).toContainText(/Gestern bis .+: 1\.5kWh\./)
+  await expect(state).toHaveAttribute('data-state', 'warning')
+})
+
+test('F23 F30 the charts per day of the overview draw the stacks of the page «Energiekosten»: the fees no consumer carries and the projection of each consumer and of those fees on top', async ({ page }) => {
+  await page.route((url) => url.pathname.endsWith('/api/energy/report') && url.searchParams.get('step') === 'day', async (route) => {
+    const params = new URL(route.request().url()).searchParams
+    const days = daysBetween(params.get('from') ?? '', params.get('to') ?? '')
+    const rows = days.map((label, i) => {
+      const start = Date.parse(`${label}T00:00:00Z`) / 1000
+      const last = i === days.length - 1
+      return reportRow({
+        label,
+        start,
+        end: start + 86_400,
+        seconds: last ? 43_200 : 86_400,
+        covered: 3600,
+        kwh: 2,
+        chf: 0.7,
+        fees_chf: 0.2,
+        fees_unallocated_chf: 0.2,
+        consumers: { circuit_1_1: last ? consumerCost(0.5, 2, 0.4, 3) : consumerCost(0.5, 2) },
+        ...(last ? { projected_seconds: 600, forecast_seconds: 43_200, projected_kwh: 3, projected_chf: 0.6, projected_fees_unallocated_chf: 0.2 } : {})
+      })
+    })
+    await route.fulfill({ status: 200, contentType: 'application/json', body: reportAnswer('day', rows) })
+  })
+  await loggedIn(page, 'postgres')
+  await storeView(page, 'postgres', 'standard', { chosen: true, added: ['chart:energy_day', 'chart:cost_day'] })
+  await page.reload()
+  await boardDrawn(page, STANDARD_ROWS)
+  const costs = card(page, 'chart:cost_day')
+  const energy = card(page, 'chart:energy_day')
+  await expect(costs.locator('svg rect[data-projected="true"]')).not.toHaveCount(0, { timeout: 60_000 })
+  await expect(energy.locator('svg rect[data-projected="true"]')).not.toHaveCount(0)
+  // the series of each chart in their order, between «Zeit» and «Summe»: the projections last, on top
+  const series = async (chart: Locator): Promise<string[]> => (await chart.locator('details.table thead th').allTextContents()).map((s) => s.trim())
+  const projected = (name: string): string => german['energy.consumer_projection'].replace('{name}', name)
+  const fees = 'Grundgebühren, nicht verteilt'
+  const money = await series(costs)
+  expect([money[0], money.at(-1)]).toEqual(['Zeit', 'Summe'])
+  const consumer = money[1]
+  expect(money.slice(1, -1)).toEqual([consumer, fees, projected(consumer), projected(fees)])
+  const kwh = await series(energy)
+  expect(kwh.slice(1, -1)).toEqual([consumer, projected(consumer)])
+  // The full name and total wrap below the plot; their text remains one complete label.
+  const labels = (): Promise<string[]> => costs.locator('.chart-ends .series-total').evaluateAll((groups) => groups.map(group => Array.from(group.querySelectorAll(':scope > span')).map(span => (span.textContent ?? '').replace(/\s+/g, ' ').trim()).join(' ')))
+  await expect.poll(async () => (await labels()).some((label) => label.startsWith(projected(consumer))), `a label names «${projected(consumer)}»`).toBe(true)
+})
+
+// F7 F30 the charts
+
+test('F7 F30 the heating curve names the limits outside its scale until «Alle Grenzen zeigen» draws each with its value, and the choice survives a reload', async ({ page }) => {
+  const limits = ['Vorlauf Min. normal 55.0', 'Vorlauf Max. 55.0', 'Vorlauf Min. reduziert 52.5']
+  await loggedIn(page, 'live')
+  await boardDrawn(page, STANDARD_ROWS)
+  const curve = card(page, 'chart:curve:1/1')
+  await expect(curve.locator('svg circle.dot').first()).toBeAttached({ timeout: 60_000 })
+  const outside = curve.locator('p.facts[data-facts="outside"]')
+  await expect(outside).toContainText(german['ui.chart.above'])
+  for (const name of limits) await expect(outside).toContainText(new RegExp(`${name.replace(/\./g, '\\.')}\\s°C`))
+  await expect(curve.locator('svg line.series.ref')).toHaveCount(0)
+  await outside.getByRole('button', { name: 'Alle Grenzen zeigen' }).click()
+  await expect(curve.locator('p.facts[data-facts="outside"]')).toHaveCount(0)
+  await expect(curve.locator('svg line.series.ref')).toHaveCount(limits.length)
+  await expect.poll(async () => (await curve.locator('svg text.ref-label').allTextContents()).map((t) => t.trim()).sort()).toEqual([...limits].sort())
+  expect((await browserView(page))?.layout?.references).toEqual(['chart:curve:1/1'])
+  await page.reload()
+  await boardDrawn(page, STANDARD_ROWS)
+  await expect(curve.locator('svg circle.dot').first()).toBeAttached({ timeout: 60_000 })
+  await expect(curve.locator('svg line.series.ref')).toHaveCount(limits.length)
+  await expect(curve.locator('p.facts[data-facts="outside"]')).toHaveCount(0)
+})
+
+test('F7 F30 a series with a recorded gap stays drawn, an equal series over the whole period folds into a reference line, and a state with one reading stays drawn and is not «unverändert»', async ({ page }) => {
+  await craftHistory(page, (key, times) => {
+    const middle = Math.floor(times.length / 2)
+    switch (key) {
+      // 20 °C over the whole day, with one reading without a value in the middle
+      case '1007/1/1008': return times.map((t, i) => ({ t, v: i === middle ? null : 20 }))
+      // 20.5 °C over the whole day
+      case '1007/1/1009': return times.map((t) => ({ t, v: 20.5 }))
+      // the lock signal «Deaktiviert» over the whole day
+      case 'controller/2053': return times.map((t) => ({ t, v: 0 }))
+      // the Smart Grid signal: one reading
+      case 'controller/2703': return [{ t: times[middle], v: 2 }]
+      default: return undefined
+    }
+  })
+  await loggedIn(page, 'postgres')
+  await storeView(page, 'postgres', 'standard')
+  await page.reload()
+  await boardDrawn(page, STANDARD_ROWS)
+  const chart = lineChart(page, 'Aussen und Wärmepumpe')
+  await expect(chart.locator('path.series[data-series="controller/1115"]')).toHaveCount(1, { timeout: 60_000 })
+  // the gap breaks «unchanged»: a drawn line
+  await expect(chart.locator('path.series[data-series="1007/1/1008"]')).toHaveCount(1)
+  await expect(chart.locator('line.series.ref[data-series="1007/1/1008"]')).toHaveCount(0)
+  // equal readings over the whole period: a reference line
+  await expect(chart.locator('line.series.ref[data-series="1007/1/1009"]')).toHaveCount(1)
+  await expect(chart.locator('path.series[data-series="1007/1/1009"]')).toHaveCount(0)
+  const timeline = card(page, 'chart:timeline')
+  await expect(timeline.locator('details.unchanged > summary')).toHaveText('Unverändert im Zeitraum: 1 Zustände', { timeout: 60_000 })
+  await expect(timeline.locator('details.unchanged dt')).toHaveText(['EVU-Sperre Status'])
+  // the state with one reading stays a drawn row, up to now, and a row of the table
+  const single = timeline.locator('.timeline-row[data-row="Smart Grid Status"]')
+  await expect(single).toHaveCount(1)
+  await expect(single.locator('.timeline-track .bar')).toHaveCount(1)
+  await expect(timeline.locator('details.table tbody')).toContainText('Smart Grid Status')
+})

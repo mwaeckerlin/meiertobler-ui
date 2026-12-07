@@ -1,0 +1,228 @@
+//! The HTTP interface of the energy costs: the settings with their templates, and the report.
+
+use crate::app::{AppState, inactive_reason, session, session_with_csrf};
+use crate::energy::{self, Consumer, EnergySettings, FeeAllocation, Invalid, Step, zurich};
+use crate::error::ApiError;
+use crate::recorder::unix_now;
+use catalogue::graphs::Series;
+use catalogue::{Unit, UnitKind};
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::get;
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+type Shared = Arc<AppState>;
+
+pub fn routes() -> Router<Shared> {
+    Router::new().route("/settings", get(settings).post(change_settings)).route("/report", get(report))
+}
+
+fn recalculating(state: &AppState) -> bool {
+    state.store.as_ref().is_some_and(|s| s.energy.recalculating.load(Ordering::Relaxed) > 0)
+}
+
+/// The settings as the page shows them, with the templates, whether this user may change them, the
+/// consumers a fixed share of the fees may name: the circuits the report lists, the consumers other than the heating and
+/// cooling whose circuit is unknown, and every consumer a stored fixed share names, so no stored
+/// share is hidden.
+async fn view(state: &AppState, may_configure: bool) -> Result<Value, ApiError> {
+    let settings = state.store.as_ref().map(|s| s.energy_settings()).unwrap_or_default();
+    let internal = |e: crate::recorder::StoreError| ApiError::internal(e.to_string());
+    let circuits = match &state.store {
+        Some(store) => store.report_circuits(&enabled_circuits(state)).await.map_err(internal)?,
+        None => enabled_circuits(state),
+    };
+    let named: Vec<&str> = match &settings.fee_allocation {
+        FeeAllocation::Fixed { shares } => shares.keys().map(String::as_str).collect(),
+        _ => Vec::new(),
+    };
+    let consumers: Vec<&str> = Consumer::ALL
+        .into_iter()
+        .filter(|c| match c {
+            _ if named.contains(&c.code()) => true,
+            Consumer::Pool | Consumer::Heating | Consumer::Cooling => false,
+            _ => c.circuit().is_none_or(|unit| circuits.contains(&unit)),
+        })
+        .map(Consumer::code)
+        .collect();
+    Ok(json!({
+        "enabled": state.store.is_some(),
+        "reason": state.store.is_none().then(|| inactive_reason(state)),
+        "may_configure": may_configure,
+        "version": version(&settings),
+        "settings": settings,
+        "defaults": EnergySettings::default(),
+        "templates": catalogue::tariffs::sheets(),
+        "template_data": catalogue::tariffs::DATA_VERSION,
+        "consumers": consumers,
+        "recalculating": recalculating(state),
+    }))
+}
+
+async fn settings(State(state): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    let active = session(&state, &headers)?;
+    Ok(Json(view(&state, active.may_configure).await?))
+}
+
+/// The circuits the recorder records, by its last discovery of the enabled units.
+fn enabled_circuits(state: &AppState) -> Vec<Unit> {
+    let status = state.recorder_status.lock().expect("status lock");
+    let mut circuits: Vec<Unit> = status.series.iter().filter_map(|key| Series::parse(key)).map(|s| s.unit).filter(|u| u.kind() == UnitKind::Circuit).collect();
+    circuits.sort_unstable();
+    circuits.dedup();
+    circuits
+}
+
+/// A refused value as a code with its place and bounds, which the frontend turns into a sentence.
+pub(crate) fn refusal(error: &Invalid) -> ApiError {
+    let params = json!({ "field": error.field, "value": error.value, "min": error.min, "max": error.max });
+    ApiError::new(StatusCode::BAD_REQUEST, error.reason.code(), error.to_string(), params)
+}
+
+pub(crate) fn no_database() -> ApiError {
+    ApiError::new(StatusCode::FORBIDDEN, "energy_no_database", "the energy settings are kept in the database, and none is set up", json!({}))
+}
+
+/// The settings of a request, checked, or every refused value.
+pub(crate) fn checked(body: Value) -> Result<EnergySettings, Vec<ApiError>> {
+    let parsed: EnergySettings = serde_json::from_value(body).map_err(|e| {
+        vec![ApiError::new(StatusCode::BAD_REQUEST, "energy_invalid_document", format!("the energy settings cannot be read: {e}"), json!({ "detail": e.to_string() }))]
+    })?;
+    energy::validate_all(parsed).map_err(|refused| refused.iter().map(refusal).collect())
+}
+
+/// The state of the stored settings a form was loaded with: a save from an older state is refused,
+/// so it never replaces what another user stored meanwhile.
+pub(crate) fn version(settings: &EnergySettings) -> String {
+    use sha2::Digest;
+    crate::trust::hex(&sha2::Sha256::digest(serde_json::to_string(settings).unwrap_or_default().as_bytes()))
+}
+
+/// Computes the stored energy again after a save that changed the assignment; the heater powers
+/// apply at the report; the temperature rise decides the stored buckets.
+pub(crate) fn after_change(state: &Shared, old: &EnergySettings, new: &EnergySettings) {
+    let (a, b) = (&old.assignment, &new.assignment);
+    if a.hot_water_rise == b.hot_water_rise {
+        return;
+    }
+    let Some(store) = &state.store else { return };
+    store.energy.recalculating.fetch_add(1, Ordering::Relaxed);
+    let worker = state.clone();
+    tokio::spawn(async move {
+        if let Some(store) = &worker.store {
+            if let Err(error) = store.recalculate_energy(worker.operating().timing(), unix_now()).await {
+                tracing::error!(%error, "the stored energy cannot be computed again with the new assignment");
+            }
+            store.energy.recalculating.fetch_sub(1, Ordering::Relaxed);
+        }
+    });
+}
+
+/// Saves the whole energy settings as a save of the settings page of its own: checked, stored and
+/// logged in one entry, as `settings_api` does.
+async fn change_settings(State(state): State<Shared>, headers: HeaderMap, Json(body): Json<Value>) -> Result<Json<Value>, ApiError> {
+    let active = session_with_csrf(&state, &headers)?;
+    let request = crate::settings_api::SaveRequest { energy: Some(body), ..Default::default() };
+    crate::settings_api::save(&state, &active, request).await.map_err(crate::settings_api::Refused::single)?;
+    Ok(Json(view(&state, active.may_configure).await?))
+}
+
+#[derive(Deserialize)]
+struct ReportQuery {
+    #[serde(default)]
+    from: String,
+    #[serde(default)]
+    to: String,
+    #[serde(default)]
+    step: Option<String>,
+    /// The end of the 24 hours of a report per hour, in seconds since 1970, instead of `from` and `to`.
+    #[serde(default)]
+    until: Option<String>,
+}
+
+/// The length of the report that `until` ends: 24 hours.
+const WINDOW: i64 = 86_400;
+
+/// A report ending further after now is refused: its projection walks every quarter hour after now.
+fn too_far_ahead(end: i64, now: i64) -> Option<ApiError> {
+    let last = now + energy::MAX_FORECAST_DAYS * zurich::DAY;
+    (end > last).then(|| {
+        let max = zurich::format_date(zurich::local_day(last));
+        ApiError::new(StatusCode::BAD_REQUEST, "energy_too_far_ahead", format!("a report projects at most up to {max}"), json!({ "max": max }))
+    })
+}
+
+/// The step that fits a range: hours for up to two days, days up to a quarter, months up to three
+/// years, years beyond.
+fn automatic_step(from: i64, to: i64) -> Step {
+    let days = to - from + 1;
+    if days <= 2 {
+        Step::Hour
+    } else if days <= 92 {
+        Step::Day
+    } else if days <= 1100 {
+        Step::Month
+    } else {
+        Step::Year
+    }
+}
+
+fn bad_range(message: String, value: &str) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, "energy_bad_range", message, json!({ "value": value }))
+}
+
+/// Energy and costs of the local days `from` to `to`, both included, per hour, day, month or year;
+/// with `until`, of the 24 hours that end then, per hour.
+async fn report(State(state): State<Shared>, headers: HeaderMap, Query(query): Query<ReportQuery>) -> Result<Json<Value>, ApiError> {
+    session(&state, &headers)?;
+    if let Some(text) = &query.until {
+        let until = text.trim().parse::<i64>().ok().filter(|t| *t >= WINDOW).ok_or_else(|| bad_range(format!("{text} is no time in seconds since 1970-01-02"), text))?;
+        if let Some(refused) = too_far_ahead(until, unix_now()) {
+            return Err(refused);
+        }
+        let today = zurich::format_date(zurich::local_day(unix_now()));
+        let Some(store) = &state.store else {
+            return Ok(Json(json!({ "active": false, "reason": inactive_reason(&state), "today": today })));
+        };
+        let report = store
+            .energy_report_window(until - WINDOW, until, unix_now(), state.operating().timing(), &enabled_circuits(&state))
+            .await
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        return Ok(Json(json!({ "active": true, "report": report, "recalculating": recalculating(&state), "today": today })));
+    }
+    let date = |text: &str| zurich::parse_date(text).ok_or_else(|| bad_range(format!("{text} is no date YYYY-MM-DD"), text));
+    let (from, to) = (date(&query.from)?, date(&query.to)?);
+    if from > to {
+        return Err(bad_range(format!("the range starts {} after it ends {}", query.from, query.to), &query.from));
+    }
+    let step = match query.step.as_deref().filter(|s| !s.is_empty()) {
+        None => automatic_step(from, to),
+        Some(code) => Step::parse(code).ok_or_else(|| {
+            ApiError::new(StatusCode::BAD_REQUEST, "energy_bad_step", format!("{code} is none of hour, day, month and year"), json!({ "value": code }))
+        })?,
+    };
+    if energy::row_count(from, to, step) > energy::MAX_REPORT_ROWS {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "energy_too_many_rows",
+            format!("the report would have more than {} rows; choose a longer step", energy::MAX_REPORT_ROWS),
+            json!({ "max": energy::MAX_REPORT_ROWS }),
+        ));
+    }
+    if let Some(refused) = too_far_ahead(zurich::midnight(to + 1), unix_now()) {
+        return Err(refused);
+    }
+    let today = zurich::format_date(zurich::local_day(unix_now()));
+    let Some(store) = &state.store else {
+        return Ok(Json(json!({ "active": false, "reason": inactive_reason(&state), "today": today })));
+    };
+    let report = store
+        .energy_report(from, to, step, unix_now(), state.operating().timing(), &enabled_circuits(&state))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    Ok(Json(json!({ "active": true, "report": report, "recalculating": recalculating(&state), "today": today })))
+}

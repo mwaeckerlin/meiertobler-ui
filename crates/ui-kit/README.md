@@ -1,0 +1,284 @@
+# ui-kit
+
+For developers using ui-kit in meiertobler-ui or another application.
+
+`ui-kit` (library `ui_kit`) provides reusable browser components: styles and design tokens, header and account menu, display levels, configurable overview, charts, help popovers and value fields. meiertobler-ui uses these components. Other applications supply their own pages, cards, datapoints, help links, routes and dictionaries. The library uses Leptos for client-side rendering to WebAssembly. [FEATURES.md](https://github.com/mwaeckerlin/meiertobler-ui/blob/master/FEATURES.md), F27–F32, specifies the interface behaviour.
+
+## Dependency
+
+meiertobler-ui uses a workspace dependency. To use the crate from another application, add:
+
+```toml
+[dependencies]
+ui-kit = { git = "https://github.com/mwaeckerlin/meiertobler-ui", package = "ui-kit" }
+leptos = { version = "0.8", features = ["csr"] }
+```
+
+`Cargo.lock` records the selected Git commit. `cargo update -p ui-kit` updates that dependency. The crate version follows the meiertobler-ui workspace version.
+
+## Stylesheet
+
+Load `ui-kit.css` before the application stylesheet:
+
+```html
+<link rel="stylesheet" href="ui-kit.css">
+<link rel="stylesheet" href="style.css">
+```
+
+The stylesheet is beside the crate's `Cargo.toml`. For a Git dependency, `cargo metadata` reports that manifest file as `manifest_path`; use its directory to locate the stylesheet:
+
+```sh
+cargo metadata --format-version 1 | jq -r '.packages[] | select(.name == "ui-kit") | .manifest_path'
+```
+
+meiertobler-ui copies `crates/ui-kit/ui-kit.css` into its served assets in the `Dockerfile`. `ui_kit::STYLE` contains the same CSS for applications that serve it programmatically. The meiertobler-ui content security policy, `style-src 'self'`, prohibits inline `<style>` blocks, so serve the CSS as a separate stylesheet from the application's origin.
+
+The stylesheet defines palette values and semantic colour roles for light and dark themes. Component styles use the semantic roles. [DESIGN.md](https://github.com/mwaeckerlin/meiertobler-ui/blob/master/DESIGN.md) defines the visual rules. Use the available page width and the shared `--gutter` token for the horizontal margin.
+
+## Setup
+
+Initialize the translation and persistence adapters before mounting the interface:
+
+1. Call `ui_kit::text::install(languages, translate, storage_key)` before mounting. Supply the languages in menu order and a translation function that resolves keys and substitutes `{name}` placeholders. Use a separate storage key for each application. The library selects a saved language, otherwise the first supported browser language, otherwise the first supplied language.
+2. Include every `ui_kit::KEYS` entry in each language dictionary; see [Text keys](#text-keys). Translate application-owned headings, card names and status messages through the same adapter.
+3. Call `ui_kit::text::install_glossary(words)` with the abbreviations the texts show, as they stand there, such as `EVU` or `Max.`. Every dictionary holds the expansion of each word under `abbr.<word>`; see [Abbreviations](#abbreviations).
+4. Register the save callback with `ui_kit::view::install(save)`. It must report the actual persistence result as `Ok(())` or an error. Register the reload callback with `ui_kit::view::install_reload(load)`. After sign-in, call `ui_kit::view::loaded(stored)` with the saved view; the board and level controls wait for that value. If loading a server-stored view fails, pass a default view with the reason in `load_error`. While `load_error` is set, view changes are not saved. `SaveNote` below the header shows the reason and Try again, which calls the reload callback. After a failed save of a view already active on the page, `SaveNote` shows the reason and `retry()` saves the current view again. Call `ui_kit::view::forget()` on sign-out. The kit ignores save responses from before `forget()` or a later `loaded()` call. `local_load(key)` and `local_save(key, level, layout)` provide browser storage; `local_save` returns an error containing the text of `ui.view.browser_failed` if browser storage is unavailable or refuses the write.
+5. Create `Header` with the brand, home address, navigation, current-page callback, status, user name, settings link and sign-out callback.
+6. Create `Board` with its rows, available cards with stable keys, ordered default keys for the selected level, and the editing signal. Build a card for each custom chart in `ui_kit::view::layout().custom` and assign it to `ui_kit::board::CUSTOM_ROW`.
+7. Pass chart data to `LineChart`, `BarChart`, `Scatter`, `Timeline` or `StackedBarChart`. Give a `LineChart` a stable `chart` key to store its series visibility, Show separately and Show all limits choices with the user's overview.
+8. Implement `HelpLinks` to resolve the `[[kind:value]]` tokens in help text. Render the text with `Help`.
+
+## Example
+
+This integration excerpt uses two languages and one example card. It requires application-provided adapters:
+
+- `dictionaries::lookup` resolves every `ui_kit::KEYS` entry and its placeholders in each supported language.
+- `application::save_view` stores the view under `VIEW_KEY` and invokes the callback with the actual success or error. Its storage must match the `local_load` call shown below; report success only after the write succeeds.
+- `application::sign_out` performs the application's real sign-out.
+
+The displayed card value is sample data. Replace it with application readings. The example status stays loading until the application supplies its measured status.
+
+```rust
+use leptos::prelude::*;
+use ui_kit::board::{Board, Card, Row};
+use ui_kit::header::{Header, NavEntry, NavLink, Status};
+use ui_kit::icons::Icon;
+use ui_kit::text::{Language, t};
+use ui_kit::view::{Done, Layout, Level, Size, Stored};
+
+const VIEW_KEY: &str = "vistapool-ui.view";
+
+fn translate(code: &str, key: &str, args: &[(&str, String)]) -> String {
+    dictionaries::lookup(code, key, args)
+}
+
+fn save(level: Level, layout: &Layout, done: Done) {
+    application::save_view(VIEW_KEY, level, layout, done);
+}
+
+#[component]
+fn App() -> impl IntoView {
+    let editing = RwSignal::new(false);
+    let water = Card {
+        key: "water".to_owned(),
+        row: "now",
+        name: "Wasser".to_owned(),
+        detail: "Wert".to_owned(),
+        size: Size::Small,
+        view: ViewFn::from(|| view! { <article class="card figure"><header><h3>"Wasser"</h3></header><p class="value">"27.5°C"</p></article> }.into_any()),
+    };
+    view! {
+        <Header
+            brand=Signal::derive(|| "VistaPool".to_owned())
+            home="/".to_owned()
+            nav=Signal::derive(|| vec![NavEntry::Link(NavLink { label: "Übersicht".to_owned(), href: "/".to_owned(), icon: Some(Icon::Overview) })])
+            is_current=Callback::new(|href: String| href == "/")
+            status=Signal::derive(|| Status { state: "loading", text: "Status wird gelesen".to_owned(), ..Status::default() })
+            user=Signal::derive(|| "pool".to_owned())
+            settings=Signal::derive(|| NavLink { label: "Alle Einstellungen".to_owned(), href: "/settings".to_owned(), icon: Some(Icon::Settings) })
+            on_logout=Callback::new(|_| application::sign_out())
+        />
+        <main>
+            <button type="button" class="customize" on:click=move |_| editing.update(|e| *e = !*e)>{move || t("ui.board.customize")}</button>
+            <Board
+                rows=Signal::derive(|| vec![Row { id: "now", title: "Jetzt".to_owned() }])
+                cards=Signal::derive(move || vec![water.clone()])
+                defaults=Signal::derive(|| vec!["water".to_owned()])
+                editing=editing
+            />
+        </main>
+    }
+}
+
+fn main() {
+    let languages = vec![
+        Language { code: "de", locale: "de-CH", name: "Deutsch" },
+        Language { code: "en", locale: "en-GB", name: "English" },
+    ];
+    ui_kit::text::install(languages, translate, "vistapool-ui.language");
+    ui_kit::view::install(save);
+    let (level, layout) = ui_kit::view::local_load(VIEW_KEY).unwrap_or_default();
+    ui_kit::view::loaded(Stored { on_server: false, user: "pool".to_owned(), level, layout, load_error: None });
+    leptos::mount::mount_to_body(App);
+}
+```
+
+The `dictionaries` and `application` modules belong to the consumer application. The save adapter calls its `Done` closure once with the actual storage result. meiertobler-ui connects the kit in `crates/frontend/src/main.rs` for texts and header, `userview.rs` for server or browser storage, and `overview.rs` for board and charts.
+
+## Text keys
+
+Provide these keys in every supported language. The library passes placeholder values to the translation callback, which substitutes them into the selected text. The English column reproduces the meiertobler-ui wording as a reference.
+
+| Key | Placeholders | English |
+| --- | --- | --- |
+| `ui.board.add` | | Add a card |
+| `ui.board.add_one` | | Add |
+| `ui.board.back` | | Move one place later |
+| `ui.board.browser_only` | | This layout applies in this browser only. |
+| `ui.board.cancel` | | Cancel |
+| `ui.board.custom` | | Custom chart |
+| `ui.board.custom_add` | | Add chart |
+| `ui.board.custom_pending` | | Appears once saved. |
+| `ui.board.custom_text` | `count` | Choose up to {count} recorded series with the same unit. |
+| `ui.board.customize` | | Customize overview |
+| `ui.board.edit_title` | `user` | The layout applies on every device when signed in as "{user}". |
+| `ui.board.forward` | | Move one place earlier |
+| `ui.board.hidden` | | Hidden |
+| `ui.board.hide` | | Hide |
+| `ui.board.label` | | Overview cards |
+| `ui.board.missing` | `count` | {count} saved cards are currently unavailable. Their selection is kept. |
+| `ui.board.new` | | new |
+| `ui.board.no_series_match` | | No matching series. |
+| `ui.board.reset` | | Restore default |
+| `ui.board.reset_confirm` | | Replace |
+| `ui.board.reset_question` | `level` | Replace your layout with the default for {level}? |
+| `ui.board.save` | | Save |
+| `ui.board.save_failed` | `reason` | Saving failed. Your changes remain in the editor. Reason: {reason} |
+| `ui.board.show` | | Show |
+| `ui.board.series_search` | | Find series |
+| `ui.board.series_selected` | `selected`, `limit` | {selected} of {limit} selected |
+| `ui.board.size` | | Size |
+| `ui.board.size_full` | | Full width |
+| `ui.board.size_medium` | | Medium |
+| `ui.board.size_small` | | Small |
+| `ui.chart.above` | | Above the scale: |
+| `ui.chart.below` | | Below the scale: |
+| `ui.chart.day` | | Day |
+| `ui.chart.no_data` | | No values yet. |
+| `ui.chart.period_totals` | | Total per series for the selected period |
+| `ui.chart.select_series` | | Choose a series under Data series to draw the chart. |
+| `ui.chart.series` | | Data series |
+| `ui.chart.show_references` | | Show all limits |
+| `ui.chart.show_single` | | Show separately |
+| `ui.chart.table` | | Table |
+| `ui.chart.time` | | Time |
+| `ui.chart.together` | | Combined: |
+| `ui.chart.together_text` | `name`, `threshold`, `other` | At least 95% of paired readings from {name} and "{other}" differ by no more than {threshold}. |
+| `ui.chart.unchanged_states` | `count` | Unchanged in the period: {count} states |
+| `ui.help.more` | | More |
+| `ui.level.beginner` | | Beginner |
+| `ui.level.beginner_more` | | Standard shows more values and charts. |
+| `ui.level.beginner_text` | | Temperatures, hot water and costs, with two charts. |
+| `ui.level.expert` | | Expert |
+| `ui.level.expert_text` | | Also specialist parameters, datapoint numbers, addresses and raw values. |
+| `ui.level.hint` | `level` | Display: {level}. |
+| `ui.level.kept` | `count` | {count} of your changes kept. |
+| `ui.level.less` | `level` | Show less: {level} |
+| `ui.level.more` | `level` | Show more: {level} |
+| `ui.level.standard` | | Standard |
+| `ui.level.standard_text` | | Overview, charts, system components, changes and errors. |
+| `ui.level.switch_to` | `level` | Switch to {level} |
+| `ui.level.title` | | Display |
+| `ui.level.write_needs` | `level` | Editable at {level} or above. |
+| `ui.nav.account` | | Account, language and display |
+| `ui.nav.label` | | Main navigation |
+| `ui.nav.language` | | Language |
+| `ui.nav.logout` | | Sign out |
+| `ui.nav.menu` | | Menu |
+| `ui.popover.close` | | Close |
+| `ui.popover.help_for` | `name` | Help on "{name}" |
+| `ui.status.label` | `state` | State of the installation: {state} |
+| `ui.status.short` | | Status |
+| `ui.table.from` | | From |
+| `ui.table.state` | | State |
+| `ui.table.to` | | To |
+| `ui.table.value` | | Value |
+| `ui.view.browser_failed` | | This browser does not store the view. |
+| `ui.view.load_failed` | `reason` | Your saved view could not be loaded. The page shows the default view and saves no change. Reason: {reason} |
+| `ui.view.retry` | | Try again |
+| `ui.view.save_failed` | `reason` | Your view is not saved. It applies until you sign out. Reason: {reason} |
+
+## Abbreviations
+
+Every text the kit shows, in the header, the status panel, the overview, the charts and the help, renders each installed abbreviation as `<abbr title="expansion">`; the text stays text and is never parsed as markup. A drawing of a chart has no `<abbr>`: a label with an abbreviation stands in a group `<g>` whose `<title>` follows the `<text>` and holds «EVU: Energieversorgungsunternehmen», so the text of the label keeps its own content. The expansion is the text of `abbr.<word>` in the current language and changes with it.
+
+A word counts only as a whole word: no letter, digit or `_` touches it, so `EVU` counts in «EVU-Sperre» and not in «MEVU» or «EVUX». A word that ends in a point, such as `Max.`, needs that boundary only before it. A link token `[[kind:value]]` and an address that starts with `http://`, `https://` or `www.` stay text. Of two words that start at one place, the longer one counts.
+
+meiertobler-ui installs every word that has a key `abbr.<word>` in its dictionaries (`i18n::abbreviations()`); a text it renders itself outside the kit calls `ui_kit::text::abbreviated(text)`.
+
+## Public items
+
+- `ui_kit::STYLE` contains `ui-kit.css`. `ui_kit::KEYS` lists the required translation keys.
+- `text`: `Language { code, locale, name }`; `Translate = fn(code, key, args) -> String`; `install(languages, translate, storage_key)`; `languages()`; `language()` and `language_untracked()`, the current code; `locale()`, its `Intl` locale; `set_language(code)`, which also remembers the choice and sets `lang` on the document; `t(key)`; `tf(key, args)`; `install_glossary(words)`; `glossary()`, the installed abbreviations; `expansion(word)`, the text of `abbr.<word>`; `Piece::{Text, Abbr}` and `abbreviations(text, words)`, the splitting of a text at the whole words of a glossary; `abbreviated(text)`, the view of a text with each installed abbreviation as `<abbr title>`; `table_label(text)`, the original row or column name followed by visible glossary definitions on screen and in print; `abbr_title(text)`, the expansions of the abbreviations of a text as one line for an SVG `<title>`, `None` without one.
+- `format`: `number(value, decimals)` and `number_plain(value, decimals)` in the current language, the second without thousands separator; `age_text(seconds)`, such as «vor 3 Minuten»; `date_time(seconds)`; `time_of_day(seconds)`; `tick(seconds, step, span)`, the label of an axis tick; `local_day(seconds)`, `YYYY-MM-DD`; `day_label(day)`; `now_seconds()`.
+- `view`: `Level { Beginner, Standard, Expert }` with `ALL`, `code()`, `parse(code)` and `name()`; `Size { Small, Medium, Full }` with `ALL`, `code()` (`s`, `m`, `l`) and `name()`; `Layout`, the user's overview changes relative to the selected level's default (`version`, `order`, `size`, `hidden`, `added`, `custom`, `series_off`, `series_on`, `single`, `references`, `known`, `visits`, `chosen`) with `changes()`, `changed()` and `reset()`; `LAYOUT_VERSION`; `Stored { on_server, user, level, layout, load_error }`; `Done = Box<dyn FnOnce(Result<(), String>)>`; `Save = fn(Level, &Layout, Done)`; `SaveState { pending, error }`; `install(save)`; `install_reload(load)`; `loaded(stored)`; `forget()`; `stored()`; `level()` and `level_untracked()`; `layout()`; `set_level(level)`; `update_layout(change)`; `commit(layout, done)`, which applies the layout after the save callback reports success; `save_state()`; `retry()`; `count_visit(until)`; `local_load(key)`; `local_save(key, level, layout) -> Result<(), String>`; components `LevelChoice { compact?, name, labelled_by?, value?, on_change? }`, the radios of the three levels with the ids `<name>-<code>`, and `SaveNote`, which `Header` shows below the header bar.
+- `icons`: `Icon` provides the brand, menu, close, account, chevron and page symbols based on Lucide icons. `icon(Icon)` returns decorative inline SVG that inherits the surrounding text colour.
+- `header`: `NavLink { label, href, icon }` with an optional `Icon` shown before the label in compact navigation and in other links that render it; `NavEntry::Link(NavLink)` and `NavEntry::Group { label, icon, links }`; `LAYOUTS` lists the values of `data-layout` in selection order: `wide` shows page links in one row; `compact` replaces them with «Menü» in one row. `Header` measures these candidates on resize and content changes, then falls back to the two-row `tight` layout with an account icon. Every layout shows the full user name in the account menu; `StatusRow { state, text }` with `state` one of `ok`, `info`, `warning`, `error` and `loading`; `StatusGroup { title, rows }`; `Status { state, text, groups, commands, links }`; components `Header { brand, home, nav, is_current, status, user, settings, on_logout }` and `LanguageChoice { name, labelled_by?, value?, on_change? }`, a labelled native select of the languages by their full names. `labelled_by` of `LanguageChoice` and `LevelChoice` names the id of a heading that labels the control instead of its own label or legend; `value` and `on_change` switch on the draft mode (see [Draft mode](#draft-mode)).
+- `charts`: `Line { key, label, short, slot, points, bounds, default_off, gaps }` with `Line::new(key, label, short, slot, points)`, where `gaps` are the times the recording holds no value of the series; `Together { first, second, threshold }`; `unchanged(points, bounds, gaps, from, to)`, whether a series held one value through the chosen period; `pair(a, b)`; `nice_ticks(min, max, count)`; `narrow_window()`; `forget_pointers()`; `properties(values)`; `Segment { from, to, slot, label }`; `TimelineRow { label, segments, readings }`, `readings` the number of readings the segments come from; `Stack { label, slot, values, projected }`, where a projected stack keeps the colour of its `slot` with a light fill and a dashed outline; components `LineChart { title, unit, lines, note?, chart?, together?, facts?, series_open?, range? }`, `range` the period the user chose, `BarChart { title, unit, bars, series }`, `Scatter { title, x_unit, y_unit, points, references, unit?, chart? }`, whose `chart` key keeps «Alle Grenzen zeigen» with the overview, `Timeline { title, rows, from, to }` and `StackedBarChart { title, unit, labels, stacks, decimals, empty, total }`. A `slot` from 1 to 11 selects `--series-<slot>`; 0 selects the reference colour.
+- `board`: `Row { id, title }`; `Card { key, row, name, detail, size, view }`; `SeriesOption { key, name, part, unit }`; `CUSTOM_SERIES` (4); `CUSTOM_ROW` (`custom`); component `Board { rows, cards, defaults, editing, series? }`.
+- `help`: `Block::{Paragraph, List}`; `blocks(text)`; `Inline::{Text, Link { kind, value }}`; `inlines(text)`; trait `HelpLinks { link(kind, value, close) -> Option<AnyView>, text(kind, value) -> Option<String> }`, where `text` returns `None` by default for a token the application does not know, which stays as written; component `Help { name, text, links?, brief?, facts? }`.
+- `popover`: component `Popover { anchor, open, on_dismiss, label, closable, children }`.
+- `editors`: components `NumberField { id, label, draft, unit, on_edit }`, `ChoiceField { id, label, draft, options, on_edit }` and `SwitchField { id, label, checked, text, on_edit }`; `split_unit(label)`, which turns «Preis (Rp./kWh)» into the name «Preis» and the unit «Rp./kWh» and leaves every other label whole; component `FormRow { label, unit?, control?, help?, after?, field?, children }`, one line of a form (see [Forms](#forms)).
+- `actions`: `Symbol::{Pencil, History}`; components `ActionButton { symbol, action, label, tip, expanded, on_click, anchor? }` and `ActionLink { symbol, action, href, label, tip }`, the small actions beside a value (see [Forms](#forms)).
+
+A property marked `?` is optional.
+
+## Forms
+
+`FormRow` gives forms a shared two-column layout. The first column holds the label (`<label for=control>` with `<span class="name">`) and its help; the second holds the control, its unit and `after`. The label column is limited to 40% of the row and `--form-label` (18rem). Each `.form-row` sets `container-type: inline-size`. The query `@container (width < 35rem)` stacks its children when the row itself is narrower than 35rem, in a page, panel or card. At 35rem, 60% of the row width minus the 1rem gap leaves 20rem for the control column. Labels and controls align across rows of the same container. Rows have no frame; a panel groups related rows where that distinction serves the form.
+
+- `label` is the name in the current language. A name that ends in a unit in brackets shows the unit beside the control (`split_unit`), so the dictionaries keep one text per field for the label, the change log and the error messages. `unit` sets a unit where the name carries none.
+- `control` is the id of the control the label names. Without it the line holds several controls with labels of their own, and the second column is a group named by the label.
+- `help` is the help button, usually `Help` with the same name; `after` holds what follows the control: buttons stay on its line, a paragraph, a message, a list or a `div` take a line of their own in the second column, `p.note` in the small quiet type.
+- `field` becomes `data-field` of the line.
+
+```rust
+let name = Signal::derive(|| t("energy.field_price")); // «Preis (Rp./kWh)»
+let help_text = Signal::derive(|| t("help.energy.field_price"));
+view! {
+    <FormRow label=name control="price".to_owned() field="period/1/price".to_owned() help=move || view! { <Help name=name text=help_text /> }>
+        <input id="price" class="amount" type="text" inputmode="decimal" />
+    </FormRow>
+}
+```
+
+Text inputs other than `.amount` and `.time` use at most 20rem inside `.form-value`. Selects use `width: auto`, `min-width: min(100%, 20rem)` and `max-width: 100%`. They can grow for longer options and remain within their column. `input.amount` uses `--amount`; checkboxes are 1.25rem wide. Long names wrap within their label, with the help button beside them. An invalid control (`aria-invalid="true"`) has an error-coloured border; an invalid radio or checkbox has an error-coloured ring.
+
+`ActionButton` and `ActionLink` are the small actions beside a value: a symbol in the quiet text colour with a hit area of 2rem, a visible keyboard focus, and a tip left of it that hover and keyboard focus show. `label` is the accessible name and names the action and the thing it acts on («‹Name› bearbeiten»); `tip` is the description (`aria-describedby`), short, and may add a fact such as the last change; `action` becomes `data-action`. `ActionButton` carries `aria-expanded` from `expanded`, and `anchor` is the reference a `Popover` at the button hangs at. The symbols are inline SVG; no icon font is involved.
+
+## Draft mode
+
+`LanguageChoice` and `LevelChoice` apply a choice at once through `set_language` and `set_level`, as the account menu and the login page use them. A page that saves the language and the level together with other settings passes `value`, the signal of its draft, and `on_change`, which receives the chosen code or level; the control then shows the draft and changes nothing in effect. The page applies its draft with `set_language` and `loaded` (or `set_level`) once its save succeeded.
+
+```rust
+let language = RwSignal::new(None::<String>);
+let level = RwSignal::new(None::<Level>);
+view! {
+    <h2 id="page-language">{move || t("ui.nav.language")}</h2>
+    <LanguageChoice
+        name="language-page"
+        labelled_by="page-language"
+        value=Signal::derive(move || language.get().unwrap_or_else(ui_kit::text::language))
+        on_change=Callback::new(move |code: String| language.set(Some(code)))
+    />
+    <h2 id="page-level">{move || t("ui.level.title")}</h2>
+    <LevelChoice
+        name="level-page"
+        labelled_by="page-level"
+        value=Signal::derive(move || level.get().unwrap_or_else(ui_kit::view::level))
+        on_change=Callback::new(move |chosen: Level| level.set(Some(chosen)))
+    />
+}
+```
+
+meiertobler-ui uses the draft mode on «Einstellungen» (`crates/frontend/src/operating.rs`, `ViewSettings`).

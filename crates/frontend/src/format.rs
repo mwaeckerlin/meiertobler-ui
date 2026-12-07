@@ -4,12 +4,8 @@ use crate::state::{Failure, lang, t, tf};
 use catalogue::{Catalogue, DataType, Datapoint, Note, Reading, Unit, UnitKind};
 use i18n::Lang;
 use serde_json::Value;
-use wasm_bindgen::JsValue;
 
-/// A number with a thousands separator (’ in Swiss German) and a decimal point.
-pub fn number(value: f64, decimals: usize) -> String {
-    i18n::number(lang(), value, decimals)
-}
+pub use ui_kit::format::{age_text, date_time, day_label, local_day, now_seconds, number, number_plain, time_of_day};
 
 /// Decimals shown for a unit of the catalogue.
 pub fn decimals(unit: Option<&str>, value: f64) -> usize {
@@ -34,14 +30,26 @@ pub fn unit_label(unit: Option<&str>) -> String {
     }
 }
 
-pub fn with_unit(value: f64, unit: Option<&str>) -> String {
+/// The number and the unit of a value, each for a column of its own.
+pub fn number_parts(value: f64, unit: Option<&str>) -> (String, String) {
     // a whole number without unit is a code or a count, written without separators
     if unit.is_none() && value.fract() == 0.0 {
-        return format!("{}", value as i64).replace('-', "−");
+        return (number_plain(value, 0), String::new());
     }
-    let label = unit_label(unit);
-    let text = number(value, decimals(unit, value));
+    (number(value, decimals(unit, value)), unit_label(unit))
+}
+
+pub fn with_unit(value: f64, unit: Option<&str>) -> String {
+    let (text, label) = number_parts(value, unit);
     if label.is_empty() { text } else { format!("{text} {label}") }
+}
+
+/// A value with its sign, as a shift reads: «+1.5 K», «0.0 K», «−2.0 K».
+pub fn signed_text(dp: &Datapoint, value: f64) -> String {
+    let text = with_unit(value, dp.unit.as_deref());
+    // a value that rounds to zero at the decimals of its unit carries no sign
+    let shown = (value * 10f64.powi(decimals(dp.unit.as_deref(), value) as i32)).round();
+    if shown > 0.0 { format!("+{text}") } else { text }
 }
 
 pub fn datapoint_name(dp: &Datapoint) -> String {
@@ -89,30 +97,88 @@ pub fn range_text(dp: &Datapoint) -> String {
     }
 }
 
+/// The text of a note. Only a value out of its documented range and an option the document does
+/// not name carry one: the user needs them to read the value correctly.
 pub fn note_text(note: &Note) -> String {
     match note {
-        Note::TypeMismatch { received } => t(match received {
-            catalogue::Received::Boolean => "note.boolean_for_number",
-            catalogue::Received::Number => "note.number_for_boolean",
-        }),
         Note::OutOfRange => t("note.out_of_range"),
         Note::UnknownOption => t("note.unknown_option"),
     }
 }
 
+/// What the value column shows of a value: number and unit for a column each, or one text.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shown {
+    Number { number: String, unit: String },
+    Text(String),
+}
+
+pub fn value_shown(dp: &Datapoint, value: &Value) -> Shown {
+    if value.as_bool().is_none() {
+        if let Some(n) = value.as_f64() {
+            if !(dp.labels.is_some() && n.fract() == 0.0) {
+                let (number, unit) = number_parts(n, dp.unit.as_deref());
+                return Shown::Number { number, unit };
+            }
+        }
+    }
+    Shown::Text(value_text(dp, value))
+}
+
+/// A reading split for the value column: the value, the notes below it and the state that colours it.
+pub struct ReadingParts {
+    pub shown: Shown,
+    pub notes: Vec<String>,
+    pub state: &'static str,
+}
+
+pub fn reading_parts(dp: &Datapoint, reading: &Reading) -> ReadingParts {
+    match reading {
+        Reading::Value { value, notes } => ReadingParts {
+            shown: value_shown(dp, value),
+            notes: notes.iter().map(note_text).collect(),
+            state: if notes.is_empty() { "ok" } else { "warning" },
+        },
+        Reading::Missing { .. } => ReadingParts { shown: Shown::Text(t("value.missing")), notes: Vec::new(), state: "warning" },
+        Reading::Invalid { raw } => {
+            ReadingParts { shown: Shown::Text(tf("value.invalid", &[("raw", raw.to_string())])), notes: Vec::new(), state: "error" }
+        }
+    }
+}
+
 /// The text of a reading and the state that colours it.
 pub fn reading_text(dp: &Datapoint, reading: &Reading) -> (String, &'static str) {
+    let parts = reading_parts(dp, reading);
+    let mut text = match parts.shown {
+        Shown::Number { number, unit } if unit.is_empty() => number,
+        Shown::Number { number, unit } => format!("{number} {unit}"),
+        Shown::Text(text) => text,
+    };
+    for note in &parts.notes {
+        text = format!("{text} ({note})");
+    }
+    (text, parts.state)
+}
+
+/// The figure of a tile, the note below it and the state that colours it. A sentence never stands
+/// in the large type of the figure.
+pub fn tile_text(dp: &Datapoint, reading: &Reading) -> (String, Option<String>, &'static str) {
     match reading {
         Reading::Value { value, notes } => {
-            let mut text = value_text(dp, value);
-            for note in notes {
-                text = format!("{text} ({})", note_text(note));
-            }
-            (text, if notes.is_empty() { "ok" } else { "warning" })
+            let note = (!notes.is_empty()).then(|| notes.iter().map(note_text).collect::<Vec<_>>().join(" "));
+            let state = if note.is_some() { "warning" } else { "ok" };
+            (value_text(dp, value), note, state)
         }
-        Reading::Missing { .. } => (t("value.missing"), "warning"),
-        Reading::Invalid { raw } => (tf("value.invalid", &[("raw", raw.to_string())]), "error"),
+        Reading::Missing { .. } => (t("value.missing_short"), Some(t("value.missing")), "warning"),
+        Reading::Invalid { raw } => (t("value.invalid_short"), Some(tf("value.invalid", &[("raw", raw.to_string())])), "error"),
     }
+}
+
+/// Whether the device itself refused or does not offer the datapoint: a stable property of the
+/// installation, so the datapoint is not available there. Network, timeout and session failures
+/// are no such case.
+pub fn is_refused(failure: &Failure) -> bool {
+    matches!(failure.code().as_str(), "device_not_available" | "device_rejected" | "device_not_found" | "device_forbidden" | "device_not_implemented")
 }
 
 /// The sentence for the user about a failed call.
@@ -122,6 +188,8 @@ pub fn failure_text(failure: &Failure) -> String {
         params
             .get(name)
             .map(|v| match (v.as_str(), v.as_f64()) {
+                // a date the service names, such as the last day a report may reach, as the language writes it
+                (Some(text), _) if name == "max" => catalogue::energy::zurich::parse_date(text).map_or_else(|| text.to_owned(), date_text),
                 (Some(text), _) => text.to_owned(),
                 (None, Some(n)) => number(n, if n.fract() == 0.0 { 0 } else { 1 }),
                 (None, None) => v.to_string(),
@@ -183,47 +251,11 @@ pub fn unit_href(unit: Unit) -> String {
     }
 }
 
-fn date_options(fields: &[(&str, &str)]) -> JsValue {
-    let options = js_sys::Object::new();
-    for (key, value) in fields {
-        let _ = js_sys::Reflect::set(&options, &JsValue::from_str(key), &JsValue::from_str(value));
+/// A date, in days since 1970-01-01, as the language writes it.
+pub fn date_text(days: i64) -> String {
+    let (y, m, d) = catalogue::energy::zurich::civil_from_days(days);
+    match lang() {
+        Lang::De | Lang::Fr => format!("{d:02}.{m:02}.{y}"),
+        _ => format!("{d:02}/{m:02}/{y}"),
     }
-    options.into()
-}
-
-/// A time in seconds as date and time in the current language.
-pub fn date_time(seconds: f64) -> String {
-    let date = js_sys::Date::new(&JsValue::from_f64(seconds * 1000.0));
-    date.to_locale_string(
-        lang().locale(),
-        &date_options(&[("day", "2-digit"), ("month", "2-digit"), ("year", "numeric"), ("hour", "2-digit"), ("minute", "2-digit")]),
-    )
-    .into()
-}
-
-/// A short tick label: the time for ranges up to two days, else the date.
-pub fn tick(seconds: f64, span: f64) -> String {
-    let date = js_sys::Date::new(&JsValue::from_f64(seconds * 1000.0));
-    let fields: &[(&str, &str)] =
-        if span <= 2.0 * 86400.0 { &[("hour", "2-digit"), ("minute", "2-digit")] } else { &[("day", "2-digit"), ("month", "2-digit")] };
-    date.to_locale_string(lang().locale(), &date_options(fields)).into()
-}
-
-/// The local calendar day of a time, `YYYY-MM-DD`.
-pub fn local_day(seconds: f64) -> String {
-    let date = js_sys::Date::new(&JsValue::from_f64(seconds * 1000.0));
-    format!("{:04}-{:02}-{:02}", date.get_full_year(), date.get_month() + 1, date.get_date())
-}
-
-pub fn day_label(day: &str) -> String {
-    let parts: Vec<&str> = day.split('-').collect();
-    match parts.as_slice() {
-        [_, m, d] if lang() == Lang::De => format!("{d}.{m}."),
-        [_, m, d] => format!("{d}/{m}"),
-        _ => day.to_owned(),
-    }
-}
-
-pub fn now_seconds() -> f64 {
-    js_sys::Date::now() / 1000.0
 }

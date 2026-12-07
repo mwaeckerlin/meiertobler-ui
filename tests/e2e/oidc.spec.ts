@@ -1,5 +1,7 @@
 import { test, expect, type Page } from '@playwright/test'
-import { base, csrf, password, reset, settled, writeValue } from './stack'
+import { readFileSync } from 'node:fs'
+import { base, csrf, logout, openPage, password, reset, saveSettings, settingField, settled, writeValue } from './stack'
+import { tableRows } from './archive'
 
 test.beforeEach(async () => { await reset() })
 
@@ -40,19 +42,21 @@ async function signedIn (page: Page, start: string, user: string): Promise<void>
   await page.getByRole('link', { name: 'Anmelden' }).click()
   await authentik(page, user)
   await expect(page.getByRole('heading', { level: 1, name: 'Übersicht' })).toBeVisible({ timeout: signIn })
-  // the discovery of the parts has its answer and the navigation is complete before a step acts on the page
-  await expect(page.getByRole('navigation').getByRole('link', { name: 'Heiz-/Kühlkreis 50' })).toBeVisible()
+  // the discovery of the parts has its answer and the navigation is complete before a step acts on the page; the unit pages stand
+  // in the closed group «Anlagenteile»
+  await expect(page.getByRole('navigation', { includeHidden: true }).getByRole('link', { name: 'Heiz-/Kühlkreis 50', includeHidden: true })).toBeAttached()
 }
 
 test('F16 F18 sign-in through Authentik opens the overview below the base path', async ({ page }) => {
   await signedIn(page, app(), 'home-user')
-  await expect(page.locator('header .user')).toHaveText('home-user')
+  await expect(page.locator('header.top .account-button')).toHaveText('home-user')
   expect(new URL(page.url()).pathname).toBe('/meiertobler/')
   const sid = (await page.context().cookies()).find((c) => c.name === 'sid')
   expect(sid?.path).toBe('/meiertobler/')
   expect(sid?.secure).toBe(false)
   await expect(page.getByRole('navigation').getByRole('link', { name: 'System' })).toHaveAttribute('href', '/meiertobler/system')
-  await page.getByRole('navigation').getByRole('link', { name: 'Heiz-/Kühlkreis 50' }).click()
+  await expect(page.getByRole('navigation', { includeHidden: true }).getByRole('link', { name: 'Heiz-/Kühlkreis 50', includeHidden: true })).toHaveAttribute('href', '/meiertobler/unit/1/1')
+  await openPage(page, 'Heiz-/Kühlkreis 50')
   await expect(page).toHaveURL(/\/meiertobler\/unit\/1\/1$/)
   await settled(page)
   await expect(page.locator('tr[data-datapoint="5201"] .reading')).toContainText('°C')
@@ -89,32 +93,46 @@ test('F16 a tampered state is refused', async ({ page }) => {
 })
 
 test('F16 an expired session shows the login with the reason', async ({ page }) => {
-  // the idle timeout is at least a minute, so the test runs longer than the default bound
   test.setTimeout(300_000)
   await signedIn(page, groupApp(), 'home-user')
   await page.getByRole('navigation').getByRole('link', { name: 'System' }).click()
   await expect(page.locator('[data-field="serialNumber"]')).toHaveText('10614918')
-  // the session idles for longer than SESSION_IDLE_TIMEOUT=1m of this variant plus the 30s of the
-  // sweep, so the server has taken it out of memory; only time produces this state
-  await page.waitForTimeout(95_000)
-  await page.reload()
+  // the status of the header reads the device every few seconds, and each read renews the session (F16): the page leaves the
+  // service while the session idles out
+  await page.goto('about:blank')
+  // The sessions live in memory, so the test cannot move a stored time; the variant sets SESSION_IDLE_TIMEOUT=5s. A request
+  // within the timeout renews the session, so the protected request is repeated every 6 s, longer than the timeout, until the
+  // service answers with the expiry: the first or the second round does. The total bound of 90 s is 15 rounds, for a loaded machine.
+  await expect(async () => {
+    const answer = await page.request.get(`${groupApp()}api/session`)
+    expect([answer.status(), (await answer.json()).code]).toEqual([401, 'session_expired'])
+  }).toPass({ intervals: [6000], timeout: 90_000 })
+  await page.goto(groupApp())
   await expect(page.locator('[data-reason="session_expired"]')).toContainText('Ihre Sitzung ist abgelaufen')
   await expect(page.getByRole('link', { name: 'Anmelden' })).toBeVisible()
 })
 
-test('F16 F19 F20 the change log names the OIDC user, and only OIDC_ADMIN_GROUP may change the settings', async ({ page }) => {
+test('F16 F19 F20 F33 the change log names the OIDC user with the subject of the provider, and only OIDC_ADMIN_GROUP may change the settings', async ({ page }) => {
   await signedIn(page, app(), 'home-user')
   await writeValue(page, 'unit/1/1', 5201, '21', '21.0 °C', app())
   await writeValue(page, 'unit/1/1', 5201, '22.5', '22.5 °C', app())
   await page.goto(`${app()}changes?unit=1/1&datapoint=5201`)
   const entry = page.locator('table.changes tbody tr').first()
   await expect(entry.locator('.change')).toHaveText('21.0 °C → 22.5 °C')
-  await expect(entry.locator('.user')).toHaveText('home-user')
-  // home-user is not in the group Admins that OIDC_ADMIN_GROUP names in this variant
+  await expect(entry).toHaveAttribute('data-scope', 'device')
+  await expect(entry.locator('.user .actor')).toHaveText('home-user')
+  // the subject Authentik gives, not the SmartGuard login of the service the write used
+  const subject = (await (await page.request.get(`${app()}api/changes?unit=1/1&datapoint=5201`)).json()).entries[0].subject as string
+  expect(subject).toMatch(/\S/)
+  await expect(entry.locator('.user .sign-in')).toHaveText(`Single Sign-on, Kennung ${subject}`)
+  // home-user is not in the group Admins that OIDC_ADMIN_GROUP names in this variant: the operating
+  // settings are read-only, and the page saves only the own view
   await page.goto(`${app()}settings`)
   await expect(page.locator('[data-reason="forbidden"]')).toContainText('OIDC_ADMIN_GROUP')
-  await expect(page.locator('form[data-setting="RECORDER_INTERVAL"] input')).toBeDisabled()
-  await expect(page.getByRole('button', { name: 'Speichern' })).toHaveCount(0)
+  await expect(page.locator('.operating-field[data-setting="RECORDER_INTERVAL"] input')).toBeDisabled()
+  // each help of a field holds a popover with its close button, hidden until the help opens
+  await expect(page.locator('.operating-field button:not(.help):not(.popover-close)')).toHaveCount(0)
+  await expect(page.locator('form.settings-form .form-actions').getByRole('button', { name: 'Speichern' })).toBeDisabled()
   const answer = await page.request.post(`${app()}api/operating`, {
     headers: { 'x-csrf-token': await csrf(page, app().replace(/\/$/, '')) },
     data: { name: 'RECORDER_INTERVAL', value: '5s' }
@@ -123,25 +141,84 @@ test('F16 F19 F20 the change log names the OIDC user, and only OIDC_ADMIN_GROUP 
   expect((await answer.json()).code).toBe('settings_forbidden')
 })
 
-test('F16 F20 a member of OIDC_ADMIN_GROUP changes the settings', async ({ page }) => {
+test('F16 F20 F33 a member of OIDC_ADMIN_GROUP changes the settings, logged as a local setting with the subject', async ({ page }) => {
   // admin-user is in the groups Home and Admins; Admins is OIDC_ADMIN_GROUP of this variant
   await signedIn(page, app(), 'admin-user')
   await page.goto(`${app()}settings`)
   await expect(page.locator('[data-reason="forbidden"]')).toHaveCount(0)
-  const interval = page.locator('form[data-setting="RECORDER_INTERVAL"]')
+  const interval = settingField(page, 'RECORDER_INTERVAL')
   await interval.locator('input').fill('7s')
-  await interval.getByRole('button', { name: 'Speichern' }).click()
-  await expect(interval.locator('[data-field="source"]')).toHaveText('aus dem Dialog')
-  await page.goto(`${app()}changes?unit=service`)
-  await expect(page.locator('table.changes tbody tr').first().locator('.user')).toHaveText('admin-user')
+  await saveSettings(page)
+  await expect(interval.locator('[data-field="source"]')).toHaveText('im Dialog gespeichert')
+  await page.goto(`${app()}changes?scope=local`)
+  const entry = page.locator('table.changes tbody tr').first()
+  await expect(entry).toHaveAttribute('data-scope', 'local')
+  await expect(entry.locator('.user .actor')).toHaveText('admin-user')
+  await expect(entry.locator('.user .sign-in')).toContainText('Single Sign-on, Kennung ')
+  await expect(entry.locator('li[data-setting="RECORDER_INTERVAL"]')).toContainText('→ 7s')
   await page.goto(`${app()}settings`)
-  await page.locator('form[data-setting="RECORDER_INTERVAL"]').getByRole('button', { name: 'Auf Variable zurücksetzen' }).click()
-  await expect(page.locator('form[data-setting="RECORDER_INTERVAL"] [data-field="source"]')).toHaveText('aus der Variable')
+  await settingField(page, 'RECORDER_INTERVAL').getByRole('button', { name: 'Umgebungsvariable verwenden' }).click()
+  await saveSettings(page)
+  await expect(settingField(page, 'RECORDER_INTERVAL').locator('[data-field="source"]')).toHaveText('aus der Umgebungsvariable')
+})
+
+test('F34 F18 F20 a user of the group Home exports below the base path, and the overview of another user reaches him only as the mark that it changed', async ({ page, browser }) => {
+  test.setTimeout(300_000)
+  const saveView = async (p: Page, hidden: string): Promise<void> => {
+    const answer = await p.request.post(`${app()}api/view`, {
+      headers: { 'x-csrf-token': await csrf(p, app().replace(/\/$/, '')) },
+      data: { level: 'expert', layout: { version: 1, visits: 1, hidden: [hidden] } }
+    })
+    expect(answer.status()).toBe(200)
+  }
+  await signedIn(page, app(), 'home-user')
+  await saveView(page, 'outdoor')
+  // admin-user is the other user, in a context of his own
+  const other = await browser.newContext({ locale: 'de-CH' })
+  try {
+    const adminPage = await other.newPage()
+    await signedIn(adminPage, app(), 'admin-user')
+    await saveView(adminPage, 'grid')
+
+    // home-user is no member of OIDC_ADMIN_GROUP and may export: the page offers it below the base path and the click downloads
+    await openPage(page, 'System')
+    const panel = page.locator('section.export')
+    await panel.locator('[data-export-choice="log"]').check()
+    await panel.locator('[data-export-choice="config"]').check()
+    const link = panel.getByRole('button', { name: 'Herunterladen' })
+    await expect(link).not.toHaveAttribute('href')
+    const posted = page.waitForRequest((request) => request.method() === 'POST' && request.url() === `${app()}api/export/jobs`)
+    const [download] = await Promise.all([page.waitForEvent('download'), link.click()])
+    expect((await posted).postData() ?? '', 'the click leads to the POST below the base path').toContain('areas=log%2Cconfig')
+    expect(await download.failure()).toBeNull()
+    expect(download.suggestedFilename()).toMatch(/^meiertobler-export-.*\.json$/)
+    const mine = JSON.parse(readFileSync(await download.path(), 'utf8'))
+    const theirs = await (await adminPage.request.get(`${app()}api/export?areas=log,config`)).json()
+    for (const file of [mine, theirs]) expect(Object.keys(file).sort()).toEqual(['config', 'format', 'header', 'integrity', 'log', 'schema_version'])
+
+    const arrangement = (file: any, user: string): string =>
+      tableRows(file, 'log', 'change_log').filter((r) => r.username === user && JSON.stringify(r.items).includes('"layout"')).map((r) => JSON.stringify(r.items)).join(' ')
+    // each user reads his own arrangement and, of the other, that it changed
+    expect(arrangement(mine, 'home-user')).toContain('outdoor')
+    expect(arrangement(mine, 'admin-user')).not.toContain('"hidden"')
+    expect(arrangement(mine, 'admin-user')).toContain('"secret":true')
+    expect(arrangement(theirs, 'admin-user')).toContain('grid')
+    expect(arrangement(theirs, 'home-user')).not.toContain('"hidden"')
+    // the table of the views holds the view of the user who exports and no other
+    const views = [tableRows(mine, 'config', 'user_view'), tableRows(theirs, 'config', 'user_view')]
+    expect(views.map((v) => v.length)).toEqual([1, 1])
+    expect(JSON.stringify(views[0][0].layout)).toContain('outdoor')
+    expect(JSON.stringify(views[0][0].layout)).not.toContain('grid')
+    expect(JSON.stringify(views[1][0].layout)).toContain('grid')
+    expect(JSON.stringify(views[1][0].layout)).not.toContain('outdoor')
+  } finally {
+    await other.close()
+  }
 })
 
 test('F16 logout ends the session here and at the provider', async ({ page }) => {
   await signedIn(page, app(), 'home-user')
-  await page.getByRole('button', { name: 'Abmelden' }).click()
+  await logout(page)
   // Authentik passes its end-session address on to its invalidation flow, with the ID token of the session
   await expect(page).toHaveURL(/\/application\/o\/meiertobler\/end-session\/|\/if\/flow\/default-provider-invalidation-flow\/\?id_token_hint=/, { timeout: signIn })
   const answer = await page.request.get(`${app()}api/session`)

@@ -127,6 +127,12 @@ impl ApiError {
                 "the SmartGuard does not implement this address",
                 json!({ "status": 501 }),
             ),
+            DeviceError::NotAvailable => ApiError::new(
+                gateway,
+                "device_not_available",
+                "the SmartGuard does not support this datapoint on this installation (status 416)",
+                json!({ "status": 416 }),
+            ),
             DeviceError::Rejected { status, body } => ApiError::new(
                 gateway,
                 "device_rejected",

@@ -1,0 +1,790 @@
+{
+ "dataset_sha256": "ae057d4dec12333b851bbcd8b45bddec4ba1eb33a4bd1ab5714882951f0e357b",
+ "bindings": [
+  {
+   "city": "Zürich",
+   "utility": "ewz (Elektrizitätswerk der Stadt Zürich)",
+   "customer_group": "Privatkund*innen, Netznutzungstarif (GR-)NNA, ≤ 60'000 kWh Jahresverbrauch",
+   "tariff_profile": "Doppeltarif (ewz has no single-rate household tariff)",
+   "field": "eligibility",
+   "condition": "zurich_household"
+  },
+  {
+   "city": "Basel",
+   "utility": "IWB (Industrielle Werke Basel)",
+   "customer_group": "C Wahltarif für Wärmepumpen, Netzebene 7, unterbrechbare Stromlieferung",
+   "tariff_profile": "single tariff (heat pump meter only)",
+   "field": "eligibility",
+   "condition": "basel_heat_pump"
+  },
+  {
+   "city": "Luzern",
+   "utility": "CKW (Centralschweizerische Kraftwerke AG)",
+   "customer_group": "Privat- und Gewerbekunden in der Grundversorgung, Strombezug weniger als 50'000 kWh pro Jahr, Netzprodukt CKW Netz E (Standard)",
+   "tariff_profile": "single tariff (Einheitstarif 24/7)",
+   "field": "eligibility",
+   "condition": "luzern_standard"
+  },
+  {
+   "city": "Luzern",
+   "utility": "CKW (Centralschweizerische Kraftwerke AG)",
+   "customer_group": "Privat- und Gewerbekunden in der Grundversorgung mit einem sperrbaren Stromprodukt, Netzprodukt CKW Netz ES",
+   "tariff_profile": "single tariff (Einheitstarif 24/7), interruptible",
+   "field": "eligibility",
+   "condition": "luzern_interruptible"
+  },
+  {
+   "city": "Luzern",
+   "utility": "CKW (Centralschweizerische Kraftwerke AG)",
+   "customer_group": "Privat- und Gewerbekunden in der Grundversorgung mit einem dynamischen Tarif, Netzprodukt CKW Netz Home dynamic (< 50'000 kWh pro Jahr)",
+   "tariff_profile": "dynamic grid price (energy single tariff)",
+   "field": "eligibility",
+   "condition": "luzern_dynamic"
+  },
+  {
+   "city": "St. Gallen",
+   "utility": "St.Galler Stadtwerke (sgsw)",
+   "customer_group": "Netztarif U (unterbrechbare Netznutzung in Niederspannung), Jahresverbrauch < 50 MWh",
+   "tariff_profile": "HT/NT (both grid prices 9.10), interruptible",
+   "field": "eligibility",
+   "condition": "stgallen_interruptible"
+  },
+  {
+   "city": "Lugano",
+   "utility": "AIL SA (Aziende Industriali di Lugano)",
+   "customer_group": "Casa & PMI giorno-notte (segment 50MWHs-PRI)",
+   "tariff_profile": "diurna / notturna",
+   "field": "eligibility",
+   "condition": "lugano_day_night"
+  },
+  {
+   "city": "Lugano",
+   "utility": "AIL SA (Aziende Industriali di Lugano)",
+   "customer_group": "Casa & PMI flessibilità (segment 50MWHs-PRI)",
+   "tariff_profile": "diurna / notturna",
+   "field": "eligibility",
+   "condition": "lugano_flexibility"
+  },
+  {
+   "city": "Genève",
+   "utility": "SIG (Services Industriels de Genève)",
+   "customer_group": "Particuliers, Tarif Profil Double (requires a double-rate meter)",
+   "tariff_profile": "HP/HD (heures pleines / heures douces)",
+   "group": "products",
+   "item": "Tarif pompe à chaleur (PAC), Jusqu'à 10% Vitale Vert",
+   "field": "eligibility",
+   "condition": "geneva_heat_pump"
+  },
+  {
+   "city": "Genève",
+   "utility": "SIG (Services Industriels de Genève)",
+   "customer_group": "Particuliers, Tarif Profil Double (requires a double-rate meter)",
+   "tariff_profile": "HP/HD (heures pleines / heures douces)",
+   "group": "products",
+   "item": "Tarif PAC, 20% Vitale Vert",
+   "field": "eligibility",
+   "condition": "geneva_heat_pump"
+  },
+  {
+   "city": "Genève",
+   "utility": "SIG (Services Industriels de Genève)",
+   "customer_group": "Particuliers, Tarif Profil Double (requires a double-rate meter)",
+   "tariff_profile": "HP/HD (heures pleines / heures douces)",
+   "group": "products",
+   "item": "Tarif PAC, 40% Vitale Vert",
+   "field": "eligibility",
+   "condition": "geneva_heat_pump"
+  },
+  {
+   "city": "Genève",
+   "utility": "SIG (Services Industriels de Genève)",
+   "customer_group": "Particuliers, Tarif Profil Double (requires a double-rate meter)",
+   "tariff_profile": "HP/HD (heures pleines / heures douces)",
+   "group": "products",
+   "item": "Tarif PAC, 100% Vitale Vert",
+   "field": "eligibility",
+   "condition": "geneva_heat_pump"
+  },
+  {
+   "city": "Basel",
+   "utility": "IWB (Industrielle Werke Basel)",
+   "customer_group": "A1 Haushalt und Kleingewerbe (Sicherungsgrösse unter 100 A), Netzebene 7 ohne Leistungsmessung, Einfachtarif (Basistarif)",
+   "tariff_profile": "single tariff",
+   "group": "products",
+   "item": "IWB Strom small",
+   "field": "eligibility",
+   "condition": "basel_small"
+  },
+  {
+   "city": "Basel",
+   "utility": "IWB (Industrielle Werke Basel)",
+   "customer_group": "A1 Haushalt und Kleingewerbe (Sicherungsgrösse unter 100 A), Netzebene 7 ohne Leistungsmessung, Einfachtarif (Basistarif)",
+   "tariff_profile": "single tariff",
+   "group": "products",
+   "item": "IWB Strom small plus",
+   "field": "eligibility",
+   "condition": "basel_small_plus"
+  },
+  {
+   "city": "Basel",
+   "utility": "IWB (Industrielle Werke Basel)",
+   "customer_group": "A1 Haushalt und Kleingewerbe (Sicherungsgrösse unter 100 A), Netzebene 7 ohne Leistungsmessung, Einfachtarif (Basistarif)",
+   "tariff_profile": "single tariff",
+   "group": "products",
+   "item": "IWB Strom medium",
+   "field": "eligibility",
+   "condition": "basel_medium"
+  },
+  {
+   "city": "Basel",
+   "utility": "IWB (Industrielle Werke Basel)",
+   "customer_group": "A1 Haushalt und Kleingewerbe (Sicherungsgrösse unter 100 A), Netzebene 7 ohne Leistungsmessung, Einfachtarif (Basistarif)",
+   "tariff_profile": "single tariff",
+   "group": "products",
+   "item": "IWB Strom medium plus",
+   "field": "eligibility",
+   "condition": "basel_medium_plus"
+  },
+  {
+   "city": "Basel",
+   "utility": "IWB (Industrielle Werke Basel)",
+   "customer_group": "A1 Haushalt und Kleingewerbe (Sicherungsgrösse unter 100 A), Netzebene 7 ohne Leistungsmessung, Einfachtarif (Basistarif)",
+   "tariff_profile": "single tariff",
+   "group": "products",
+   "item": "IWB Sonnenbox Crowd",
+   "field": "eligibility",
+   "condition": "basel_sonnenbox"
+  },
+  {
+   "city": "Basel",
+   "utility": "IWB (Industrielle Werke Basel)",
+   "customer_group": "A1 Haushalt und Kleingewerbe (Sicherungsgrösse unter 100 A), Netzebene 7 ohne Leistungsmessung, Doppeltarif (Wahltarif)",
+   "tariff_profile": "Normaltarif / Spartarif",
+   "group": "products",
+   "item": "IWB Strom small",
+   "field": "eligibility",
+   "condition": "basel_small"
+  },
+  {
+   "city": "Basel",
+   "utility": "IWB (Industrielle Werke Basel)",
+   "customer_group": "A1 Haushalt und Kleingewerbe (Sicherungsgrösse unter 100 A), Netzebene 7 ohne Leistungsmessung, Doppeltarif (Wahltarif)",
+   "tariff_profile": "Normaltarif / Spartarif",
+   "group": "products",
+   "item": "IWB Strom small plus",
+   "field": "eligibility",
+   "condition": "basel_small_plus"
+  },
+  {
+   "city": "Basel",
+   "utility": "IWB (Industrielle Werke Basel)",
+   "customer_group": "A1 Haushalt und Kleingewerbe (Sicherungsgrösse unter 100 A), Netzebene 7 ohne Leistungsmessung, Doppeltarif (Wahltarif)",
+   "tariff_profile": "Normaltarif / Spartarif",
+   "group": "products",
+   "item": "IWB Strom medium",
+   "field": "eligibility",
+   "condition": "basel_medium"
+  },
+  {
+   "city": "Basel",
+   "utility": "IWB (Industrielle Werke Basel)",
+   "customer_group": "A1 Haushalt und Kleingewerbe (Sicherungsgrösse unter 100 A), Netzebene 7 ohne Leistungsmessung, Doppeltarif (Wahltarif)",
+   "tariff_profile": "Normaltarif / Spartarif",
+   "group": "products",
+   "item": "IWB Strom medium plus",
+   "field": "eligibility",
+   "condition": "basel_medium_plus"
+  },
+  {
+   "city": "Basel",
+   "utility": "IWB (Industrielle Werke Basel)",
+   "customer_group": "A1 Haushalt und Kleingewerbe (Sicherungsgrösse unter 100 A), Netzebene 7 ohne Leistungsmessung, Doppeltarif (Wahltarif)",
+   "tariff_profile": "Normaltarif / Spartarif",
+   "group": "products",
+   "item": "IWB Sonnenbox Crowd",
+   "field": "eligibility",
+   "condition": "basel_sonnenbox"
+  },
+  {
+   "city": "Zürich",
+   "utility": "ewz (Elektrizitätswerk der Stadt Zürich)",
+   "customer_group": "Privatkund*innen, Netznutzungstarif (GR-)NNA, ≤ 60'000 kWh Jahresverbrauch",
+   "tariff_profile": "Doppeltarif (ewz has no single-rate household tariff)",
+   "group": "options",
+   "item": "Option Netzdienliche Leistungsbegrenzung",
+   "field": "condition",
+   "condition": "zurich_control_option"
+  },
+  {
+   "city": "Genève",
+   "utility": "SIG (Services Industriels de Genève)",
+   "customer_group": "Particuliers, Tarif Profil Double (requires a double-rate meter)",
+   "tariff_profile": "HP/HD (heures pleines / heures douces)",
+   "group": "products",
+   "item": "Tarif pompe à chaleur (PAC), Jusqu'à 10% Vitale Vert",
+   "field": "note",
+   "condition": "geneva_heat_pump_note"
+  },
+  {
+   "city": "Basel",
+   "utility": "IWB (Industrielle Werke Basel)",
+   "customer_group": "A1 Haushalt und Kleingewerbe (Sicherungsgrösse unter 100 A), Netzebene 7 ohne Leistungsmessung, Doppeltarif (Wahltarif)",
+   "tariff_profile": "Normaltarif / Spartarif",
+   "field": "additional_eligibility",
+   "condition": "basel_double_rate"
+  },
+  {
+   "city": "Basel",
+   "utility": "IWB (Industrielle Werke Basel)",
+   "customer_group": "C Wahltarif für Wärmepumpen, Netzebene 7, unterbrechbare Stromlieferung",
+   "tariff_profile": "single tariff (heat pump meter only)",
+   "field": "notes",
+   "condition": "basel_heat_pump_note"
+  },
+  {
+   "city": "Luzern",
+   "utility": "ewl energie wasser luzern",
+   "customer_group": "Netznutzung Klassik (Basisprodukt nach Art. 18 StromVV), Stadt Luzern",
+   "tariff_profile": "single tariff",
+   "field": "supplier_area",
+   "condition": "luzern_ewl_area"
+  },
+  {
+   "city": "Luzern",
+   "utility": "ewl energie wasser luzern",
+   "customer_group": "Netznutzung Kombi (Wahlprodukt nach Art. 18 StromVV), Stadt Luzern",
+   "tariff_profile": "Tag/Nacht",
+   "field": "supplier_area",
+   "condition": "luzern_ewl_area"
+  },
+  {
+   "city": "Luzern",
+   "utility": "CKW (Centralschweizerische Kraftwerke AG)",
+   "customer_group": "Privat- und Gewerbekunden in der Grundversorgung, Strombezug weniger als 50'000 kWh pro Jahr, Netzprodukt CKW Netz E (Standard)",
+   "tariff_profile": "single tariff (Einheitstarif 24/7)",
+   "field": "supplier_area",
+   "condition": "luzern_ckw_area"
+  },
+  {
+   "city": "Luzern",
+   "utility": "CKW (Centralschweizerische Kraftwerke AG)",
+   "customer_group": "Privat- und Gewerbekunden in der Grundversorgung mit einem sperrbaren Stromprodukt, Netzprodukt CKW Netz ES",
+   "tariff_profile": "single tariff (Einheitstarif 24/7), interruptible",
+   "field": "supplier_area",
+   "condition": "luzern_ckw_area"
+  },
+  {
+   "city": "Luzern",
+   "utility": "CKW (Centralschweizerische Kraftwerke AG)",
+   "customer_group": "Privat- und Gewerbekunden in der Grundversorgung mit einem dynamischen Tarif, Netzprodukt CKW Netz Home dynamic (< 50'000 kWh pro Jahr)",
+   "tariff_profile": "dynamic grid price (energy single tariff)",
+   "field": "supplier_area",
+   "condition": "luzern_ckw_area"
+  },
+  {
+   "city": "Lugano",
+   "utility": "AIL SA (Aziende Industriali di Lugano)",
+   "customer_group": "Casa & PMI dinamica (segment 50MWHs-PRI)",
+   "tariff_profile": "dynamic (four daily bands)",
+   "field": "eligibility",
+   "condition": "lugano_dynamic"
+  },
+  {
+   "city": "Winterthur",
+   "utility": "Stadtwerk Winterthur",
+   "customer_group": "Kundengruppe Basic (Jahresverbrauch bis und mit 50'000 kWh), Einfachtarif",
+   "tariff_profile": "single tariff",
+   "group": "products",
+   "item": "KlimaGold",
+   "field": "eligibility",
+   "condition": "winterthur_single_meter"
+  },
+  {
+   "city": "Winterthur",
+   "utility": "Stadtwerk Winterthur",
+   "customer_group": "Kundengruppe Basic (Jahresverbrauch bis und mit 50'000 kWh), Einfachtarif",
+   "tariff_profile": "single tariff",
+   "group": "products",
+   "item": "KlimaSilber (Standardprodukt)",
+   "field": "eligibility",
+   "condition": "winterthur_single_meter"
+  },
+  {
+   "city": "Winterthur",
+   "utility": "Stadtwerk Winterthur",
+   "customer_group": "Kundengruppe Basic (Jahresverbrauch bis und mit 50'000 kWh), Einfachtarif",
+   "tariff_profile": "single tariff",
+   "group": "products",
+   "item": "KlimaBronze",
+   "field": "eligibility",
+   "condition": "winterthur_single_meter"
+  }
+ ],
+ "profiles": [
+  {
+   "city": "Luzern",
+   "utility": "CKW (Centralschweizerische Kraftwerke AG)",
+   "customer_group": "Privat- und Gewerbekunden in der Grundversorgung, Strombezug weniger als 50'000 kWh pro Jahr, Netzprodukt CKW Netz E (Standard)",
+   "tariff_profile": "single tariff (Einheitstarif 24/7)",
+   "caption": "luzern_ckw_e"
+  },
+  {
+   "city": "Luzern",
+   "utility": "CKW (Centralschweizerische Kraftwerke AG)",
+   "customer_group": "Privat- und Gewerbekunden in der Grundversorgung mit einem sperrbaren Stromprodukt, Netzprodukt CKW Netz ES",
+   "tariff_profile": "single tariff (Einheitstarif 24/7), interruptible",
+   "caption": "luzern_ckw_es"
+  },
+  {
+   "city": "St. Gallen",
+   "utility": "St.Galler Stadtwerke (sgsw)",
+   "customer_group": "Haushalte & Kleingewerbe, Netztarif K (Jahresverbrauch weniger als 50'000 kWh), Doppeltarif",
+   "tariff_profile": "HT/NT",
+   "caption": "stgallen_k"
+  },
+  {
+   "city": "St. Gallen",
+   "utility": "St.Galler Stadtwerke (sgsw)",
+   "customer_group": "Haushalte & Kleingewerbe, Netztarif K (weniger als 50'000 kWh/Jahr), Einfachtarif",
+   "tariff_profile": "single tariff",
+   "caption": "stgallen_k"
+  },
+  {
+   "city": "St. Gallen",
+   "utility": "St.Galler Stadtwerke (sgsw)",
+   "customer_group": "Netztarif U (unterbrechbare Netznutzung in Niederspannung), Jahresverbrauch < 50 MWh",
+   "tariff_profile": "HT/NT (both grid prices 9.10), interruptible",
+   "caption": "stgallen_u"
+  }
+ ],
+ "components": [
+  {
+   "caption": "zurich_grid_nna",
+   "names": [
+    "Netznutzung (Arbeit) NNA"
+   ]
+  },
+  {
+   "caption": "swissgrid_services",
+   "names": [
+    "Allg. SDL (Swissgrid)",
+    "Swissgrid SDL (services système)",
+    "Systemdienstleistungen (SDL) der Swissgrid",
+    "Services système (Swissgrid)",
+    "Systemdienstleistungen (SDL)",
+    "Systemdienstleistungen SDL",
+    "SDL Swissgrid",
+    "Systemdienstleistungen",
+    "Tassa prestazioni di sistema generale Swissgrid",
+    "Systemdienstleistungen Swissgrid"
+   ]
+  },
+  {
+   "caption": "electricity_reserve",
+   "names": [
+    "Stromreserve",
+    "Réserve d'électricité de la Confédération",
+    "Réserve d'électricité",
+    "Riserva di energia elettrica"
+   ]
+  },
+  {
+   "caption": "winter_reserve",
+   "names": [
+    "Winterstromreserve"
+   ]
+  },
+  {
+   "caption": "solidarity_costs",
+   "names": [
+    "Solidarisierte Kosten",
+    "Coûts solidaires",
+    "Tarif für solidarisierte Kosten über das Übertragungsnetz",
+    "Zuschlag für solidarisierte Kosten über das Übertragungsnetz",
+    "Übertragungsnetz (Tarifzuschlag für solidarisierte Kosten)",
+    "Costi solidali"
+   ]
+  },
+  {
+   "caption": "lugano_solidarity_costs",
+   "names": [
+    "Costi solidali (0.04 potenziamento rete + 0.01 aiuti transitori industria siderurgica)"
+   ]
+  },
+  {
+   "caption": "zurich_city_levies",
+   "names": [
+    "Kommunale Abgaben (Stadt Zürich)"
+   ]
+  },
+  {
+   "caption": "federal_grid_surcharge",
+   "names": [
+    "Nationale Abgaben (Netzzuschlag)",
+    "Supplément fédéral (Netzzuschlag)",
+    "Fédérales: Supplément (Netzzuschlag)",
+    "Bundesabgaben (Netzzuschlag)",
+    "Abgabe an den Bund (Netzzuschlag)",
+    "Netzzuschlag",
+    "Eidgenössische Abgabe: Gesetzliche Förderabgabe (Netzzuschlag)"
+   ]
+  },
+  {
+   "caption": "grid_usage",
+   "names": [
+    "Utilisation du réseau",
+    "Netznutzung Arbeitstarif",
+    "Netznutzungsentgelt Arbeitspreis",
+    "Netznutzung Arbeitspreis",
+    "Tariffa trasporto (Utilizzo rete)",
+    "Netznutzung Tarif"
+   ]
+  },
+  {
+   "caption": "geneva_cantonal_levies",
+   "names": [
+    "Redevances cantonales"
+   ]
+  },
+  {
+   "caption": "basel_grid_usage",
+   "names": [
+    "IWB Netznutzungsentgelt (NNE)"
+   ]
+  },
+  {
+   "caption": "basel_public_concession",
+   "names": [
+    "Öffentliche Leistungen BS (0.85) und Konzessionsgebühr (0.65)"
+   ]
+  },
+  {
+   "caption": "basel_incentive_levy",
+   "names": [
+    "Lenkungsabgabe (LA) an das Amt für Umwelt und Energie BS"
+   ]
+  },
+  {
+   "caption": "basel_federal_water",
+   "names": [
+    "Netzzuschlag gemäss EnG (2.20) und Abgabe für Fische und Gewässerschutz (0.10)"
+   ]
+  },
+  {
+   "caption": "basel_promotion_levy",
+   "names": [
+    "Förderabgabe (FA) an das Amt für Umwelt und Energie BS",
+    "Förderabgabe (FA)"
+   ]
+  },
+  {
+   "caption": "basel_grid_usage_interruptible",
+   "names": [
+    "IWB Netznutzungsentgelt (NNE), unterbrechbare Stromlieferung"
+   ]
+  },
+  {
+   "caption": "lausanne_cantonal_renewable",
+   "names": [
+    "Cantonales: Énergies renouvelables"
+   ]
+  },
+  {
+   "caption": "lausanne_cantonal_fee",
+   "names": [
+    "Cantonales: Émolument"
+   ]
+  },
+  {
+   "caption": "lausanne_land_use",
+   "names": [
+    "Communales: Usage du sol"
+   ]
+  },
+  {
+   "caption": "lausanne_public_lighting",
+   "names": [
+    "Communales: Éclairage public"
+   ]
+  },
+  {
+   "caption": "lausanne_energy_efficiency",
+   "names": [
+    "Communales: Efficacité énergétique"
+   ]
+  },
+  {
+   "caption": "lausanne_sustainable_development",
+   "names": [
+    "Communales: Développement durable"
+   ]
+  },
+  {
+   "caption": "public_authority_levies",
+   "names": [
+    "Abgaben und Leistungen an Gemeinwesen",
+    "Abgabe an das Gemeinwesen"
+   ]
+  },
+  {
+   "caption": "funding_programme_levy",
+   "names": [
+    "Abgabe Gemeinwesen (Förderprogramm)"
+   ]
+  },
+  {
+   "caption": "luzern_ewl_grid_usage",
+   "names": [
+    "Netznutzung exkl. Messkosten"
+   ]
+  },
+  {
+   "caption": "luzern_city_levies",
+   "names": [
+    "Gemeindeabgaben (Stadt Luzern)"
+   ]
+  },
+  {
+   "caption": "luzern_climate_levy",
+   "names": [
+    "Klimarappen (Stadt Luzern)"
+   ]
+  },
+  {
+   "caption": "luzern_ckw_grid_e",
+   "names": [
+    "Netznutzung Einheitstarif (CKW Netz E)"
+   ]
+  },
+  {
+   "caption": "luzern_ckw_grid_es",
+   "names": [
+    "Netznutzung Einheitstarif (CKW Netz ES)"
+   ]
+  },
+  {
+   "caption": "luzern_ckw_grid_dynamic",
+   "names": [
+    "Netznutzung Dynamischer Tarif (CKW Netz Home dynamic)"
+   ]
+  },
+  {
+   "caption": "municipal_concession_levy",
+   "names": [
+    "Konzessionsabgabe an Gemeinde"
+   ]
+  },
+  {
+   "caption": "stgallen_energy_fund",
+   "names": [
+    "Abgabe Energiefonds der Stadt St.Gallen"
+   ]
+  },
+  {
+   "caption": "stgallen_public_land",
+   "names": [
+    "Nutzung des öffentlichen Grundes für die Stromdurchleitung"
+   ]
+  },
+  {
+   "caption": "stgallen_grid_u",
+   "names": [
+    "Netznutzung Arbeitspreis Tarif U (< 50 MWh)"
+   ]
+  },
+  {
+   "caption": "lugano_federal_renewable",
+   "names": [
+    "Contributo federale per le energie rinnovabili"
+   ]
+  },
+  {
+   "caption": "lugano_hydropower_restoration",
+   "names": [
+    "Risanamento ecologico degli impianti idroelettrici esistenti"
+   ]
+  },
+  {
+   "caption": "lugano_public_land",
+   "names": [
+    "Tassa per l'utilizzo del demanio pubblico (primi 8 GWh/anno; oltre 0.00)"
+   ]
+  },
+  {
+   "caption": "lugano_renewable_fund",
+   "names": [
+    "Fondo cantonale per le energie rinnovabili (FER) (primi 500 MWh/anno; oltre 0.00)"
+   ]
+  },
+  {
+   "caption": "biel_public_lighting",
+   "names": [
+    "Abgabe an das Gemeinwesen: Öffentliche Beleuchtung und Stadt Biel"
+   ]
+  },
+  {
+   "caption": "zurich_ecological_refund",
+   "names": [
+    "Rückvergütung ökologisch hochwertiger Strom (partial refund of the Netzzuschlag)"
+   ]
+  },
+  {
+   "caption": "lugano_tiacqua",
+   "names": [
+    "Tìacqua (Prodotti sostenibili)"
+   ]
+  },
+  {
+   "caption": "zurich_grid_limitation_option",
+   "names": [
+    "Option Netzdienliche Leistungsbegrenzung"
+   ]
+  },
+  {
+   "caption": "lugano_grid_dynamic",
+   "names": [
+    "Tariffa trasporto (Utilizzo rete), dynamic"
+   ]
+  }
+ ],
+ "products": [
+  {
+   "caption": "geneva_vitale_vert_reference",
+   "names": [
+    "Jusqu'à 10% Vitale Vert (produit de référence)"
+   ]
+  },
+  {
+   "caption": "geneva_heat_pump_10",
+   "names": [
+    "Tarif pompe à chaleur (PAC), Jusqu'à 10% Vitale Vert"
+   ]
+  },
+  {
+   "caption": "geneva_heat_pump_20",
+   "names": [
+    "Tarif PAC, 20% Vitale Vert"
+   ]
+  },
+  {
+   "caption": "geneva_heat_pump_40",
+   "names": [
+    "Tarif PAC, 40% Vitale Vert"
+   ]
+  },
+  {
+   "caption": "geneva_heat_pump_100",
+   "names": [
+    "Tarif PAC, 100% Vitale Vert"
+   ]
+  },
+  {
+   "caption": "basel_switch",
+   "names": [
+    "IWB Strom switch (Wahltarif Wärmepumpen)"
+   ]
+  },
+  {
+   "caption": "lausanne_nativa",
+   "names": [
+    "nativa (produit de référence)"
+   ]
+  },
+  {
+   "caption": "winterthur_klimasilber",
+   "names": [
+    "KlimaSilber (Standardprodukt)"
+   ]
+  },
+  {
+   "caption": "lugano_24h",
+   "names": [
+    "Casa & PMI 24h (base, «vettori determinati da AIL»)"
+   ]
+  },
+  {
+   "caption": "lugano_day_night",
+   "names": [
+    "Casa & PMI giorno-notte (base)"
+   ]
+  },
+  {
+   "caption": "lugano_flexibility",
+   "names": [
+    "Casa & PMI flessibilità (base)"
+   ]
+  },
+  {
+   "caption": "biel_seeland",
+   "names": [
+    "Seeland (default: «Ohne Ihren Gegenbericht beziehen Sie automatisch das Produkt Seeland»)"
+   ]
+  },
+  {
+   "caption": "lugano_dynamic",
+   "names": [
+    "Casa & PMI dinamica (base)"
+   ]
+  }
+ ],
+ "notes": [
+  {
+   "note": "basel_public_concession_breakdown",
+   "names": [
+    "Öffentliche Leistungen BS (0.85) und Konzessionsgebühr (0.65)"
+   ]
+  },
+  {
+   "note": "basel_federal_water_breakdown",
+   "names": [
+    "Netzzuschlag gemäss EnG (2.20) und Abgabe für Fische und Gewässerschutz (0.10)"
+   ]
+  },
+  {
+   "note": "ail_solidarity_breakdown",
+   "names": [
+    "Costi solidali (0.04 potenziamento rete + 0.01 aiuti transitori industria siderurgica)"
+   ]
+  },
+  {
+   "note": "ail_product_family",
+   "utility": "AIL SA (Aziende Industriali di Lugano)",
+   "names": [
+    "Casa & PMI 24h (base, «vettori determinati da AIL»)",
+    "Casa & PMI 24h tìacqua",
+    "Casa & PMI giorno-notte (base)",
+    "Casa & PMI giorno-notte tìacqua",
+    "Casa & PMI dinamica (base)",
+    "Casa & PMI dinamica tìacqua",
+    "Casa & PMI flessibilità (base)",
+    "Casa & PMI flessibilità tìacqua"
+   ]
+  }
+ ],
+ "required": [
+  {
+   "city": "Luzern",
+   "utility": "CKW (Centralschweizerische Kraftwerke AG)",
+   "customer_group": "Privat- und Gewerbekunden in der Grundversorgung, Strombezug weniger als 50'000 kWh pro Jahr, Netzprodukt CKW Netz E (Standard)",
+   "tariff_profile": "single tariff (Einheitstarif 24/7)",
+   "item": "Konzessionsabgabe an Gemeinde",
+   "part": "levy"
+  },
+  {
+   "city": "Luzern",
+   "utility": "CKW (Centralschweizerische Kraftwerke AG)",
+   "customer_group": "Privat- und Gewerbekunden in der Grundversorgung mit einem sperrbaren Stromprodukt, Netzprodukt CKW Netz ES",
+   "tariff_profile": "single tariff (Einheitstarif 24/7), interruptible",
+   "item": "Konzessionsabgabe an Gemeinde",
+   "part": "levy"
+  },
+  {
+   "city": "Luzern",
+   "utility": "CKW (Centralschweizerische Kraftwerke AG)",
+   "customer_group": "Privat- und Gewerbekunden in der Grundversorgung mit einem dynamischen Tarif, Netzprodukt CKW Netz Home dynamic (< 50'000 kWh pro Jahr)",
+   "tariff_profile": "dynamic grid price (energy single tariff)",
+   "item": "Konzessionsabgabe an Gemeinde",
+   "part": "levy"
+  }
+ ]
+}

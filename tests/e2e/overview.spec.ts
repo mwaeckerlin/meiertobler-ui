@@ -1,0 +1,401 @@
+import { test, expect, type Page } from '@playwright/test'
+import { base, card, cardRows, chooseLanguage, chooseLevel, fake, loggedIn, openEditor, overviewReady as cardsReady, reset, settled } from './stack'
+import { clippedFindings, contrastFindings, smallestText, tickProblems } from './audit'
+
+test.beforeEach(async () => { await reset() })
+
+const timeline = (page: Page) => page.locator('figure[data-chart="timeline"]')
+
+/** The overview after its first round: the status is known, every card has answered, the state timeline is drawn. */
+async function overviewReady (page: Page): Promise<void> {
+  await cardsReady(page)
+  await expect(timeline(page).locator('.timeline-rows .bar, details.unchanged').first()).toBeAttached({ timeout: 60_000 })
+}
+
+/** The rows of the card «Stromnetz», once the device has answered both of its signals. */
+async function gridRows (page: Page): Promise<Array<{ name: string, value: string, small: string }>> {
+  await expect(card(page, 'grid').locator('article.card.grid')).not.toHaveAttribute('data-state', 'loading')
+  return cardRows(card(page, 'grid'))
+}
+
+/** The states the fake holds for the timeline, each with another value the test sets; 1106 is refused, and the alarm 1168 would be a fault. */
+const STATE_CHANGES: Array<{ unit: string, id: number, value: unknown }> = [
+  { unit: 'controller', id: 2053, value: true },
+  { unit: 'controller', id: 2703, value: 2 },
+  ...['1/1', '1/2'].flatMap((unit) => [{ unit, id: 5003, value: 1 }, { unit, id: 5004, value: 2 }, { unit, id: 5009, value: 2 }])
+]
+
+/** Changes every state of `STATE_CHANGES` on the fake once the timeline has its first values, and waits until each has a row of bars. */
+async function changeStates (page: Page): Promise<void> {
+  await expect(timeline(page).locator('details.unchanged summary')).toBeAttached({ timeout: 60_000 })
+  for (const change of STATE_CHANGES) await fake('values', 'POST', change)
+  await expect(timeline(page).locator('.timeline-rows .timeline-row:not(.timeline-axis)')).toHaveCount(STATE_CHANGES.length, { timeout: 60_000 })
+}
+
+const fontSize = (locator: ReturnType<Page['locator']>): Promise<string> => locator.evaluate((e) => getComputedStyle(e).fontSize)
+
+test('F6 a datapoint the device refuses is not available: no card row, plain words on its page, the reason in the details', async ({ page }) => {
+  await loggedIn(page, 'live')
+  await overviewReady(page)
+  // the device refuses 1106 with 416: the card «Stromnetz» has no row for it, and the overview shows no error as a value
+  expect((await gridRows(page)).map((r) => r.name)).toEqual(['EVU-Sperre Status', 'Smart Grid Status'])
+  await expect(page.locator('section.board .slot').filter({ hasText: 'Betriebsart von SmartGuard' })).toHaveCount(0)
+  await expect(page.locator('.slot .card[data-state="error"]')).toHaveCount(0)
+  await expect(page.locator('.slot .card').filter({ hasText: 'abgelehnt' })).toHaveCount(0)
+  await page.goto(`${base('live')}/controller`)
+  await settled(page)
+  // status 416 is a legal answer: the point has no row on its page, and the page «Fehler» lists it
+  await expect(page.locator('tr[data-datapoint="1106"]')).toHaveCount(0)
+  await expect(page.locator('tr[data-datapoint="1101"] .reading')).toBeVisible()
+  await page.goto(`${base('live')}/errors`)
+  await expect(page.locator('table.problems tr[data-unit="controller"][data-datapoint="1106"]')).toContainText('(Status 416)')
+  // another refusal keeps its row in plain words, the reason in the details
+  await fake('faults', 'POST', { kind: 'not_found', path: '/datapoints/1115' })
+  await page.goto(`${base('live')}/controller`)
+  await settled(page)
+  const row = page.locator('tr[data-datapoint="1115"]')
+  const unavailable = row.locator('.unavailable')
+  await expect(unavailable).toHaveText('nicht verfügbar')
+  await expect(row.locator('.message.error')).toHaveCount(0)
+  // the text size of any other value of the page, and no coloured marker
+  expect(await fontSize(unavailable)).toBe(await fontSize(page.locator('tr[data-datapoint="1101"] .reading')))
+  expect(await unavailable.evaluate((e) => getComputedStyle(e, '::before').content)).toBe('none')
+  const details = row.locator('details.reason')
+  await expect(details).not.toHaveAttribute('open', '')
+  await details.locator('summary').click()
+  await expect(details).toContainText('Der SmartGuard bietet diesen Wert auf dieser Anlage nicht an.')
+  // the datapoint answers on a device that offers it: the card «Stromnetz» has its row with its value
+  await fake('status', 'POST', { unit: 'controller', id: 1106 })
+  await page.goto(base('live'))
+  await overviewReady(page)
+  await expect.poll(async () => (await gridRows(page)).map((r) => [r.name, r.value])).toEqual([
+    ['EVU-Sperre Status', 'Deaktiviert'],
+    ['Smart Grid Status', 'Kein Signal'],
+    ['Betriebsart von SmartGuard', 'Automatikbetrieb']
+  ])
+})
+
+test('F6 F3 a state the device names in English reads in the words of the user: the Smart Grid status is «Kein Signal»', async ({ page }) => {
+  await loggedIn(page, 'live')
+  await overviewReady(page)
+  const signal = (await gridRows(page)).find((r) => r.name === 'Smart Grid Status')
+  expect(signal?.value).toBe('Kein Signal')
+  const values = [
+    ...await page.locator('.slot .card p.value').allTextContents(),
+    ...await page.locator('.slot .card dd').evaluateAll((dds) => dds.map((dd) => Array.from(dd.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent ?? '').join('').trim()))
+  ]
+  expect(values.length).toBeGreaterThanOrEqual(10)
+  expect(values.filter((f) => /^(None|Forced|Off)$/.test(f))).toEqual([])
+  // the options of 2702 stand in its editor, which «Profi» opens with «Bearbeiten»
+  await chooseLevel(page, 'expert')
+  await page.goto(`${base('live')}/controller`)
+  await settled(page)
+  await expect(page.locator('tr[data-datapoint="2703"] .reading')).toHaveText('Kein Signal')
+  await openEditor(page.locator('tr[data-datapoint="2702"]'))
+  const options = await page.locator('tr[data-datapoint="2702"] select option').allTextContents()
+  expect(options).toContain('Kein Signal')
+  expect(options).not.toContain('None')
+  await page.goto(`${base('live')}/unit/1009/1`)
+  await settled(page)
+  await expect(page.locator('tr[data-datapoint="1024"] .reading')).toHaveText('Keine Anforderung über die Datenverbindung')
+  await page.goto(`${base('live')}/unit/1002/1`)
+  await settled(page)
+  await expect(page.locator('tr[data-datapoint="1024"] .reading')).toHaveText('Aus')
+})
+
+test('F6 F3 F27 the lock signal reads Deaktiviert in the form the device sends it, with its plain line and no warning', async ({ page }) => {
+  await loggedIn(page, 'live')
+  await overviewReady(page)
+  const grid = card(page, 'grid').locator('article.card.grid')
+  await expect(grid.locator('h3')).toHaveText('Stromnetz')
+  const lock = (await gridRows(page)).find((r) => r.name === 'EVU-Sperre Status')
+  expect(lock, 'the row of 2053 in the card «Stromnetz»').toEqual({ name: 'EVU-Sperre Status', value: 'Deaktiviert', small: 'keine EVU-Sperre gemeldet' })
+  // no note of the type the device sent, and the card is in order
+  await expect(grid.locator('.note')).toHaveCount(0)
+  await expect(grid).toHaveAttribute('data-state', 'ok')
+  // the marker of the card has the colour of success
+  const colours = await grid.locator('h3').evaluate((h3) => {
+    const probe = document.createElement('div')
+    probe.style.background = 'var(--state-success)'
+    document.body.append(probe)
+    const success = getComputedStyle(probe).backgroundColor
+    probe.remove()
+    return { marker: getComputedStyle(h3, '::before').backgroundColor, success }
+  })
+  expect(colours.marker).toBe(colours.success)
+  await page.goto(`${base('live')}/controller`)
+  await settled(page)
+  await expect(page.locator('tr[data-datapoint="2053"] .reading')).toHaveText('Deaktiviert')
+  await expect(page.locator('tr[data-datapoint="2053"] .reading')).toHaveAttribute('data-state', 'ok')
+})
+
+for (const width of [1280, 400]) {
+  test(`F7 F30 the state timeline shows the name of every row in full at ${width} px, the unchanged ones in their fold`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await loggedIn(page, 'live')
+    await overviewReady(page)
+    const figure = timeline(page)
+    // two rows that changed stand as bars, the others in the fold, which the test opens
+    await fake('values', 'POST', STATE_CHANGES[0])
+    await fake('values', 'POST', STATE_CHANGES[1])
+    await expect(figure.locator('.timeline-rows .timeline-row:not(.timeline-axis)')).toHaveCount(2, { timeout: 60_000 })
+    const names = [...new Set(await figure.locator('details.table tbody th').allTextContents())]
+    expect(names.length).toBeGreaterThanOrEqual(8)
+    // the overview draws its charts anew with every round of readings, which closes the fold again: the fold is opened and every
+    // name measured in one step, repeated while a new drawing closed the fold in between, under the bound of 30 s
+    const fold = figure.locator('details.unchanged')
+    await expect(async () => {
+      if (!(await fold.evaluate((el) => (el as HTMLDetailsElement).open))) await fold.locator('summary').click()
+      const problems = await figure.evaluate((chart, all) => {
+        const outer = chart.getBoundingClientRect()
+        const found: string[] = []
+        if (!(chart.querySelector('details.unchanged') as HTMLDetailsElement | null)?.open) return ['the fold is closed']
+        for (const name of all) {
+          const shown = Array.from(chart.querySelectorAll('.timeline-rows .timeline-label, details.unchanged dt')).filter((e) => (e.textContent ?? '').trim() === name)
+          if (shown.length !== 1) { found.push(`«${name}» stands ${shown.length} times, as a row of bars or in the fold`); continue }
+          const box = shown[0].getBoundingClientRect()
+          if (box.width === 0) found.push(`«${name}» has no box`)
+          if (box.left < outer.left - 0.5) found.push(`«${name}» starts left of the chart`)
+          if (box.right > outer.right + 0.5) found.push(`«${name}» ends right of the chart`)
+        }
+        return found
+      }, names)
+      expect(problems).toEqual([])
+      expect(await clippedFindings(page, 'figure[data-chart="timeline"]')).toEqual([])
+      const smallest = await smallestText(page, 'figure[data-chart="timeline"]')
+      expect(smallest.size, `«${smallest.text}» is set at ${smallest.size}px`).toBeGreaterThanOrEqual(10)
+    }).toPass({ timeout: 30_000 })
+  })
+}
+
+test('F7 F30 each bar of the state timeline starts at the time of its first value, and the time axis names the times', async ({ page }) => {
+  await loggedIn(page, 'live')
+  await overviewReady(page)
+  const figure = timeline(page)
+  // the rows that changed are drawn: eight states change after their first value
+  await changeStates(page)
+  // every state was read in the same round, so every row starts at the same place
+  const bars = await figure.locator('.timeline-rows .bar').evaluateAll((els) => els.map((e) => {
+    const r = e.getBoundingClientRect()
+    return { top: Math.round(r.top), left: r.left }
+  }))
+  const starts = new Map<number, number>()
+  for (const bar of bars) starts.set(bar.top, Math.min(starts.get(bar.top) ?? Infinity, bar.left))
+  const lefts = [...starts.values()]
+  expect(lefts.length).toBeGreaterThanOrEqual(8)
+  expect(Math.max(...lefts) - Math.min(...lefts), `bars start between ${Math.min(...lefts)} and ${Math.max(...lefts)}`).toBeLessThanOrEqual(1.5)
+  // the axis names the times: distinct, in order, side by side
+  const readTicks = () => figure.locator('svg text.tick, .timeline-tick').evaluateAll((els) => els
+    .map((e) => ({ text: (e.textContent ?? '').trim(), box: e.getBoundingClientRect() }))
+    .filter((t) => /^\d{2}:\d{2}(:\d{2})?$/.test(t.text))
+    .map((t) => ({ text: t.text, left: t.box.left, right: t.box.right })))
+  // the live axis starts when the page opened and grows with the time since; it names at least three times once the page ran a few seconds
+  await expect.poll(async () => (await readTicks()).length, { timeout: 30_000 }).toBeGreaterThanOrEqual(3)
+  const ticks = await readTicks()
+  expect(new Set(ticks.map((t) => t.text)).size).toBe(ticks.length)
+  ticks.sort((a, b) => a.left - b.left)
+  for (let i = 1; i < ticks.length; i++) expect(ticks[i].left, `${ticks[i - 1].text} and ${ticks[i].text} overlap`).toBeGreaterThanOrEqual(ticks[i - 1].right)
+})
+
+test('F7 F30 the recorded history starts a few minutes ago, so every bar of the 24 hours stands at the right end of its row', async ({ page }) => {
+  await loggedIn(page, 'postgres')
+  // the lock signal changes, and the recorder stores the change before the overview reads the history
+  await fake('values', 'POST', STATE_CHANGES[0])
+  const now = Math.floor(Date.now() / 1000)
+  await expect.poll(async () => {
+    const answer = await (await page.request.get(`${base('postgres')}/api/history?series=controller/2053&from=${now - 86400}&to=${now + 3600}`)).json()
+    return (answer.series?.['controller/2053'] ?? []).some((p: { v: number | null }) => p.v === 1)
+  }, { timeout: 60_000 }).toBe(true)
+  await page.reload()
+  await overviewReady(page)
+  // the row of the lock has a bar before the change and one after it; an earlier case may have changed it before
+  await expect(timeline(page).locator('.timeline-rows .timeline-row[data-row="EVU-Sperre Status"] .bar').nth(1)).toBeAttached({ timeout: 60_000 })
+  const places = await timeline(page).locator('.timeline-rows .bar').evaluateAll((els) => els.map((e) => {
+    const bar = e.getBoundingClientRect()
+    const track = e.closest('.timeline-track')!.getBoundingClientRect()
+    return { start: (bar.left - track.left) / track.width }
+  }))
+  expect(places.length).toBeGreaterThanOrEqual(2)
+  for (const p of places) expect(p.start, 'the bar starts at its first value, minutes before the end of 24 hours').toBeGreaterThan(0.9)
+  const ticks = await timeline(page).locator('.timeline-tick').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().left))
+  expect(ticks.length, 'labels on the axis of 24 hours').toBeGreaterThanOrEqual(3)
+  expect(new Set(ticks.map(Math.round)).size,'the labels of the axis stand at different places').toBe(ticks.length)
+})
+
+test('F7 F30 the text in the bars of the state timeline reaches 4.5:1 in the light and in the dark theme', async ({ page }) => {
+  await loggedIn(page, 'live')
+  await overviewReady(page)
+  await changeStates(page)
+  for (const scheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: scheme })
+    const texts = await timeline(page).locator('text.inside, .bar-text').evaluateAll((els) => els.filter((e) => e.getBoundingClientRect().width > 0 && parseFloat(getComputedStyle(e).fontSize) > 0).length)
+    expect(texts, `texts inside bars in the ${scheme} theme`).toBeGreaterThanOrEqual(3)
+    expect(await contrastFindings(page, 'figure[data-chart="timeline"]'), `the ${scheme} theme`).toEqual([])
+  }
+})
+
+test('F7 the table of the state timeline has a header row in every language', async ({ page }) => {
+  await loggedIn(page, 'live')
+  await overviewReady(page)
+  const header = timeline(page).locator('details.table table thead th')
+  await expect(header).toHaveText(['Zustand', 'Wert', 'Von', 'Bis'])
+  await expect(timeline(page).locator('details.table table tbody tr').first().locator('th, td')).toHaveCount(4)
+  for (const [code, words] of [['en', ['State', 'Value', 'From', 'To']], ['fr', ['État', 'Valeur', 'De', 'À']], ['it', ['Stato', 'Valore', 'Da', 'A']]] as const) {
+    await chooseLanguage(page, code)
+    await expect(header).toHaveText([...words])
+  }
+})
+
+test('F30 the state timeline draws only the rows that changed, folds the others, and its table keeps every row', async ({ page }) => {
+  await loggedIn(page, 'live')
+  await overviewReady(page)
+  const figure = timeline(page)
+  const rowNames = async (): Promise<string[]> => [...new Set(await figure.locator('details.table tbody th').allTextContents())]
+  // nothing changed since the page opened: every state stands in the fold, no row of bars
+  await expect(figure.locator('.timeline-rows')).toHaveCount(0)
+  const all = await rowNames()
+  expect(all.length).toBeGreaterThanOrEqual(8)
+  await expect(figure.locator('details.unchanged summary')).toHaveText(`Unverändert im Zeitraum: ${all.length} Zustände`)
+  await expect(figure.locator('details.unchanged dt')).toHaveText(all)
+  await expect(figure.locator('details.unchanged dd').first()).not.toHaveText('')
+  // the lock signal changes: its row leaves the fold and is drawn, the table keeps every row
+  await fake('values', 'POST', STATE_CHANGES[0])
+  await expect(figure.locator('.timeline-rows .timeline-row:not(.timeline-axis)')).toHaveCount(1, { timeout: 60_000 })
+  await expect(figure.locator('.timeline-rows .timeline-row:not(.timeline-axis)')).toHaveAttribute('data-row', 'EVU-Sperre Status')
+  await expect(figure.locator('.timeline-rows .timeline-row[data-row="EVU-Sperre Status"] .bar-text')).toHaveText(['Deaktiviert', 'Aktiviert'])
+  await expect(figure.locator('details.unchanged summary')).toHaveText(`Unverändert im Zeitraum: ${all.length - 1} Zustände`)
+  await expect(figure.locator('details.unchanged dt')).toHaveText(all.filter((name) => name !== 'EVU-Sperre Status'))
+  expect(await rowNames(), 'the table keeps every row').toEqual(all)
+})
+
+test('F7 the ticks of every axis differ from each other', async ({ page }) => {
+  await loggedIn(page, 'live')
+  await overviewReady(page)
+  await expect(page.locator('figure.chart').filter({ has: page.getByRole('heading', { name: 'Heiz-/Kühlkreis 50: Vorlauf in Abhängigkeit von der Aussentemperatur' }) }).locator('circle.dot').first()).toBeVisible()
+  expect(await tickProblems(page)).toEqual([])
+})
+
+test('F7 a chart already drawn takes the width of its card when resized, without a new history answer', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  // once the history is drawn, every later request for it waits without an answer
+  let hold = false
+  let held = 0
+  let answers = 0
+  await page.route('**/api/history?**', async (route) => {
+    if (hold) {
+      held++
+      return
+    }
+    await route.continue()
+  })
+  page.on('response', (response) => { if (new URL(response.url()).pathname === '/api/history') answers++ })
+  await loggedIn(page, 'postgres')
+  await overviewReady(page)
+  await expect(page.locator('.page-head .source')).toContainText('Aufgezeichneter Verlauf')
+  hold = true
+  // the next round asks again and waits; the answer before it was drawn a round earlier
+  await expect.poll(() => held, { timeout: 30_000 }).toBeGreaterThan(0)
+  const before = answers
+  const drawings = page.locator('figure.chart svg[data-drawing]')
+  const drawingCount = await drawings.count()
+  const shapes = async (): Promise<Array<{ card: number, drawing: number, logical: number, scale: number }>> => drawings.evaluateAll((els) => els.map((e) => {
+    const svg = e as SVGSVGElement
+    const figure = svg.closest('figure')!
+    const style = getComputedStyle(figure)
+    return { card: figure.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight), drawing: svg.getBoundingClientRect().width,
+      logical: svg.viewBox.baseVal.width, scale: parseFloat(getComputedStyle(document.documentElement).fontSize) / 16 }
+  }))
+  const fitted = async (): Promise<void> => {
+    expect(await drawings.count(), 'every drawn chart survives resizing').toBe(drawingCount)
+    for (const shape of await shapes()) {
+      expect(Math.abs(shape.drawing - shape.card), JSON.stringify(shape)).toBeLessThanOrEqual(1)
+      expect(Math.abs(shape.logical * shape.scale - shape.card), JSON.stringify(shape)).toBeLessThanOrEqual(1)
+    }
+  }
+  expect(await drawings.count(), 'line charts, bar charts and the heating curve').toBeGreaterThanOrEqual(3)
+  await expect(fitted).toPass()
+  const beforeWidths = (await shapes()).map(shape => shape.logical)
+  await page.setViewportSize({ width: 400, height: 900 })
+  await expect(fitted).toPass()
+  expect((await shapes()).map(shape => shape.logical)).not.toEqual(beforeWidths)
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await expect(fitted).toPass()
+  await expect.poll(async () => (await shapes()).map(shape => shape.logical)).toEqual(beforeWidths)
+  expect(answers, 'no history answer arrived while the window changed').toBe(before)
+})
+
+const audited = ['/', '/controller', '/unit/1/1', '/unit/1007/1', '/system', '/changes', '/errors', '/settings']
+
+async function pageReady (page: Page, path: string): Promise<void> {
+  if (path === '/') return overviewReady(page)
+  if (path === '/system') {
+    await expect(page.locator('[data-field="serialNumber"]')).toBeVisible()
+    await expect(page.locator('table.units.enabled tr[data-unit="controller"]')).toBeVisible()
+    return
+  }
+  if (path === '/changes') {
+    await expect(page.getByRole('heading', { level: 1, name: 'Änderungen' })).toBeVisible()
+    await expect(page.locator('.message[role="status"]')).toHaveCount(0)
+    return
+  }
+  if (path === '/errors') {
+    await expect(page.getByRole('heading', { level: 1, name: 'Fehler' })).toBeVisible()
+    await expect(page.locator('table.problems, [data-errors="empty"]').first()).toBeVisible()
+    return
+  }
+  if (path === '/settings') {
+    await expect(page.locator('.operating-field[data-setting]').first()).toBeVisible()
+    return
+  }
+  await settled(page)
+}
+
+test('F3 F6 F7 every text of the overview and the data pages reaches 4.5:1 in both themes and shows no raw backend value', async ({ page }) => {
+  await loggedIn(page, 'postgres')
+  const findings: string[] = []
+  for (const scheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: scheme })
+    for (const path of audited) {
+      await page.goto(`${base('postgres')}${path}`)
+      await pageReady(page, path)
+      for (const f of await contrastFindings(page)) findings.push(`${scheme} ${path} ${f.element} «${f.text}»: ${f.problem}`)
+      // the lowest ratio of the page: a minimum of 21 lists every text with its ratio
+      const ratios = (await contrastFindings(page, 'body', 21)).map((f) => Number(/contrast ([\d.]+):1/.exec(f.problem)?.[1])).filter((n) => !Number.isNaN(n))
+      console.log(`lowest contrast ${scheme} ${path}: ${Math.min(...ratios).toFixed(2)}:1 of ${ratios.length} texts`)
+      const text = await page.locator('body').innerText()
+      for (const raw of text.match(/⟦|\b(None|Forced|BUS cooling|BUS heating|No BUS demand)\b|Some\(|Number\(/g) ?? []) findings.push(`${scheme} ${path}: raw value «${raw}»`)
+    }
+  }
+  expect(findings).toEqual([])
+})
+
+test('F3 F6 F7 nothing of the overview and the data pages is cut off or scrolls sideways at 1280 px and at 400 px', async ({ page }) => {
+  await loggedIn(page, 'postgres')
+  const findings: string[] = []
+  for (const width of [1280, 400]) {
+    await page.setViewportSize({ width, height: 900 })
+    for (const path of audited) {
+      await page.goto(`${base('postgres')}${path}`)
+      await pageReady(page, path)
+      for (const f of await clippedFindings(page)) findings.push(`${width}px ${path} ${f.element} «${f.text}»: ${f.problem}`)
+    }
+  }
+  expect(findings).toEqual([])
+})
+
+test('F3 the check of cut-off text passes only the visually hidden name of the ui-kit, and reports a tiny text without that style', async ({ page }) => {
+  await loggedIn(page, 'live')
+  await cardsReady(page)
+  // two texts of one pixel out of the flow: one in the style of the ui-kit (overflow hidden, `clip-path: inset(50%)`), one without the clip
+  await page.evaluate(() => {
+    const probe = document.createElement('div')
+    probe.id = 'clip-probe'
+    probe.style.position = 'relative'
+    probe.innerHTML = '<span data-probe="kit" style="position:absolute;width:0.0625rem;height:0.0625rem;overflow:hidden;clip-path:inset(50%);white-space:nowrap">hidden name of the kit</span>'
+      + '<span data-probe="tiny" style="position:absolute;width:0.0625rem;height:0.0625rem;overflow:hidden;white-space:nowrap">text cut by accident</span>'
+    document.querySelector('main')!.append(probe)
+  })
+  const texts = (await clippedFindings(page, '#clip-probe')).map((f) => f.text)
+  expect(texts).toContain('text cut by accident')
+  expect(texts).not.toContain('hidden name of the kit')
+})

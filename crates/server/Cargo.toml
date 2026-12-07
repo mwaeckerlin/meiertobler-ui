@@ -2,6 +2,7 @@
 name = "meiertobler-ui"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [lib]
 name = "meiertobler_ui"
@@ -11,8 +12,13 @@ path = "src/lib.rs"
 name = "meiertobler-ui"
 path = "src/main.rs"
 
+[features]
+# switched on only by the build of the store tests (`--features test-support`); the product build has neither the gate nor its wait
+test-support = []
+
 [dependencies]
 catalogue.workspace = true
+i18n.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 axum.workspace = true
@@ -23,12 +29,15 @@ rustls.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-manual-roots", "rustls-tls-webpki-roots"] }
 jsonwebtoken = "9"
 base64 = "0.22"
-x509-parser = "0.17"
 sha2 = "0.10"
+futures-util = "0.3"
 getrandom = "0.3"
+http-body = "1"
+ring = "0.17"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "any", "postgres", "mysql", "mysql-rsa"] }
 rust-embed = "8"
 mime_guess = "2"
+zip = { version = "9.9.0", default-features = false }
 
 [dev-dependencies]
 smartguard-fake = { path = "../fake" }

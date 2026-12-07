@@ -2,6 +2,7 @@
 name = "smartguard-fake"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [lib]
 name = "smartguard_fake"

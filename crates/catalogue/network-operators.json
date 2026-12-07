@@ -1,0 +1,19 @@
+[
+  {
+    "id": "stadtwerk_winterthur",
+    "utility": "Stadtwerk Winterthur",
+    "announced_shutdown": "2028-01-01",
+    "before_notice": "operator.winterthur_before",
+    "after_notice": "operator.winterthur_after",
+    "sources": [
+      {
+        "label": "operator.source_overview",
+        "href": "https://stadtwerk.winterthur.ch/Kundendienst/Auskunft/Rundsteuerung"
+      },
+      {
+        "label": "operator.source_faq",
+        "href": "https://stadtwerk.winterthur.ch/dam/jcr%3A4415e450-151b-4584-b0cc-ae97aa06a5a8/Fragen%20und%20Antworten%20zur%20Rundsteuerung%20f%C3%BCr%20Elektroinstallateur_innen.pdf"
+      }
+    ]
+  }
+]

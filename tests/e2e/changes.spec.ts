@@ -1,5 +1,7 @@
 import { test, expect, type Page } from '@playwright/test'
-import { base, csrf, fake, loggedIn, reset, username, writeValue } from './stack'
+import { readFileSync } from 'node:fs'
+import { base, csrf, fake, loggedIn, reset, saveSettings, settingField, settingsActions, username, writeValue } from './stack'
+import { helpBlocks, helpParts } from './help'
 
 test.beforeEach(async () => { await reset() })
 
@@ -10,83 +12,250 @@ async function settingsDialog (page: Page): Promise<void> {
   await expect(page.getByRole('heading', { level: 1, name: 'Einstellungen' })).toBeVisible()
 }
 
-const field = (page: Page, name: string) => page.locator(`form[data-setting="${name}"]`)
+const field = settingField
+
+/**
+ * Waits until the settings round of the recorder has gone round twice, so one round began after a change on the device.
+ * SETTINGS_INTERVAL is 4s in the test stack. Where the rounds come late, the total bound is 90 s: the case took 7 to 35 s
+ * in the measurements of 2026-12-01 (artifacts/measure-context-*), the bound is 2.6 times the longest.
+ */
+async function twoSettingsRounds (page: Page): Promise<void> {
+  const settingsRound = async (): Promise<number> => ((await (await page.request.get(`${base('postgres')}/api/recorder`)).json()).status.last_settings_round ?? 0) as number
+  const first = await settingsRound()
+  await expect(async () => { expect(await settingsRound()).toBeGreaterThan(first) }).toPass({ timeout: 90_000 })
+  const second = await settingsRound()
+  await expect(async () => { expect(await settingsRound()).toBeGreaterThan(second) }).toPass({ timeout: 90_000 })
+}
 
 test('F19 a write through the interface appears in the changes with its user', async ({ page }) => {
   await loggedIn(page, 'postgres')
   // two writes: the second differs from the stored value whatever the earlier tests left
   await writeValue(page, '/unit/1/1', 5201, '21', '21.0 °C', base('postgres'))
   await writeValue(page, '/unit/1/1', 5201, '22.5', '22.5 °C', base('postgres'))
+  // «Verlauf» beside the value names the last change in its tip and leads to the log of the datapoint
   const row = page.locator('tr[data-datapoint="5201"]')
-  await expect(row.locator('.last-change')).toContainText(`von ${username()}`)
-  await row.locator('.last-change').getByRole('link', { name: 'Verlauf' }).click()
+  const history = row.getByRole('link', { name: /^Verlauf von «/ })
+  await expect(history.locator('.tip')).toContainText(`von ${username()}`)
+  await history.click()
   await expect(page).toHaveURL(/\/changes\?unit=1\/1&datapoint=5201$/)
   await expect(page.getByRole('heading', { level: 1, name: 'Änderungen' })).toBeVisible()
   const entry = page.locator('table.changes tbody tr').first()
   await expect(entry).toHaveAttribute('data-origin', 'tool')
+  await expect(entry).toHaveAttribute('data-scope', 'device')
   await expect(entry.locator('.change')).toHaveText('21.0 °C → 22.5 °C')
-  await expect(entry.locator('.user')).toHaveText(username())
-  await expect(page.getByLabel('Teil')).toHaveValue('1/1')
+  await expect(entry.locator('.user .actor')).toHaveText(username())
+  await expect(entry.locator('.user .sign-in')).toHaveText('SmartGuard-Anmeldung')
+  await expect(entry.locator('.scope')).toHaveText('Heizung')
+  await expect(page.getByLabel('Bereich')).toHaveValue('1/1')
   await expect(page.locator('nav.pages button')).toHaveText(['Neuere', 'Ältere'])
   await expect(page.locator('nav.pages button').last()).toBeDisabled()
 })
 
-test('F19 a change on the device appears as outside after the next settings round', async ({ page }, testInfo) => {
+test('F19 F33 a change on the device appears as <external> after the next settings round', async ({ page }, testInfo) => {
   await loggedIn(page, 'postgres')
   // a value of its own per browser, so the run of the other browser left no equal stored value
   const value = testInfo.project.name === 'firefox' ? 10.5 : 9.5
+  // the panel of the device changes the value, not this interface
   await fake('panel', 'POST', { unit: '1/1', id: 5202, value })
+  await twoSettingsRounds(page)
   await page.goto(`${base('postgres')}/changes?unit=1/1&datapoint=5202`)
-  // SETTINGS_INTERVAL is 4s in the test stack; only time brings the next settings round
-  await expect(async () => {
-    await page.reload()
-    const entry = page.locator('table.changes tbody tr').first()
-    await expect(entry.locator('.change')).toHaveText(new RegExp(` → ${value.toFixed(1).replace('.', '\\.')} °C$`), { timeout: 2000 })
-  }).toPass({ timeout: 60_000 })
   const entry = page.locator('table.changes tbody tr').first()
+  await expect(entry.locator('.change')).toHaveText(new RegExp(` → ${value.toFixed(1).replace('.', '\\.')} °C$`))
   await expect(entry).toHaveAttribute('data-origin', 'outside')
-  await expect(entry.locator('.user')).toHaveText('extern')
+  await expect(entry).toHaveAttribute('data-scope', 'device')
+  await expect(entry.locator('.user .actor')).toHaveText('<external>')
+  await expect(entry.locator('.user .sign-in')).toHaveCount(0)
+  // only the span between the two reads is known
   await expect(entry.locator('.time')).toContainText('zwischen')
 })
 
-test('F20 the settings dialog changes an interval at once, shows its source and resets to the variable', async ({ page }) => {
+test('F20 F33 the settings page saves every changed setting with one Save, refuses all or nothing, and logs one entry per save', async ({ page }) => {
   await loggedIn(page, 'postgres')
   await settingsDialog(page)
+  const actions = settingsActions(page)
+  const save = actions.getByRole('button', { name: 'Speichern' })
+  const cancel = actions.getByRole('button', { name: 'Abbrechen' })
   const interval = field(page, 'RECORDER_INTERVAL')
-  await expect(interval.locator('[data-field="source"]')).toHaveText('aus der Variable')
-  await expect(field(page, 'CHANGES_RETENTION').locator('[data-field="source"]')).toHaveText('Vorgabe')
-  await expect(field(page, 'CHANGES_RETENTION').locator('input')).toHaveValue('')
-  await expect(field(page, 'CHANGES_RETENTION').locator('input')).toHaveAttribute('placeholder', 'unbefristet')
-  await interval.locator('input').fill('0s')
-  await interval.getByRole('button', { name: 'Speichern' }).click()
-  await expect(interval.getByRole('alert')).toContainText('«Intervall der Aufzeichnung» braucht mindestens 1s.')
-  await interval.locator('input').fill('5s')
-  await interval.getByRole('button', { name: 'Speichern' }).click()
-  await expect(interval.locator('[data-field="source"]')).toHaveText('aus dem Dialog')
-  await expect(interval.locator('.source')).toContainText('Variable: 3s')
-  // a retention keeps at least a day; a setting without variable goes back to its default
+  const idle = field(page, 'SESSION_IDLE_TIMEOUT')
   const retention = field(page, 'CHANGES_RETENTION')
+  await expect(interval.locator('[data-field="source"]')).toHaveText('aus der Umgebungsvariable')
+  await expect(retention.locator('[data-field="source"]')).toHaveText('Vorgabe')
+  await expect(retention.locator('input')).toHaveValue('')
+  await expect(retention.locator('input')).toHaveAttribute('placeholder', 'unbefristet')
+  // a duration that must be set shows the value in effect as its hint; a session has no limit by default
+  await expect(interval.locator('input')).toHaveAttribute('placeholder', '3s')
+  for (const name of ['SESSION_IDLE_TIMEOUT', 'SESSION_MAX_AGE']) {
+    await expect(field(page, name).locator('input')).toHaveValue('')
+    await expect(field(page, name).locator('input')).toHaveAttribute('placeholder', 'unbefristet')
+    await expect(field(page, name).locator('[data-field="source"]')).toHaveText('Vorgabe')
+  }
+  // every setting has its help: what it does, its format, range, default and effect
+  const german: Record<string, string> = JSON.parse(readFileSync('crates/i18n/de.json', 'utf8'))
+  const settings = await page.locator('.operating-field[data-setting]').evaluateAll((fields) => fields.map((f) => f.getAttribute('data-setting') ?? ''))
+  // the groups of the page in their order; «Grafiken» holds CHART_TOGETHER_THRESHOLD of F30
+  expect(settings).toEqual([
+    'RECORDER_INTERVAL', 'RECORDER_KEEPALIVE', 'SETTINGS_INTERVAL',
+    'RECORDER_RAW_RETENTION', 'RECORDER_AGGREGATE_RETENTION', 'CHANGES_RETENTION',
+    'HISTORY_MAX_POINTS', 'CHART_TOGETHER_THRESHOLD',
+    'SMARTGUARD_MIN_GAP', 'SMARTGUARD_TIMEOUT',
+    'SESSION_IDLE_TIMEOUT', 'SESSION_MAX_AGE'
+  ])
+  await expect(page.locator('section.operating-group > h2')).toHaveText(['Aufzeichnung', 'Aufbewahrung', 'Grafiken', 'Verbindung zum SmartGuard', 'Anmeldung in dieser Oberfläche'])
+  await expect(field(page, 'CHART_TOGETHER_THRESHOLD').locator('[data-field="source"]')).toHaveText('Vorgabe')
+  for (const name of settings) {
+    await field(page, name).locator('button.help').click()
+    await expect(helpBlocks(page.locator('.popover:not([hidden])')), name).toHaveText(helpParts(german[`help.operating.${name}`]))
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.popover:not([hidden])')).toHaveCount(0)
+  }
+
+  // one Save and one Cancel for the page, none per field; both wait for a change
+  await expect(page.locator('.operating-field').getByRole('button', { name: 'Speichern' })).toHaveCount(0)
+  await expect(save).toBeDisabled()
+  await expect(cancel).toBeDisabled()
+  await expect(actions.locator('.form-state')).toHaveText('')
+  // Cancel drops the draft and restores the stored values
+  await idle.locator('input').fill('30m')
+  await expect(actions).toHaveAttribute('data-state', 'unsaved')
+  await expect(actions.locator('.form-state')).toHaveText('Ungespeicherte Änderungen')
+  await expect(idle).toHaveAttribute('data-changed', 'true')
+  await cancel.click()
+  await expect(idle.locator('input')).toHaveValue('')
+  await expect(save).toBeDisabled()
+
+  // one valid and two refused values: nothing is stored, each refused field is named and marked, the draft stays
+  await idle.locator('input').fill('30m')
+  await interval.locator('input').fill('0s')
   await retention.locator('input').fill('1s')
-  await retention.getByRole('button', { name: 'Speichern' }).click()
-  await expect(retention.getByRole('alert')).toContainText('«Aufbewahrung der Änderungen» braucht mindestens 1d.')
+  await save.click()
+  await expect(interval.getByRole('alert')).toContainText('«Intervall der Aufzeichnung» muss mindestens 1s betragen.')
+  await expect(retention.getByRole('alert')).toContainText('«Aufbewahrung der Änderungen» muss mindestens 1d betragen.')
+  await expect(idle.getByRole('alert')).toHaveCount(0)
+  await expect(page.locator('form.settings-form > [role="alert"]')).toContainText('Nichts gespeichert')
+  await expect(interval.locator('input')).toHaveAttribute('aria-invalid', 'true')
+  await expect(interval.locator('input')).toBeFocused()
+  await expect(idle.locator('input')).toHaveValue('30m')
+  await expect(idle.locator('[data-field="source"]')).toHaveText('Vorgabe')
+  await expect(actions).toHaveAttribute('data-state', 'unsaved')
+  // the corrected draft is saved as a whole
+  await interval.locator('input').fill('5s')
   await retention.locator('input').fill('2d')
-  await retention.getByRole('button', { name: 'Speichern' }).click()
-  await expect(field(page, 'CHANGES_RETENTION').locator('[data-field="source"]')).toHaveText('aus dem Dialog')
-  await expect(field(page, 'CHANGES_RETENTION').getByRole('button', { name: 'Auf Variable zurücksetzen' })).toHaveCount(0)
-  await field(page, 'CHANGES_RETENTION').getByRole('button', { name: 'Auf Vorgabe zurücksetzen' }).click()
-  await expect(field(page, 'CHANGES_RETENTION').locator('[data-field="source"]')).toHaveText('Vorgabe')
+  await saveSettings(page)
+  await expect(actions.locator('.form-state')).toHaveText('Gespeichert.')
+  await expect(page.locator('form.settings-form [role="alert"]')).toHaveCount(0)
+  for (const setting of [interval, idle, retention]) await expect(setting.locator('[data-field="source"]')).toHaveText('im Dialog gespeichert')
+  await expect(interval.locator('.source')).toContainText('Variable: 3s')
+  await expect(retention.getByRole('button', { name: 'Umgebungsvariable verwenden' })).toHaveCount(0)
+
+  // a reset is a change of the draft too: it shows the value after Save and applies with it
+  await idle.getByRole('button', { name: 'Vorgabe verwenden' }).click()
+  await retention.getByRole('button', { name: 'Vorgabe verwenden' }).click()
+  await expect(idle.locator('[data-field="source"]')).toHaveText('Nach dem Speichern gilt unbefristet')
+  await expect(idle.locator('input')).toHaveValue('')
+  await saveSettings(page)
+  await expect(idle.locator('[data-field="source"]')).toHaveText('Vorgabe')
+  await expect(retention.locator('[data-field="source"]')).toHaveText('Vorgabe')
   await page.getByRole('navigation').getByRole('link', { name: 'System' }).click()
   await expect(page.locator('section.recorder')).toContainText('5 Sekunden')
 
   await settingsDialog(page)
-  await field(page, 'RECORDER_INTERVAL').getByRole('button', { name: 'Auf Variable zurücksetzen' }).click()
-  await expect(field(page, 'RECORDER_INTERVAL').locator('[data-field="source"]')).toHaveText('aus der Variable')
+  await field(page, 'RECORDER_INTERVAL').getByRole('button', { name: 'Umgebungsvariable verwenden' }).click()
+  await saveSettings(page)
+  await expect(field(page, 'RECORDER_INTERVAL').locator('[data-field="source"]')).toHaveText('aus der Umgebungsvariable')
   await expect(field(page, 'RECORDER_INTERVAL').locator('input')).toHaveValue('3s')
+
+  // the change log: one entry per save, newest first, each with every setting it changed and its user
   await page.getByRole('link', { name: 'Änderungen der Einstellungen' }).click()
-  const entry = page.locator('table.changes tbody tr').first()
-  await expect(entry).toHaveAttribute('data-setting', 'RECORDER_INTERVAL')
-  await expect(entry.locator('.change')).toHaveText('5s → 3s')
-  await expect(entry.locator('.user')).toHaveText(username())
+  await expect(page).toHaveURL(/\/changes\?scope=local$/)
+  const entries = page.locator('table.changes tbody tr[data-unit="settings"]')
+  const items = (i: number) => entries.nth(i).locator('ul.items li')
+  await expect(entries.first()).toHaveAttribute('data-scope', 'local')
+  await expect(entries.first().locator('.user .actor')).toHaveText(username())
+  await expect(entries.first().locator('.scope')).toHaveText('Lokale Einstellungen')
+  // the settings of a save open below the entry
+  const summary = entries.first().locator('details.items > summary')
+  await expect(summary).toHaveText('Änderungen anzeigen (1)')
+  await expect(items(0).first()).toBeHidden()
+  await summary.click()
+  await expect(items(0).first()).toBeVisible()
+  await expect(items(0)).toHaveText(['Intervall der Aufzeichnung 5s → 3s'])
+  await expect(items(1)).toHaveText(['Aufbewahrung der Änderungen 2d → unbefristet', 'Sitzungsende nach Inaktivität 30m → unbefristet'])
+  await expect(items(2)).toHaveCount(3)
+  await expect(items(2).first()).toHaveAttribute('data-setting', 'RECORDER_INTERVAL')
+  await expect(items(2).first().locator('.value')).toHaveText('3s → 5s')
+  await expect(items(2).nth(1).locator('.value')).toHaveText('unbefristet → 2d')
+  await expect(items(2).nth(2).locator('.value')).toHaveText('unbefristet → 30m')
+  // the refused save left no entry
+  await expect(page.locator('table.changes li .value', { hasText: '→ 0s' })).toHaveCount(0)
+  await expect(page.getByLabel('Art')).toHaveValue('local')
+})
+
+test('F19 F33 the changes keep the heat pump apart from the local settings and the interface apart from <external>', async ({ page }) => {
+  await loggedIn(page, 'postgres')
+  // a write through the interface, a change on the panel, and a save of a local setting
+  await writeValue(page, '/unit/1/1', 5201, '21', '21.0 °C', base('postgres'))
+  await writeValue(page, '/unit/1/1', 5201, '22', '22.0 °C', base('postgres'))
+  await fake('panel', 'POST', { unit: '1/1', id: 5202, value: 11.5 })
+  await page.goto(`${base('postgres')}/settings`)
+  await field(page, 'HISTORY_MAX_POINTS').locator('input').fill('900')
+  await saveSettings(page)
+  await twoSettingsRounds(page)
+  await page.goto(`${base('postgres')}/changes`)
+  const rows = page.locator('table.changes tbody tr')
+  await expect(rows.first()).toBeVisible()
+  // the filters offer the kinds and origins the log holds
+  await expect(page.getByLabel('Art').locator('option')).toHaveText(['Alle Änderungen', 'Heizung', 'Lokale Einstellungen'])
+  await expect(page.getByLabel('Herkunft').locator('option')).toHaveText(['Alle', '<external>', 'In dieser Oberfläche'])
+  // the heat pump only: no local setting
+  await page.getByLabel('Art').selectOption('device')
+  await expect(page).toHaveURL(/\/changes/)
+  await expect(rows.first()).toHaveAttribute('data-scope', 'device')
+  await expect(page.locator('table.changes tbody tr[data-scope="local"]')).toHaveCount(0)
+  await expect(page.getByLabel('Bereich').locator('option[value="settings"]')).toHaveCount(0)
+  // changes outside this interface only
+  await page.getByLabel('Herkunft').selectOption('outside')
+  await expect(rows.first()).toHaveAttribute('data-origin', 'outside')
+  await expect(page.locator('table.changes tbody tr[data-origin="tool"]')).toHaveCount(0)
+  await expect(rows.first().locator('.user .actor')).toHaveText('<external>')
+  // the local settings changed through this interface only
+  await page.getByLabel('Art').selectOption('local')
+  await page.getByLabel('Herkunft').selectOption('tool')
+  await expect(rows.first()).toHaveAttribute('data-scope', 'local')
+  await expect(page.locator('table.changes tbody tr[data-scope="device"]')).toHaveCount(0)
+  await expect(rows.first().locator('li[data-setting="HISTORY_MAX_POINTS"] .value')).toHaveText(/→ 900$/)
+  await expect(page.getByLabel('Datenpunkt').locator('option')).toHaveText(['Alle Datenpunkte'])
+  // the service refuses an unknown filter
+  const refused = await page.request.get(`${base('postgres')}/api/changes?origin=somewhere`)
+  expect(refused.status()).toBe(400)
+  // the setting goes back to its default with the next save
+  await page.goto(`${base('postgres')}/settings`)
+  await field(page, 'HISTORY_MAX_POINTS').getByRole('button', { name: 'Vorgabe verwenden' }).click()
+  await saveSettings(page)
+})
+
+test('F33 the settings form takes no input while a save runs', async ({ page }) => {
+  await loggedIn(page, 'postgres')
+  await page.goto(`${base('postgres')}/settings`)
+  const points = field(page, 'HISTORY_MAX_POINTS')
+  await points.locator('input').fill('800')
+  // the browser holds the save until the test lets it go
+  let release: () => void = () => {}
+  const held = new Promise<void>((resolve) => { release = resolve })
+  await page.route('**/api/settings', async (route) => { await held; await route.continue() })
+  const actions = settingsActions(page)
+  await actions.getByRole('button', { name: 'Speichern' }).click()
+  await expect(points.locator('input')).toBeDisabled()
+  await expect(page.locator('input[name="level-settings"]').first()).toBeDisabled()
+  await expect(page.locator('select[name="language-settings"]')).toBeDisabled()
+  await expect(actions.getByRole('button', { name: 'Speichern' })).toBeDisabled()
+  await expect(actions.getByRole('button', { name: 'Abbrechen' })).toBeDisabled()
+  release()
+  await expect(actions).toHaveAttribute('data-state', 'saved')
+  await expect(points.locator('input')).toBeEnabled()
+  await expect(points.locator('input')).toHaveValue('800')
+  await page.unroute('**/api/settings')
+  await points.getByRole('button', { name: 'Vorgabe verwenden' }).click()
+  await saveSettings(page)
 })
 
 test('F20 with SETTINGS_DIALOG=false the dialog is hidden and the API refuses changes', async ({ page }) => {
@@ -96,11 +265,13 @@ test('F20 with SETTINGS_DIALOG=false the dialog is hidden and the API refuses ch
   await expect(page.getByRole('link', { name: 'Einstellungen öffnen' })).toHaveCount(0)
   await page.goto(`${base('mysql')}/settings`)
   await expect(page.locator('[data-operating="off"][data-reason="dialog_off"]')).toBeVisible()
-  await expect(page.locator('form[data-setting]')).toHaveCount(0)
-  const answer = await page.request.post(`${base('mysql')}/api/operating`, {
-    headers: { 'x-csrf-token': await csrf(page, base('mysql')) },
-    data: { name: 'RECORDER_INTERVAL', value: '5s' }
-  })
-  expect(answer.status()).toBe(403)
-  expect((await answer.json()).code).toBe('settings_dialog_off')
+  await expect(page.locator('.operating-field[data-setting]')).toHaveCount(0)
+  // the energy costs are no operating setting: their group stays with the dialog off
+  await expect(page.getByRole('heading', { level: 2, name: 'Energiekosten' })).toBeVisible()
+  for (const data of [{ name: 'RECORDER_INTERVAL', value: '5s' }, { operating: { RECORDER_INTERVAL: '5s' } }]) {
+    const path = 'name' in data ? '/api/operating' : '/api/settings'
+    const answer = await page.request.post(`${base('mysql')}${path}`, { headers: { 'x-csrf-token': await csrf(page, base('mysql')) }, data })
+    expect(answer.status(), path).toBe(403)
+    expect((await answer.json()).code, path).toBe('settings_dialog_off')
+  }
 })

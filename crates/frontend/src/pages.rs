@@ -2,8 +2,8 @@
 
 use crate::format::{heat_pump_model, unit_href, unit_name};
 use crate::state::{
-    Failure, SessionInfo, UnitConfig, auth_mode, get, load_units, login_reason, post, set_login_reason, set_session, t, tf, unit_path,
-    units, url,
+    Failure, SessionInfo, UnitConfig, auth_mode, get, load_units, login_reason, post, set_login_reason, set_session, t, tf,
+    unit_path, units, url,
 };
 use crate::widgets::{DatapointRow, ErrorBox};
 use catalogue::{Catalogue, DataType, Datapoint, Unit};
@@ -39,7 +39,6 @@ pub fn Login() -> impl IntoView {
         let body = json!({ "username": username.get_untracked(), "password": password.get_untracked() });
         spawn_local(async move {
             let result = post::<SessionInfo>("/api/login", &body).await;
-            let _ = password.try_set(String::new());
             let _ = busy.try_set(false);
             match result {
                 Ok(info) => {
@@ -98,7 +97,7 @@ pub fn Login() -> impl IntoView {
             <p class="hint">{move || t("login.hint")}</p>
             </Show>
             {move || failure.get().map(|f| view! { <ErrorBox failure=f /> })}
-            <crate::widgets::LanguageSwitch />
+            <ui_kit::header::LanguageChoice name="language-login" />
         </main>
     }
 }
@@ -119,6 +118,13 @@ pub fn UnitView(unit: Unit) -> impl IntoView {
     let catalogue = Catalogue::embedded();
     let refresh = RwSignal::new(0u32);
     let config = RwSignal::new(None::<Result<UnitConfig, Failure>>);
+    // a link of a help text leads here with `#dp-<id>`: that row comes into view, marked
+    let hash = leptos_router::hooks::use_location().hash;
+    Effect::new(move |_| {
+        if let Some(id) = hash.get().trim_start_matches('#').strip_prefix("dp-").and_then(|n| n.parse::<u32>().ok()) {
+            crate::widgets::reveal_datapoint(id);
+        }
+    });
     spawn_local(async move {
         let result = get::<UnitConfig>(&format!("{}/config", unit_path(unit))).await;
         let _ = config.try_set(Some(result));
@@ -149,7 +155,13 @@ pub fn UnitView(unit: Unit) -> impl IntoView {
                 <section class="datapoints" aria-labelledby=labelled_by>
                     <h2 id=heading>{move || t(group)}</h2>
                     <div class="scroll">
-                        <table>
+                        <table class="datapoints-table">
+                            // one column definition for all three tables of every unit page
+                            <colgroup>
+                                <col class="col-name" />
+                                <col class="col-value" />
+                                <col class="col-range" />
+                            </colgroup>
                             <thead>
                                 <tr>
                                     <th scope="col">{move || t("table.datapoint")}</th>
@@ -177,7 +189,7 @@ pub fn UnitView(unit: Unit) -> impl IntoView {
             let (state, text) = if c.enabled { ("success", t("unit.enabled")) } else { ("warning", t("unit.disabled")) };
             view! {
                 <p class="message config" data-state=state data-enabled=c.enabled.to_string()>
-                    {tf("unit.config", &[("label", label), ("state", text)])}
+                    {ui_kit::text::abbreviated(&tf("unit.config", &[("label", label), ("state", text)]))}
                 </p>
             }
             .into_any()
@@ -185,7 +197,7 @@ pub fn UnitView(unit: Unit) -> impl IntoView {
     };
     view! {
         <section class="unit" data-unit=unit.key()>
-            <h1>{move || unit_name(unit)}</h1>
+            <h1>{move || ui_kit::text::abbreviated(&unit_name(unit))}</h1>
             {status}
             <button type="button" class="refresh" on:click=move |_| refresh.update(|n| *n += 1)>{move || t("unit.refresh")}</button>
             {tables}
@@ -250,7 +262,7 @@ fn Document(title: &'static str, url: &'static str) -> impl IntoView {
                             .into_iter()
                             .map(|(k, v)| {
                                 let label = t(&format!("field.{k}"));
-                                view! { <dt>{label}</dt><dd data-field=k>{v}</dd> }
+                                view! { <dt>{ui_kit::text::abbreviated(&label)}</dt><dd data-field=k>{ui_kit::text::abbreviated(&v)}</dd> }
                             })
                             .collect_view()}
                     </dl>
@@ -274,18 +286,14 @@ struct RecorderStatus {
 struct RecorderInfo {
     active: bool,
     interval_seconds: f64,
+    login: crate::operating::RecorderLogin,
     status: RecorderStatus,
 }
 
 /// Whether the history is recorded, when the last sample was taken, and the last failure.
 #[component]
-fn RecorderPanel() -> impl IntoView {
-    let info = RwSignal::new(None::<Result<RecorderInfo, Failure>>);
-    spawn_local(async move {
-        let result = get::<RecorderInfo>("/api/recorder").await;
-        let _ = info.try_set(Some(result));
-    });
-    let when = |at: Option<f64>| at.map(crate::format::date_time).unwrap_or_else(|| t("system.recorder_never"));
+fn RecorderPanel(info: RwSignal<Option<Result<RecorderInfo, Failure>>>) -> impl IntoView {
+    let when = |at: Option<f64>| at.map(|time| crate::format::date_time(time).replace('\u{a0}', " ")).unwrap_or_else(|| t("system.recorder_never"));
     view! {
         <section class="recorder">
             <h2>{move || t("system.recorder")}</h2>
@@ -300,11 +308,18 @@ fn RecorderPanel() -> impl IntoView {
                         let detail = e.get("message").or_else(|| e.get("error").and_then(|d| d.get("kind"))).map(|v| v.to_string()).unwrap_or_default();
                         tf("system.recorder_error", &[("detail", detail.trim_matches('"').to_owned())])
                     });
-                    let state = if problem.is_some() { "warning" } else { "success" };
+                    // without a working login the state is the login's, because no round runs
+                    let without_login = info.login.state != "recording";
+                    let state = if problem.is_some() || without_login { "warning" } else { "success" };
+                    let shown = if without_login {
+                        crate::operating::login_text(&info.login)
+                    } else {
+                        problem.unwrap_or_else(|| t("system.recorder_ok"))
+                    };
                     view! {
                         <dl data-recorder="active">
                             <dt>{t("system.recorder_state")}</dt>
-                            <dd data-state=state>{problem.unwrap_or_else(|| t("system.recorder_ok"))}</dd>
+                            <dd data-state=state data-login=info.login.state.clone()>{shown}</dd>
                             <dt>{t("system.recorder_interval")}</dt>
                             <dd>{tf("system.recorder_seconds", &[("seconds", crate::format::number(info.interval_seconds, 0))])}</dd>
                             <dt>{t("system.recorder_last_round")}</dt>
@@ -336,7 +351,7 @@ fn SettingsLink() -> impl IntoView {
             {move || match info.get() {
                 None => view! { <p class="message info" role="status">{t("value.loading")}</p> }.into_any(),
                 Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
-                Some(Ok(a)) if a.enabled => view! { <p><a class="button" href=url("settings")>{t("operating.open")}</a></p> }.into_any(),
+                Some(Ok(a)) if a.enabled => view! { <p><a class="button" href=url(&format!("settings?{}", crate::operating::SHOW_ALL))>{t("operating.open")}</a></p> }.into_any(),
                 Some(Ok(a)) => {
                     let reason = a.reason.unwrap_or_default();
                     view! { <p class="message info" data-operating="off" data-reason=reason.clone()>{t(&format!("operating.off_{reason}"))}</p> }.into_any()
@@ -348,6 +363,11 @@ fn SettingsLink() -> impl IntoView {
 
 #[component]
 pub fn SystemPage() -> impl IntoView {
+    let recorder = RwSignal::new(None::<Result<RecorderInfo, Failure>>);
+    spawn_local(async move {
+        let result = get::<RecorderInfo>("/api/recorder").await;
+        let _ = recorder.try_set(Some(result));
+    });
     let catalogue = Catalogue::embedded();
     let unit_list = move || match units() {
         None => view! { <p class="message info" role="status">{t("system.units_loading")}</p> }.into_any(),
@@ -364,11 +384,13 @@ pub fn SystemPage() -> impl IntoView {
                     (None, Some(e)) => (String::new(), crate::format::failure_text(&Failure::from(e.clone())), "error"),
                     (None, None) => (String::new(), String::new(), "info"),
                 };
+                // a row stacked on a phone names its cells with `data-label` (style.css); an empty label names none
+                let label_name = (!label.is_empty()).then(|| t("table.label"));
                 Some(view! {
                     <tr data-unit=state.key.clone() data-enabled=state.enabled().to_string()>
-                        <th scope="row"><a href=unit_href(unit)>{unit_name(unit)}</a></th>
-                        <td>{unit.key()}</td>
-                        <td>{label}</td>
+                        <th scope="row"><a href=unit_href(unit)>{ui_kit::text::table_label(&unit_name(unit))}</a></th>
+                        <td data-label=t("table.address")>{unit.key()}</td>
+                        <td data-label=label_name>{ui_kit::text::abbreviated(&label)}</td>
                         <td data-state=state_name>{enabled_text}</td>
                     </tr>
                 })
@@ -382,6 +404,12 @@ pub fn SystemPage() -> impl IntoView {
             };
             let header = move || {
                 view! {
+                    <colgroup>
+                        <col class="col-unit" />
+                        <col class="col-address" />
+                        <col class="col-label" />
+                        <col class="col-state" />
+                    </colgroup>
                     <thead>
                         <tr>
                             <th scope="col">{t("table.unit")}</th>
@@ -412,8 +440,10 @@ pub fn SystemPage() -> impl IntoView {
                 .collect_view();
             view! {
                 <li>
-                    <span>{format!("{s} · {}", heat_pump_model(s))}</span>
-                    <ul class="instances">{instances}</ul>
+                    <details class="model" data-model=s.to_string()>
+                        <summary>{format!("{s} · {}", heat_pump_model(s))}</summary>
+                        <ul class="instances">{instances}</ul>
+                    </details>
                 </li>
             }
         })
@@ -425,7 +455,8 @@ pub fn SystemPage() -> impl IntoView {
                 <Document title="system.identity" url="/api/device/identity" />
                 <Document title="system.versions" url="/api/device/versions" />
             </div>
-            <RecorderPanel />
+            <crate::export::ExportPanel database=Signal::derive(move || recorder.get().and_then(Result::ok).map(|r| r.active)) />
+            <RecorderPanel info=recorder />
             <SettingsLink />
             <section>
                 <h2>{move || t("system.units")}</h2>

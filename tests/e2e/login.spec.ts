@@ -1,11 +1,17 @@
-import { test, expect } from '@playwright/test'
-import { base, fake, login, loggedIn, reset, settled } from './stack'
+import { readFileSync } from 'node:fs'
+import { test, expect, type Page } from '@playwright/test'
+import { accountMenu, base, chooseLanguage, fake, login, loggedIn, logout, password, reset, settled, username } from './stack'
 
 test.beforeEach(async () => { await reset() })
 
-test('F2 F17 login with the SmartGuard login opens the overview', async ({ page }) => {
+/** The unit pages are in the DOM once the discovery of the parts has answered; the group «Anlagenteile» holds them closed. */
+const partsKnown = async (page: Page): Promise<void> => {
+  await expect(page.getByRole('navigation', { includeHidden: true }).getByRole('link', { name: 'Heiz-/Kühlkreis 50', includeHidden: true })).toBeAttached()
+}
+
+test('F2 F17 F27 login with the SmartGuard login opens the overview', async ({ page }) => {
   await loggedIn(page, 'live')
-  await expect(page.locator('header .user')).toHaveText('installer')
+  await expect(page.locator('header.top .account-button')).toHaveText('installer')
   const cookies = await page.context().cookies()
   const sid = cookies.find((c) => c.name === 'sid')
   expect(sid?.httpOnly).toBe(true)
@@ -19,12 +25,24 @@ test('F2 a refused login shows the reason and stays on the login', async ({ page
   await login(page, 'live', 'wrong-password')
   await expect(page.getByRole('alert')).toContainText('hat den Benutzernamen oder das Passwort abgelehnt')
   await expect(page.getByRole('button', { name: 'Anmelden' })).toBeVisible()
-  await expect(page.getByLabel('Passwort')).toHaveValue('')
+  await expect(page.getByLabel('Benutzername')).toHaveValue(username())
+  await expect(page.getByLabel('Passwort')).toHaveValue('wrong-password')
 })
 
-test('F2 logout ends the session', async ({ page }) => {
+test('F2 an unreachable device leaves the typed login in the form', async ({ page }) => {
+  await page.setExtraHTTPHeaders({ 'X-Forwarded-For': `192.0.2.${Math.floor(Math.random() * 250) + 1}, test-${Date.now()}` })
+  await login(page, 'down', 'typed-secret-1')
+  await expect(page.getByRole('alert')).toContainText('Der SmartGuard ist nicht erreichbar')
+  await expect(page.getByLabel('Benutzername')).toHaveValue(username())
+  await expect(page.getByLabel('Passwort')).toHaveValue('typed-secret-1')
+})
+
+test('F2 F27 logout in the account menu ends the session', async ({ page }) => {
   await loggedIn(page, 'live')
-  await page.getByRole('button', { name: 'Abmelden' }).click()
+  // the sign-out stands in the account menu, not beside it
+  await expect(page.locator('header.top button.logout')).toBeAttached()
+  await expect(page.locator('header.top button.logout')).toBeHidden()
+  await logout(page)
   await expect(page.getByRole('button', { name: 'Anmelden' })).toBeVisible()
   await page.reload()
   await expect(page.getByRole('button', { name: 'Anmelden' })).toBeVisible()
@@ -33,38 +51,53 @@ test('F2 logout ends the session', async ({ page }) => {
 })
 
 test('F2 an idle session expires and the login says so', async ({ page }) => {
-  // the idle timeout is at least a minute, so the test runs longer than the default bound
-  test.setTimeout(240_000)
+  test.setTimeout(120_000)
+  // the status of the header would read again after its interval and meet the expiry before the click
+  await holdTimers(page)
   await loggedIn(page, 'expiry')
   await page.getByRole('navigation').getByRole('link', { name: 'System' }).click()
   await expect(page.locator('[data-field="serialNumber"]')).toHaveText('10614918')
   await expect(page.locator('table.units.enabled tbody tr').first()).toBeVisible()
-  // the session idles for longer than SESSION_IDLE_TIMEOUT=1m of this variant plus the 30s of the
-  // sweep, so the server has taken it out of memory; only time produces this state
-  await page.waitForTimeout(95_000)
+  // The sessions live in memory, so the test cannot move a stored time; the variant sets SESSION_IDLE_TIMEOUT=3s. A request
+  // within the timeout renews the session, so the protected request is repeated every 4 s, longer than the timeout, until the
+  // service answers with the expiry: the first or the second round does. The total bound of 60 s is 15 rounds, for a loaded machine.
+  await expect(async () => {
+    const answer = await page.request.get(`${base('expiry')}/api/session`)
+    expect([answer.status(), (await answer.json()).code]).toEqual([401, 'session_expired'])
+  }).toPass({ intervals: [4000], timeout: 60_000 })
   await page.getByRole('button', { name: 'Konfiguration neu lesen' }).click()
   await expect(page.locator('[data-reason="session_expired"]')).toContainText('Ihre Sitzung ist abgelaufen')
   await expect(page.getByRole('button', { name: 'Anmelden' })).toBeVisible()
 })
 
+/**
+ * The status of the header reads the device again after each interval of its timer; the clock of the page stands still from the
+ * start, so after the reads of the opened page only the click of the case reads the device.
+ */
+const holdTimers = (page: Page): Promise<void> => page.clock.install({ time: new Date() })
+
 test('F2 a login the device no longer accepts ends the session with the reason', async ({ page }) => {
+  await holdTimers(page)
   await loggedIn(page, 'live')
   await page.goto(`${base('live')}/controller`)
-  // every row and the discovery of the parts have their answer, so only the reads after the click meet the refused login
+  // every row, the discovery of the parts and the status of the header have their answer, so only the reads after the click meet the refused login
   await settled(page)
-  await expect(page.getByRole('navigation').getByRole('link', { name: 'Heiz-/Kühlkreis 50' })).toBeVisible()
+  await partsKnown(page)
+  await expect(page.locator('header.top .status')).toHaveAttribute('data-state', 'ok')
   await expect(page.locator('tr[data-datapoint="1101"] .reading')).toBeVisible()
   await fake('faults', 'POST', { kind: 'unauthorized' })
   await page.getByRole('button', { name: 'Alle Werte neu lesen' }).click()
-  await expect(page.locator('[data-reason="device_login_refused"]')).toContainText('nimmt die Anmeldung dieser Sitzung nicht mehr an')
+  await expect(page.locator('[data-reason="device_login_refused"]')).toContainText('akzeptiert die Zugangsdaten dieser Sitzung nicht mehr')
 })
 
 test('F2 a read that meets the session after the refusal names the refusal', async ({ page }) => {
+  await holdTimers(page)
   await loggedIn(page, 'live')
   await page.goto(`${base('live')}/controller`)
   await settled(page)
-  // the discovery of the parts has its answer, so no read of the page is left that could meet the refused login first
-  await expect(page.getByRole('navigation').getByRole('link', { name: 'Heiz-/Kühlkreis 50' })).toBeVisible()
+  // the discovery of the parts and the status of the header have their answer, so no read of the page is left that could meet the refused login first
+  await partsKnown(page)
+  await expect(page.locator('header.top .status')).toHaveAttribute('data-state', 'ok')
   await fake('faults', 'POST', { kind: 'unauthorized' })
   // a read of the browser itself ends the session at the server before the click, so every read of the click meets a session that is gone
   const first = await page.evaluate(async () => {
@@ -73,7 +106,7 @@ test('F2 a read that meets the session after the refusal names the refusal', asy
   })
   expect(first).toEqual({ status: 401, code: 'device_login_refused' })
   await page.getByRole('button', { name: 'Alle Werte neu lesen' }).click()
-  await expect(page.locator('[data-reason="device_login_refused"]')).toContainText('nimmt die Anmeldung dieser Sitzung nicht mehr an')
+  await expect(page.locator('[data-reason="device_login_refused"]')).toContainText('akzeptiert die Zugangsdaten dieser Sitzung nicht mehr')
 })
 
 test('F10 an unreachable device is named, and login attempts are rate limited', async ({ page }) => {
@@ -92,14 +125,56 @@ test('F10 a certificate that does not match the trust is named', async ({ page }
   await expect(page.getByRole('alert')).toContainText('SMARTGUARD_CERT_SHA256')
 })
 
-test('F11 the interface switches between German and English', async ({ page }) => {
+const texts = (code: string): Record<string, string> => JSON.parse(readFileSync(`crates/i18n/${code}.json`, 'utf8'))
+const controllerNames: { subsystem: number | null, id: number, name: string }[] = JSON.parse(readFileSync('crates/catalogue/datapoints.json', 'utf8'))
+const identity = controllerNames.find((d) => d.subsystem === null && d.id === 1101)!.name
+
+for (const [locale, code] of [['fr-CH', 'fr'], ['it-CH', 'it']] as const) {
+  test(`F11 the browser language ${locale} picks its language, and the selector translates the login and a data page`, async ({ browser }) => {
+    const text = texts(code)
+    const context = await browser.newContext({ locale })
+    const page = await context.newPage()
+    await page.goto(base('live'))
+    await expect(page.locator('html')).toHaveAttribute('lang', code)
+    await expect(page.getByRole('button', { name: text['login.submit'] })).toBeVisible()
+    // the choice of the login: one select labelled in the language of the page, each language
+    // named in full in its own language
+    const choice = page.getByLabel(text['ui.nav.language'], { exact: true })
+    await expect(choice).toHaveAttribute('name', 'language-login')
+    await expect(choice.locator('option')).toHaveText(['Deutsch', 'Français', 'Italiano', 'English'])
+    await expect(choice).toHaveValue(code)
+    await choice.selectOption('de')
+    await expect(page.getByRole('button', { name: 'Anmelden' })).toBeVisible()
+    await page.locator('select[name="language-login"]').selectOption(code)
+    await expect(page.getByRole('button', { name: text['login.submit'] })).toBeVisible()
+    await page.getByLabel(text['login.username']).fill(username())
+    await page.getByLabel(text['login.password'], { exact: true }).fill(password())
+    await page.getByRole('button', { name: text['login.submit'] }).click()
+    await expect(page.getByRole('heading', { level: 1, name: text['overview.title'] })).toBeVisible()
+    await page.goto(`${base('live')}/controller`)
+    await settled(page)
+    await expect(page.locator('tr[data-datapoint="1101"]')).toContainText(text[`dp:${identity}`])
+    // the account menu takes the language of the login, and its select shows it
+    const menu = await accountMenu(page)
+    await expect(menu.getByRole('button', { name: text['ui.nav.logout'] })).toBeVisible()
+    await expect(menu.locator('select[name="language-menu"]')).toHaveValue(code)
+    await context.close()
+  })
+}
+
+test('F11 F27 the interface switches between German and English in the account menu', async ({ page }) => {
+  const english = texts('en')
   await loggedIn(page, 'live')
-  await page.locator('header').getByLabel('Sprache').selectOption('en')
+  await chooseLanguage(page, 'en')
   await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible()
   await expect(page.locator('html')).toHaveAttribute('lang', 'en')
   await page.reload()
-  await expect(page.getByRole('button', { name: 'Log out' })).toBeVisible()
-  await page.locator('header').getByLabel('Language').selectOption('de')
-  await expect(page.getByRole('button', { name: 'Abmelden' })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible()
+  const menu = await accountMenu(page)
+  await expect(menu.getByLabel(english['ui.nav.language'], { exact: true })).toHaveValue('en')
+  await expect(menu.getByRole('button', { name: english['ui.nav.logout'] })).toBeVisible()
+  await chooseLanguage(page, 'de')
+  await expect(page.getByRole('heading', { level: 1, name: 'Übersicht' })).toBeVisible()
+  await expect((await accountMenu(page)).getByRole('button', { name: 'Abmelden' })).toBeVisible()
   await expect(page.locator('html')).toHaveAttribute('lang', 'de')
 })

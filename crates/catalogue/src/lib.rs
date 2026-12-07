@@ -6,7 +6,13 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
+pub mod energy;
 pub mod graphs;
+pub mod levels;
+pub mod network_operator;
+pub mod projection;
+pub mod shift;
+pub mod tariffs;
 
 /// The file as copied from the manufacturer document; see README.md beside it.
 pub const SOURCE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/datapoints.json"));
@@ -107,7 +113,7 @@ pub struct Endpoint {
 }
 
 /// What a unit is, independent of its number.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnitKind {
     Controller,
@@ -299,19 +305,12 @@ pub fn validate(dp: &Datapoint, value: &Value) -> Result<Value, Refusal> {
     })
 }
 
-/// The JSON kind of a value the device sent where the document names another type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Received {
-    Boolean,
-    Number,
-}
-
-/// What the interface has to say about a value beside the value itself.
+/// What the interface has to say about a value beside the value itself: only what the user needs
+/// to read the value correctly. A JSON type of the device that differs from the document is read
+/// without a note and recorded in the `remarks` of the datapoint and in ARCHITECTURE.md.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "note", rename_all = "snake_case")]
 pub enum Note {
-    TypeMismatch { received: Received },
     OutOfRange,
     UnknownOption,
 }
@@ -354,25 +353,18 @@ pub fn interpret(dp: &Datapoint, raw: &Value) -> Reading {
     let value = match dp.data_type {
         DataType::Boolean => match raw {
             Value::Bool(_) => raw.clone(),
-            Value::Number(n) if n.as_f64() == Some(0.0) || n.as_f64() == Some(1.0) => {
-                notes.push(Note::TypeMismatch { received: Received::Number });
-                Value::Bool(n.as_f64() == Some(1.0))
-            }
+            Value::Number(n) if n.as_f64() == Some(0.0) || n.as_f64() == Some(1.0) => Value::Bool(n.as_f64() == Some(1.0)),
             _ => return invalid(),
         },
+        // an integer datapoint that the device answers with true or false keeps the boolean, which the
+        // interface shows as yes and no, or as the option label of the datapoint
         DataType::Integer => match raw {
-            Value::Bool(b) => {
-                notes.push(Note::TypeMismatch { received: Received::Boolean });
-                Value::from(*b as i64)
-            }
+            Value::Bool(_) => raw.clone(),
             Value::Number(n) => match n.as_i64() {
                 Some(i) => Value::from(i),
                 None => match n.as_f64() {
                     Some(f) if f.fract() == 0.0 => Value::from(f as i64),
-                    Some(_) => {
-                        notes.push(Note::TypeMismatch { received: Received::Number });
-                        raw.clone()
-                    }
+                    Some(_) => raw.clone(),
                     None => return invalid(),
                 },
             },
@@ -459,11 +451,16 @@ mod tests {
 
     #[test]
     fn interpretation_tolerates_the_device() {
+        // a boolean on an integer datapoint stays a boolean and carries no note; the recorder stores it as 0 or 1
         let evu = dp(Unit::Controller, 2053);
-        assert_eq!(
-            interpret(evu, &json!(false)),
-            Reading::Value { value: json!(0), notes: vec![Note::TypeMismatch { received: Received::Boolean }] }
-        );
+        assert_eq!(interpret(evu, &json!(false)), Reading::Value { value: json!(false), notes: vec![] });
+        assert_eq!(interpret(evu, &json!(true)).number(), Some(1.0));
+        assert_eq!(interpret(evu, &json!(false)).number(), Some(0.0));
+        let count = dp(Unit::sub(1007, 1), 1114);
+        assert_eq!(interpret(count, &json!(true)), Reading::Value { value: json!(true), notes: vec![] });
+        assert_eq!(interpret(count, &json!(2)), Reading::Value { value: json!(2), notes: vec![] });
+        let fault = dp(Unit::Controller, 1004);
+        assert_eq!(interpret(fault, &json!(1)), Reading::Value { value: json!(true), notes: vec![] });
         let ret = dp(Unit::sub(1, 2), 1002);
         assert_eq!(interpret(ret, &json!(-273.15)), Reading::Missing { raw: json!(-273.15) });
         assert_eq!(interpret(ret, &Value::Null), Reading::Missing { raw: Value::Null });

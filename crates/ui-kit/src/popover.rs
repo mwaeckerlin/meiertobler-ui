@@ -1,0 +1,189 @@
+//! A popover: a small panel that hangs at an element, covers what lies below it without moving
+//! it, stays inside the visible window, and closes with Escape.
+
+use crate::text::t;
+use leptos::ev;
+use leptos::html;
+use leptos::prelude::*;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
+use web_sys::HtmlElement;
+
+/// The size of the root font in pixels, the unit of every length the popover sets.
+fn rem(window: &web_sys::Window) -> f64 {
+    window
+        .document()
+        .and_then(|d| d.document_element())
+        .and_then(|root| window.get_computed_style(&root).ok().flatten())
+        .and_then(|style| style.get_property_value("font-size").ok())
+        .and_then(|size| size.trim_end_matches("px").parse::<f64>().ok())
+        .filter(|size| *size > 0.0)
+        .unwrap_or(16.0)
+}
+
+/// Puts the panel below the anchor, aligned to its start; above it where there is no room below;
+/// moved inside the window where it would reach beyond an edge. A panel taller than the window
+/// starts at its top margin and scrolls inside, so its end and its close button stay reachable.
+fn place(anchor: &HtmlElement, panel: &HtmlElement) {
+    let Some(window) = web_sys::window() else { return };
+    let Some(root) = window.document().and_then(|d| d.document_element()) else { return };
+    let unit = rem(&window);
+    let (view_width, view_height) = (root.client_width() as f64, root.client_height() as f64);
+    let (gap, margin) = (0.25 * unit, 0.5 * unit);
+    let rect = anchor.get_bounding_client_rect();
+    let width = panel.offset_width() as f64;
+    // the whole content, also the part a smaller panel scrolls away, with the border
+    let height = panel.scroll_height() as f64 + (panel.offset_height() - panel.client_height()) as f64;
+    let left = rect.left().min(view_width - width - margin).max(margin);
+    let below = rect.bottom() + gap;
+    let above = rect.top() - gap - height;
+    let top = if below + height <= view_height - margin {
+        below
+    } else if above >= margin {
+        above
+    } else {
+        (view_height - height - margin).max(margin)
+    };
+    let style = panel.style();
+    let _ = style.set_property("--popover-left", &format!("{:.3}rem", left / unit));
+    let _ = style.set_property("--popover-top", &format!("{:.3}rem", top / unit));
+    let _ = style.set_property("--popover-max-height", &format!("{:.3}rem", (view_height - top - margin).max(unit) / unit));
+}
+
+thread_local! {
+    /// The observers of the open size of each popover's content, by popover, with their callbacks.
+    static WATCHED: RefCell<HashMap<u64, (web_sys::ResizeObserver, Closure<dyn FnMut()>)>> = RefCell::new(HashMap::new());
+    static NEXT: Cell<u64> = const { Cell::new(0) };
+}
+
+/// A panel at `anchor`, shown while `open` is true. The user closes it with Escape (`on_dismiss`)
+/// or, where `closable`, with its close button. While it opens, the focus moves to the first
+/// element with the attribute `data-popover-focus`; when it closes with the focus inside, the
+/// focus returns to the anchor.
+#[component]
+pub fn Popover(
+    anchor: NodeRef<html::Button>,
+    open: Signal<bool>,
+    on_dismiss: Callback<()>,
+    label: Signal<String>,
+    closable: Signal<bool>,
+    children: ChildrenFn,
+) -> impl IntoView {
+    let panel = NodeRef::<html::Div>::new();
+    let body = NodeRef::<html::Div>::new();
+    let place_now = move || {
+        if let (Some(anchor), Some(panel)) = (anchor.get_untracked(), panel.get_untracked()) {
+            place(&anchor, &panel);
+        }
+    };
+    // content that grows or shrinks while the panel is open, such as the text «Mehr dazu»
+    // reveals, places the panel anew
+    let id = NEXT.with(|n| {
+        n.set(n.get() + 1);
+        n.get()
+    });
+    Effect::new(move |_| {
+        let Some(element) = body.get() else { return };
+        if WATCHED.with(|w| w.borrow().contains_key(&id)) {
+            return;
+        }
+        let callback = Closure::<dyn FnMut()>::new(move || {
+            if open.try_get_untracked() == Some(true) {
+                place_now();
+            }
+        });
+        if let Ok(observer) = web_sys::ResizeObserver::new(callback.as_ref().unchecked_ref()) {
+            observer.observe(&element);
+            WATCHED.with(|w| w.borrow_mut().insert(id, (observer, callback)));
+        }
+    });
+    Effect::new(move |was_open: Option<bool>| {
+        let is_open = open.get();
+        if is_open {
+            // after the panel is shown and before it is painted
+            request_animation_frame(move || {
+                place_now();
+                if was_open != Some(true) {
+                    let target = panel
+                        .get_untracked()
+                        .and_then(|p| p.query_selector("[data-popover-focus]").ok().flatten())
+                        .and_then(|e| e.dyn_into::<HtmlElement>().ok());
+                    if let Some(target) = target {
+                        let _ = target.focus();
+                    }
+                }
+            });
+        } else if was_open == Some(true) {
+            let inside = || {
+                let active = web_sys::window().and_then(|w| w.document()).and_then(|d| d.active_element());
+                match (panel.get_untracked(), active) {
+                    (Some(panel), Some(active)) => {
+                        let node: &web_sys::Node = &active;
+                        panel.contains(Some(node)) || active.tag_name() == "BODY"
+                    }
+                    (_, None) => true,
+                    _ => false,
+                }
+            };
+            if inside() {
+                if let Some(anchor) = anchor.get_untracked() {
+                    let _ = anchor.focus();
+                }
+            }
+        }
+        is_open
+    });
+    let resized = window_event_listener(ev::resize, move |_| {
+        if open.try_get_untracked() == Some(true) {
+            place_now();
+        }
+    });
+    let scrolled = window_event_listener(ev::scroll, move |_| {
+        if open.try_get_untracked() == Some(true) {
+            place_now();
+        }
+    });
+    let keyed = window_event_listener(ev::keydown, move |event| {
+        if open.try_get_untracked() == Some(true) && event.key() == "Escape" {
+            event.prevent_default();
+            on_dismiss.run(());
+        }
+    });
+    // a click elsewhere closes a popover that only tells something; one that asks stays until it is answered
+    let pressed = window_event_listener(ev::pointerdown, move |event| {
+        if open.try_get_untracked() != Some(true) || closable.try_get_untracked() != Some(true) {
+            return;
+        }
+        let target = event.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok());
+        let inside = |element: Option<web_sys::Element>| match (element, target.as_ref()) {
+            (Some(element), Some(node)) => element.contains(Some(node)),
+            _ => false,
+        };
+        let anchor_element = anchor.get_untracked().map(|a| a.unchecked_into::<web_sys::Element>());
+        let panel_element = panel.get_untracked().map(|p| p.unchecked_into::<web_sys::Element>());
+        if !inside(anchor_element) && !inside(panel_element) {
+            on_dismiss.run(());
+        }
+    });
+    on_cleanup(move || {
+        resized.remove();
+        scrolled.remove();
+        keyed.remove();
+        pressed.remove();
+        if let Some((observer, _)) = WATCHED.with(|w| w.borrow_mut().remove(&id)) {
+            observer.disconnect();
+        }
+    });
+    view! {
+        <div class="popover" role="group" node_ref=panel aria-label=move || label.get() hidden=move || !open.get()>
+            <div class="popover-body" node_ref=body>{children()}</div>
+            <Show when=move || closable.get()>
+                <button type="button" class="popover-close" on:click=move |_| on_dismiss.run(())>
+                    {move || t("ui.popover.close")}
+                </button>
+            </Show>
+        </div>
+    }
+}

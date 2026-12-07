@@ -47,8 +47,8 @@ fn settings(fake: &Fake, extra: &[(&str, &str)]) -> Settings {
     Settings::from_lookup(|name| map.get(name).cloned()).expect("settings")
 }
 
-fn state_with(settings: Settings, ca: Option<&str>, store: Option<Store>) -> Arc<AppState> {
-    let trust = DeviceTrust::new(ca.map(str::as_bytes), settings.cert_sha256, &settings.tls_name).expect("trust");
+fn state_with(settings: Settings, store: Option<Store>) -> Arc<AppState> {
+    let trust = DeviceTrust::new(settings.cert_sha256);
     let device = Device::new(&settings.device_url, trust, settings.operating.device_timeout, settings.operating.min_gap).expect("device");
     Arc::new(AppState::new(settings, device, store))
 }
@@ -103,42 +103,191 @@ fn code(body: &Value) -> &str {
 }
 
 #[tokio::test]
-async fn trust_by_pin_and_by_ca_with_the_common_name() {
+async fn export_job_reports_real_device_observations_before_its_attachment_is_ready() {
     let fake = start_fake().await;
-    let ca = fake.state.ca_pem.clone();
-    // pin only
-    let mut client = Client::new(state_with(settings(&fake, &[]), None, None));
+    let state = state_with(settings(&fake, &[("SMARTGUARD_MIN_GAP", "10ms")]), None);
+    let mut client = Client::new(state.clone());
     assert_eq!(client.login(PASSWORD).await.0, StatusCode::OK);
-    // CA with the name of the certificate subject
-    let ca_settings = settings(&fake, &[("SMARTGUARD_CERT_SHA256", ""), ("SMARTGUARD_CA_FILE", "/unused"), ("SMARTGUARD_TLS_NAME", "6151")]);
-    let mut client = Client::new(state_with(ca_settings, Some(&ca), None));
+    let request = Request::post("/api/export/jobs").header(header::COOKIE, client.cookie.as_ref().unwrap())
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(format!("areas=current&csrf={}", client.csrf.as_ref().unwrap()))).unwrap();
+    let response = router(state.clone()).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let mut observed_total = None;
+    let ready = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let progress = client.call("GET", "/api/export/jobs", None, false).await.1;
+            assert_ne!(progress["state"], "failed", "{progress}");
+            if progress["phase"] == "device" && progress["completed"].as_u64().unwrap() > 0 {
+                let total = progress["total"].as_u64().unwrap();
+                assert!(progress["completed"].as_u64().unwrap() <= total);
+                observed_total = Some(total);
+            }
+            if progress["state"] == "ready" { break progress; }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }).await.expect("the fake answers all selected datapoints");
+    let file = format!("/api/export/jobs/{}/file", ready["id"].as_str().unwrap());
+    let (status, data, _) = client.call("GET", &file, None, false).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(observed_total.expect("live device progress"), data["current"]["observations"].as_array().unwrap().len() as u64);
+}
+
+#[tokio::test]
+async fn export_job_survives_navigation_and_exposes_progress_only_to_its_session() {
+    let fake = start_fake().await;
+    let state = state_with(settings(&fake, &[]), None);
+    let mut owner = Client::new(state.clone());
+    let mut other = Client::new(state.clone());
+    assert_eq!(owner.login(PASSWORD).await.0, StatusCode::OK);
+    assert_eq!(other.login(PASSWORD).await.0, StatusCode::OK);
+    let post = |token: String| {
+        let req = Request::post("/api/export/jobs")
+            .header(header::COOKIE, owner.cookie.as_ref().unwrap())
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(format!("areas=config,series&csrf={token}"))).unwrap();
+        router(state.clone()).oneshot(req)
+    };
+    assert_eq!(post("wrong".into()).await.unwrap().status(), StatusCode::FORBIDDEN);
+    let permit = state.export_slots.clone().acquire_owned().await.unwrap();
+    let queued = post(owner.csrf.clone().unwrap()).await.unwrap();
+    assert_eq!(queued.status(), StatusCode::ACCEPTED);
+    let started: Value = serde_json::from_slice(&queued.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(started["state"], "waiting");
+    assert_eq!(started["created"], true);
+    assert_eq!(started["refused"], json!(["series"]));
+    let file_path = format!("/api/export/jobs/{}/file", started["id"].as_str().unwrap());
+    let duplicate = post(owner.csrf.clone().unwrap()).await.unwrap();
+    let duplicate: Value = serde_json::from_slice(&duplicate.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(duplicate["id"], started["id"]);
+    assert_eq!(duplicate["created"], false);
+    assert_eq!(other.call("GET", "/api/export/jobs", None, false).await.1["state"], "idle");
+    assert_eq!(other.call("GET", &file_path, None, false).await.0, StatusCode::NOT_FOUND);
+    drop(permit);
+    let ready = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let progress = owner.call("GET", "/api/export/jobs", None, false).await.1;
+            assert_eq!(progress["id"], started["id"]);
+            assert_ne!(progress["state"], "failed", "{progress}");
+            if progress["state"] == "ready" { break progress; }
+            tokio::task::yield_now().await;
+        }
+    }).await.expect("the export completes before the test deadline");
+    assert!(ready["bytes"].as_u64().unwrap() > 0);
+    assert_eq!(owner.call("HEAD", &file_path, None, false).await.0, StatusCode::OK);
+    assert_eq!(owner.call("GET", "/api/export/jobs", None, false).await.1["phase"], "complete");
+    let get_file = || {
+        let req = Request::get(&file_path).header(header::COOKIE, owner.cookie.as_ref().unwrap()).body(Body::empty()).unwrap();
+        router(state.clone()).oneshot(req)
+    };
+    let abandoned = get_file().await.unwrap();
+    assert_eq!(abandoned.status(), StatusCode::OK);
+    assert_eq!(owner.call("GET", "/api/export/jobs", None, false).await.1["state"], "downloading");
+    assert_eq!(get_file().await.unwrap().status(), StatusCode::CONFLICT);
+    drop(abandoned);
+    assert_eq!(owner.call("GET", "/api/export/jobs", None, false).await.1["phase"], "interrupted");
+    let response = get_file().await.unwrap();
+    assert_eq!(response.headers()[header::CONTENT_LENGTH].to_str().unwrap(), ready["bytes"].to_string());
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let exported: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(exported["integrity"]["complete"], true);
+    assert_eq!(owner.call("GET", "/api/export/jobs", None, false).await.1["state"], "downloaded");
+}
+
+#[tokio::test]
+async fn a_stale_export_request_cannot_replace_a_file_another_tab_has_just_prepared() {
+    async fn submit(client: &Client, areas: &str, previous: Option<&str>) -> Value {
+        let mut body = format!("areas={areas}&csrf={}", client.csrf.as_ref().unwrap());
+        if let Some(id) = previous { body.push_str(&format!("&previous={id}")); }
+        let request = Request::post("/api/export/jobs")
+            .header(header::COOKIE, client.cookie.as_ref().unwrap())
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded").body(Body::from(body)).unwrap();
+        let answer = router(client.state.clone()).oneshot(request).await.unwrap();
+        assert_eq!(answer.status(), StatusCode::ACCEPTED);
+        serde_json::from_slice(&answer.into_body().collect().await.unwrap().to_bytes()).unwrap()
+    }
+    let fake = start_fake().await;
+    let mut client = Client::new(state_with(settings(&fake, &[]), None));
     assert_eq!(client.login(PASSWORD).await.0, StatusCode::OK);
-    // CA with another name: the chain is valid, the name is not
-    let wrong_name = settings(&fake, &[("SMARTGUARD_CERT_SHA256", ""), ("SMARTGUARD_CA_FILE", "/unused"), ("SMARTGUARD_TLS_NAME", "6152")]);
-    let mut client = Client::new(state_with(wrong_name, Some(&ca), None));
-    let (status, body) = client.login(PASSWORD).await;
-    assert_eq!((status, code(&body)), (StatusCode::BAD_GATEWAY, "tls_trust"), "{body}");
-    // pin of another certificate
+    let first = submit(&client, "config", Some("previous-file-already-expired")).await;
+    assert_eq!(first["created"], true);
+    let first_id = first["id"].as_str().unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let status = client.call("GET", "/api/export/jobs", None, false).await.1;
+            assert_ne!(status["state"], "failed", "{status}");
+            if status["state"] == "ready" { break; }
+            tokio::task::yield_now().await;
+        }
+    }).await.expect("the first tab has a complete file");
+    for previous in [None, Some("another-file")] {
+        let joined = submit(&client, "current", previous).await;
+        assert_eq!(joined["created"], false);
+        assert_eq!(joined["id"], first_id);
+        assert_eq!(joined["areas"], json!(["config"]));
+    }
+    let file = format!("/api/export/jobs/{first_id}/file");
+    assert_eq!(client.call("GET", &file, None, false).await.1["integrity"]["complete"], true);
+    let stale = submit(&client, "config", None).await;
+    assert_eq!(stale["state"], "downloaded");
+    assert_eq!(stale["created"], false);
+    let next = submit(&client, "config", Some(first_id)).await;
+    assert_eq!(next["created"], true);
+    assert_ne!(next["id"], first_id);
+    assert_eq!(client.call("GET", &file, None, false).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_fingerprint_must_match_exactly() {
+    let fake = start_fake().await;
+    let mut client = Client::new(state_with(settings(&fake, &[]), None));
+    assert_eq!(client.login(PASSWORD).await.0, StatusCode::OK);
     let wrong_pin = settings(&fake, &[("SMARTGUARD_CERT_SHA256", &hex(&fingerprint(b"other")))]);
-    let mut client = Client::new(state_with(wrong_pin, None, None));
+    let mut client = Client::new(state_with(wrong_pin, None));
     let (status, body) = client.login(PASSWORD).await;
     assert_eq!((status, code(&body)), (StatusCode::BAD_GATEWAY, "tls_trust"), "{body}");
-    // another CA
-    let other = start_fake().await;
-    let other_ca = settings(&fake, &[("SMARTGUARD_CERT_SHA256", ""), ("SMARTGUARD_CA_FILE", "/unused"), ("SMARTGUARD_TLS_NAME", "6151")]);
-    let mut client = Client::new(state_with(other_ca, Some(&other.state.ca_pem), None));
-    let (status, body) = client.login(PASSWORD).await;
-    assert_eq!((status, code(&body)), (StatusCode::BAD_GATEWAY, "tls_trust"), "{body}");
-    // pin and CA together, both must hold
-    let both = settings(&fake, &[("SMARTGUARD_CA_FILE", "/unused"), ("SMARTGUARD_TLS_NAME", "6151")]);
-    let mut client = Client::new(state_with(both, Some(&ca), None));
+}
+
+#[tokio::test]
+async fn without_a_fingerprint_every_certificate_is_trusted() {
+    // the certificate of the fake comes from a CA that no client knows
+    let fake = start_fake().await;
+    let open = settings(&fake, &[("SMARTGUARD_CERT_SHA256", "")]);
+    assert_eq!(open.cert_sha256, None);
+    let state = meiertobler_ui::build(open).await.expect("the service starts without a certificate setting");
+    let mut client = Client::new(state);
+    assert_eq!(client.login(PASSWORD).await.0, StatusCode::OK);
+    assert_eq!(client.call("GET", "/api/session", None, false).await.0, StatusCode::OK);
+    // a variable of the removed CA option has no effect
+    let removed = settings(
+        &fake,
+        &[("SMARTGUARD_CERT_SHA256", ""), ("SMARTGUARD_CA_FILE", "/unused"), ("SMARTGUARD_TLS_NAME", "6152")],
+    );
+    assert_eq!(removed.removed_variables, vec!["SMARTGUARD_CA_FILE", "SMARTGUARD_TLS_NAME"]);
+    let mut client = Client::new(meiertobler_ui::build(removed).await.expect("a removed variable does not stop the start"));
+    assert_eq!(client.login(PASSWORD).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_http_address_works_and_the_fingerprint_has_no_effect_there() {
+    let fake = start_fake().await;
+    let plain = fake.serve_plain().await.expect("plain http listener");
+    let url = format!("http://127.0.0.1:{}", plain.port());
+    let http = settings(&fake, &[("SMARTGUARD_URL", &url), ("SMARTGUARD_CERT_SHA256", "")]);
+    let mut client = Client::new(meiertobler_ui::build(http).await.expect("an http address starts"));
+    assert_eq!(client.login(PASSWORD).await.0, StatusCode::OK);
+    let (status, body) = client.login("wrong").await;
+    assert_eq!((status, code(&body)), (StatusCode::UNAUTHORIZED, "login_refused"), "{body}");
+    // a fingerprint of another certificate changes nothing over http
+    let other = settings(&fake, &[("SMARTGUARD_URL", &url), ("SMARTGUARD_CERT_SHA256", &hex(&fingerprint(b"other")))]);
+    let mut client = Client::new(meiertobler_ui::build(other).await.expect("an http address starts"));
     assert_eq!(client.login(PASSWORD).await.0, StatusCode::OK);
 }
 
 #[tokio::test]
 async fn login_session_cookie_logout_and_rate_limit() {
     let fake = start_fake().await;
-    let state = state_with(settings(&fake, &[("LOGIN_RATE_LIMIT", "3")]), None, None);
+    let state = state_with(settings(&fake, &[("LOGIN_RATE_LIMIT", "3")]), None);
     let mut client = Client::new(state.clone());
     let (status, body) = client.login("wrong").await;
     assert_eq!((status, code(&body)), (StatusCode::UNAUTHORIZED, "login_refused"));
@@ -172,7 +321,7 @@ async fn login_session_cookie_logout_and_rate_limit() {
 #[tokio::test]
 async fn forged_forwarded_addresses_share_the_limit() {
     let fake = start_fake().await;
-    let state = state_with(settings(&fake, &[("LOGIN_RATE_LIMIT", "2"), ("CLIENT_ADDRESS_HEADER", "X-Forwarded-For")]), None, None);
+    let state = state_with(settings(&fake, &[("LOGIN_RATE_LIMIT", "2"), ("CLIENT_ADDRESS_HEADER", "X-Forwarded-For")]), None);
     let attempt = |forged: &str, proxy_saw: &str| {
         Request::post("/api/login")
             .header(header::CONTENT_TYPE, "application/json")
@@ -194,9 +343,9 @@ async fn forged_forwarded_addresses_share_the_limit() {
 #[tokio::test]
 async fn session_expires_when_idle() {
     let fake = start_fake().await;
-    let state = state_with(settings(&fake, &[]), None, None);
+    let state = state_with(settings(&fake, &[]), None);
     // shorter than the minute a setting allows, so the test need not wait a minute
-    state.sessions.set_timeouts(Duration::from_millis(200), Duration::from_secs(3600));
+    state.sessions.set_timeouts(Some(Duration::from_millis(200)), Some(Duration::from_secs(3600)));
     let mut client = Client::new(state);
     client.login(PASSWORD).await;
     assert_eq!(client.call("GET", "/api/session", None, false).await.0, StatusCode::OK);
@@ -208,11 +357,12 @@ async fn session_expires_when_idle() {
 #[tokio::test]
 async fn reads_interpret_what_the_device_sends() {
     let fake = start_fake().await;
-    let mut client = Client::new(state_with(settings(&fake, &[]), None, None));
+    let mut client = Client::new(state_with(settings(&fake, &[]), None));
     client.login(PASSWORD).await;
     let (status, body, _) = client.call("GET", "/api/units/controller/datapoints/2053", None, false).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["reading"], json!({ "state": "value", "value": 0, "notes": [{ "note": "type_mismatch", "received": "boolean" }] }));
+    // the device answers a boolean where the document names an integer; it stays a boolean and carries no note
+    assert_eq!(body["reading"], json!({ "state": "value", "value": false, "notes": [] }));
     let (_, body, _) = client.call("GET", "/api/units/1/2/datapoints/1002", None, false).await;
     assert_eq!(body["reading"]["state"], "missing");
     let (_, body, _) = client.call("GET", "/api/units/1007/1/datapoints/1049", None, false).await;
@@ -226,6 +376,14 @@ async fn reads_interpret_what_the_device_sends() {
     let (status, body, _) = client.call("GET", "/api/units/1006/1/config", None, false).await;
     assert_eq!((status, code(&body)), (StatusCode::NOT_FOUND, "unknown_unit"));
     assert!(fake.requests().is_empty(), "unknown addresses never reach the device");
+    // 1106 is refused with 416 on the measured device, and the answer says so
+    let (status, body, _) = client.call("GET", "/api/units/controller/datapoints/1106", None, false).await;
+    assert_eq!((status, code(&body), body["params"]["status"].clone()), (StatusCode::BAD_GATEWAY, "device_not_available", json!(416)));
+    // the list of the page «Fehler» names it with its part and number
+    let (_, listed, _) = client.call("GET", "/api/problems", None, false).await;
+    assert_eq!(listed["problems"][0]["unit"], "controller");
+    assert_eq!(listed["problems"][0]["id"], 1106);
+    assert_eq!(listed["problems"][0]["code"], "device_not_available");
     // a datapoint the device does not offer on this installation
     fake.add_fault(Fault { kind: FaultKind::NotFound, path: Some("/datapoints/1106".into()), method: None });
     let (_, body, _) = client.call("GET", "/api/units/controller/datapoints/1106", None, false).await;
@@ -236,7 +394,7 @@ async fn reads_interpret_what_the_device_sends() {
 #[tokio::test]
 async fn units_follow_their_configuration() {
     let fake = start_fake().await;
-    let mut client = Client::new(state_with(settings(&fake, &[]), None, None));
+    let mut client = Client::new(state_with(settings(&fake, &[]), None));
     client.login(PASSWORD).await;
     let (status, body, _) = client.call("GET", "/api/units", None, false).await;
     assert_eq!(status, StatusCode::OK);
@@ -253,7 +411,7 @@ async fn units_follow_their_configuration() {
 #[tokio::test]
 async fn writes_are_validated_sent_and_read_back() {
     let fake = start_fake().await;
-    let mut client = Client::new(state_with(settings(&fake, &[]), None, None));
+    let mut client = Client::new(state_with(settings(&fake, &[]), None));
     client.login(PASSWORD).await;
     let path = "/api/units/1/1/datapoints/5004";
     assert_eq!(code(&client.call("POST", path, Some(json!({ "value": 4 })), false).await.1), "csrf");
@@ -272,6 +430,8 @@ async fn writes_are_validated_sent_and_read_back() {
     let (status, body, _) = client.call("POST", path, Some(json!({ "value": 4 })), true).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["confirmed"], true);
+    assert_eq!(body["change_log_unavailable"], true, "a successful device write without a database has no durable audit entry");
+    assert_eq!(body["change_log_failed"], false, "the database was not configured");
     assert_eq!(body["reading"]["value"], 4);
     let post = fake.requests().into_iter().find(|r| r.method == "POST").expect("one POST");
     assert_eq!(post.path, "/api/v1/1001/10614918/1/1/datapoints/5004");
@@ -298,7 +458,7 @@ async fn writes_are_validated_sent_and_read_back() {
 async fn every_writable_datapoint_writes_and_refuses_its_boundary() {
     use catalogue::{Catalogue, DataType};
     let fake = start_fake().await;
-    let mut client = Client::new(state_with(settings(&fake, &[]), None, None));
+    let mut client = Client::new(state_with(settings(&fake, &[]), None));
     client.login(PASSWORD).await;
     let writable: Vec<_> = Catalogue::embedded().datapoints.iter().filter(|d| d.writable()).collect();
     assert_eq!(writable.len(), 32);
@@ -327,7 +487,7 @@ async fn every_writable_datapoint_writes_and_refuses_its_boundary() {
 #[tokio::test]
 async fn device_failures_are_told_apart() {
     let fake = start_fake().await;
-    let state = state_with(settings(&fake, &[("SMARTGUARD_TIMEOUT", "1s")]), None, None);
+    let state = state_with(settings(&fake, &[("SMARTGUARD_TIMEOUT", "1s")]), None);
     let mut client = Client::new(state);
     client.login(PASSWORD).await;
     let read = "/api/units/controller/datapoints/1115";
@@ -359,7 +519,7 @@ async fn device_failures_are_told_apart() {
     let port = closed.local_addr().unwrap().port();
     drop(closed);
     let down = settings(&fake, &[("SMARTGUARD_URL", &format!("https://127.0.0.1:{port}"))]);
-    let mut client = Client::new(state_with(down, None, None));
+    let mut client = Client::new(state_with(down, None));
     let (status, body) = client.login(PASSWORD).await;
     assert_eq!((status, code(&body)), (StatusCode::BAD_GATEWAY, "device_unreachable"));
 }
@@ -367,7 +527,7 @@ async fn device_failures_are_told_apart() {
 #[tokio::test]
 async fn requests_are_paced_one_at_a_time() {
     let fake = start_fake().await;
-    let state = state_with(settings(&fake, &[("SMARTGUARD_MIN_GAP", "150ms")]), None, None);
+    let state = state_with(settings(&fake, &[("SMARTGUARD_MIN_GAP", "150ms")]), None);
     let mut client = Client::new(state);
     client.login(PASSWORD).await;
     let started = Instant::now();
@@ -380,7 +540,7 @@ async fn requests_are_paced_one_at_a_time() {
 #[tokio::test]
 async fn a_shorter_gap_applies_to_a_waiting_request() {
     let fake = start_fake().await;
-    let state = state_with(settings(&fake, &[]), None, None);
+    let state = state_with(settings(&fake, &[]), None);
     let credentials = meiertobler_ui::device::Credentials { username: USER.into(), password: PASSWORD.into() };
     let identity = meiertobler_ui::app::IDENTITY_PATH;
     state.device.get(&credentials, identity).await.expect("first request");
@@ -413,13 +573,13 @@ async fn futures_join<F: std::future::Future>(futures: impl Iterator<Item = F>) 
 #[tokio::test]
 async fn base_path_and_cookie_flags() {
     let fake = start_fake().await;
-    let mut client = Client::new(state_with(settings(&fake, &[]), None, None));
+    let mut client = Client::new(state_with(settings(&fake, &[]), None));
     let (_, _, cookie) = client.call("POST", "/api/login", Some(json!({ "username": USER, "password": PASSWORD })), false).await;
     let cookie = cookie.unwrap();
     assert!(cookie.contains("; Secure") && cookie.contains("Path=/;"), "{cookie}");
     client.login(PASSWORD).await;
 
-    let state = state_with(settings(&fake, &[("BASE_PATH", "/meiertobler"), ("SESSION_COOKIE_SECURE", "false")]), None, None);
+    let state = state_with(settings(&fake, &[("BASE_PATH", "/meiertobler"), ("SESSION_COOKIE_SECURE", "false")]), None);
     let mut client = Client::new(state);
     let (status, _, cookie) =
         client.call("POST", "/meiertobler/api/login", Some(json!({ "username": USER, "password": PASSWORD })), false).await;
@@ -459,7 +619,7 @@ async fn oidc_mode_disables_the_form_and_refuses_a_foreign_state() {
         jwks_file: None,
     });
     let oidc = meiertobler_ui::oidc::Oidc::new(s.oidc.clone().unwrap(), "http://127.0.0.1:1", "/").unwrap();
-    let trust = DeviceTrust::new(None, s.cert_sha256, &s.tls_name).unwrap();
+    let trust = DeviceTrust::new(s.cert_sha256);
     let device = Device::new(&s.device_url, trust, s.operating.device_timeout, s.operating.min_gap).unwrap();
     let mut state = AppState::new(s, device, None);
     state.oidc = Some(oidc);
@@ -481,7 +641,7 @@ async fn oidc_mode_disables_the_form_and_refuses_a_foreign_state() {
 #[tokio::test]
 async fn history_without_recorder_is_inactive() {
     let fake = start_fake().await;
-    let state = state_with(settings(&fake, &[]), None, None);
+    let state = state_with(settings(&fake, &[]), None);
     let url = "/api/history?series=controller/1115&from=0&to=10";
     assert_eq!(Client::new(state.clone()).call("GET", url, None, false).await.0, StatusCode::UNAUTHORIZED);
     let mut client = Client::new(state);

@@ -2,10 +2,12 @@
 name = "frontend"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 catalogue.workspace = true
 i18n.workspace = true
+ui-kit.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 leptos = { version = "0.8", features = ["csr"] }
@@ -14,4 +16,4 @@ gloo-net = { version = "0.6", default-features = false, features = ["http", "jso
 gloo-timers = { version = "0.3", features = ["futures"] }
 wasm-bindgen = "0.2"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["AbortSignal", "Navigator", "Storage", "Window", "Document", "Element", "DomRect", "HtmlElement", "PointerEvent", "HtmlSelectElement", "Node", "Url", "Location", "History"] }
+web-sys = { version = "0.3", features = ["AbortSignal", "Navigator", "Storage", "Window", "Document", "Element", "DomRect", "HtmlElement", "CssStyleDeclaration", "PointerEvent", "HtmlSelectElement", "Node", "Url", "Location", "History", "MediaQueryList"] }

@@ -1,7 +1,9 @@
 node_modules/
+__pycache__/
 target/
 crates/server/web/
 artifacts/
+build/
 test-results/
 playwright-report/
 .env

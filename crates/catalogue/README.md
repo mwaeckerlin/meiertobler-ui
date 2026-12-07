@@ -1,5 +1,15 @@
 # Datapoint catalogue
 
-`datapoints.json` lists the 184 datapoints and 14 other endpoints of the SmartGuard 2.0 local HTTP API, as the manufacturer document «SmartGuard Netzwerk und Datenzugangspunkte» (stamp «11-2025») describes them: https://dokumente.meiertobler.ch/files/product-assets/90355/lvxlo.pdf
+The catalogue gives the server and interface the same definitions for reading values, validating changes and addressing the SmartGuard 2.0. The application embeds [datapoints.json](datapoints.json) during compilation.
 
-Every datapoint entry carries its scope, subsystem, instance range, id, German name, type, unit, minimum, maximum, scale, enum labels, access (`R` or `RW`) and the PDF page. A `remarks` field records where the document is ambiguous. One entry differs from the table of the document: 2052 «EVU-Sperre Befehl» is Boolean, because the document's own read and write examples on page 8 use `false` and `true` where its table says Integer 0/1. The program reads this file at build time; it is the only source of the datapoints the user interface reads and writes.
+## Contents
+
+The file contains 184 datapoints and 14 other endpoints of the local application programming interface, or API. They use HTTP, the Hypertext Transfer Protocol. The source is the manufacturer's [SmartGuard Netzwerk und Datenzugangspunkte](https://dokumente.meiertobler.ch/files/product-assets/90355/lvxlo.pdf), dated 11-2025.
+
+Each datapoint records its scope, subsystem, instance range, identifier, German name, type, unit, minimum, maximum, scale, option labels, access and source page. Access `R` means read-only; `RW` permits reading and writing. The `remarks` field records ambiguities and observed differences from the document.
+
+## Device formats
+
+Datapoint 2052, "EVU-Sperre Befehl", uses the Boolean type. EVU means "Energieversorgungsunternehmen", an energy supply company. The manufacturer's read and write examples on page 8 use `false` and `true`, although the table on page 18 specifies Integer 0/1.
+
+Datapoint 2053 keeps the documented Integer type. Its `remarks` describe the device's observed Boolean response. The reading interpreter accepts that response and displays its option label.

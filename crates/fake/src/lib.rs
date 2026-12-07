@@ -64,6 +64,8 @@ pub struct Received {
 struct Inner {
     values: HashMap<(Unit, u32), Value>,
     forced: HashMap<(Unit, u32), Value>,
+    /// Datapoints the device answers with this status instead of a value.
+    refused: HashMap<(Unit, u32), u16>,
     configs: HashMap<Unit, Value>,
     requests: Vec<Received>,
     faults: Vec<Fault>,
@@ -141,11 +143,21 @@ fn initial() -> Inner {
     let mut forced = HashMap::new();
     forced.insert((Unit::Controller, 2053), json!(false));
     forced.insert((Unit::sub(1, 2), 1002), json!(-273.15));
-    Inner { values, forced, configs, requests: Vec::new(), faults: Vec::new(), drops: 0, drop_path: None, arrivals: Vec::new() }
+    // the measured device refuses 1106 with 416
+    let mut refused = HashMap::new();
+    refused.insert((Unit::Controller, 1106), 416);
+    Inner { values, forced, refused, configs, requests: Vec::new(), faults: Vec::new(), drops: 0, drop_path: None, arrivals: Vec::new() }
 }
 
 fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
+}
+
+/// Seconds of the fake's run for one operating hour and for one cycle of the compressor counters. The default
+/// runs them fast, one hour per minute, so the tests see them move; `FAKE_COUNTER_RATE=real` runs one hour per
+/// hour and 2 cycles per hour, which a seeded history of the review stack continues without a jump.
+fn counter_rate() -> (u64, u64) {
+    if std::env::var("FAKE_COUNTER_RATE").as_deref() == Ok("real") { (3600, 1800) } else { (60, 30) }
 }
 
 impl FakeState {
@@ -169,8 +181,8 @@ impl FakeState {
             (UnitKind::HeatPump, _, 1021) => decimal(47.0 + 4.0 * (2.0 * phase).sin()),
             (UnitKind::HeatPump, _, 1049) => Some(json!((11.0 + 2.0 * phase.sin()).round() as i64)),
             (UnitKind::HeatPump, _, 1050) => Some(json!((30.0 + 4.0 * phase.sin()).round() as i64)),
-            (UnitKind::HeatPump, _, 1033) => Some(json!(1254 + elapsed / 60)),
-            (UnitKind::HeatPump, _, 1038) => Some(json!(5237 + elapsed / 30)),
+            (UnitKind::HeatPump, _, 1033) => Some(json!(1254 + elapsed / counter_rate().0)),
+            (UnitKind::HeatPump, _, 1038) => Some(json!(5237 + elapsed / counter_rate().1)),
             _ => None,
         }
     }
@@ -296,6 +308,10 @@ fn answer(state: &FakeState, method: &Method, path: &str, body: &[u8]) -> Respon
                     }
                     let Some(dp) = catalogue.find(unit, id) else { return empty(StatusCode::NOT_FOUND) };
                     if get {
+                        let refused = state.inner.lock().expect("fake lock").refused.get(&(unit, id)).copied();
+                        if let Some(status) = refused.and_then(|s| StatusCode::from_u16(s).ok()) {
+                            return empty(status);
+                        }
                         return match state.read(unit, id) {
                             Some(value) => Json(json!({ "value": value })).into_response(),
                             None => empty(StatusCode::NOT_FOUND),
@@ -359,6 +375,15 @@ struct Forced {
 }
 
 #[derive(Deserialize)]
+struct Refused {
+    unit: String,
+    id: u32,
+    /// The status the device answers a read with; none lets the datapoint answer again.
+    #[serde(default)]
+    status: Option<u16>,
+}
+
+#[derive(Deserialize)]
 struct Drops {
     count: u32,
     #[serde(default)]
@@ -409,6 +434,29 @@ async fn control_value(State(state): State<Arc<FakeState>>, Json(forced): Json<F
     empty(StatusCode::NO_CONTENT)
 }
 
+async fn control_status(State(state): State<Arc<FakeState>>, Json(refused): Json<Refused>) -> Response {
+    let Some(unit) = Unit::parse(&refused.unit) else { return (StatusCode::BAD_REQUEST, "unknown unit").into_response() };
+    let mut inner = state.inner.lock().expect("fake lock");
+    match refused.status {
+        Some(status) => inner.refused.insert((unit, refused.id), status),
+        None => inner.refused.remove(&(unit, refused.id)),
+    };
+    empty(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct UnitConfig {
+    unit: String,
+    config: Value,
+}
+
+/// The configuration of a part, such as another heat pump model enabled after `1101` names it.
+async fn control_config(State(state): State<Arc<FakeState>>, Json(change): Json<UnitConfig>) -> Response {
+    let Some(unit) = Unit::parse(&change.unit) else { return (StatusCode::BAD_REQUEST, "unknown unit").into_response() };
+    state.inner.lock().expect("fake lock").configs.insert(unit, change.config);
+    empty(StatusCode::NO_CONTENT)
+}
+
 /// A setting changed on the panel of the device: the stored value, which a later write replaces.
 async fn control_panel(State(state): State<Arc<FakeState>>, Json(change): Json<Forced>) -> Response {
     let Some(unit) = Unit::parse(&change.unit) else { return (StatusCode::BAD_REQUEST, "unknown unit").into_response() };
@@ -438,6 +486,8 @@ pub fn control_router(state: Arc<FakeState>) -> axum::Router {
         .route("/_fake/drop", post(control_drop))
         .route("/_fake/values", post(control_value))
         .route("/_fake/panel", post(control_panel))
+        .route("/_fake/status", post(control_status))
+        .route("/_fake/config", post(control_config))
         .route("/_fake/values/{unit}/{id}", get(control_value_read))
         .route("/_fake/reset", post(control_reset))
         .with_state(state)
@@ -584,6 +634,17 @@ pub async fn start_local(config: FakeConfig) -> Result<Fake, String> {
 }
 
 impl Fake {
+    /// Serves the same device state over plain http on a free port of 127.0.0.1.
+    pub async fn serve_plain(&self) -> Result<SocketAddr, String> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| e.to_string())?;
+        let address = listener.local_addr().map_err(|e| e.to_string())?;
+        let router = device_router(self.state.clone());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        Ok(address)
+    }
+
     pub fn requests(&self) -> Vec<Received> {
         self.state.inner.lock().expect("fake lock").requests.clone()
     }

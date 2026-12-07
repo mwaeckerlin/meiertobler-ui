@@ -1,0 +1,2792 @@
+[
+  {
+    "city": "Zürich",
+    "utility": "ewz (Elektrizitätswerk der Stadt Zürich)",
+    "customer_group": "Privatkund*innen, Netznutzungstarif (GR-)NNA, ≤ 60'000 kWh Jahresverbrauch",
+    "tariff_profile": "Doppeltarif (ewz has no single-rate household tariff)",
+    "eligibility": {
+      "annual_kwh_max": 60000,
+      "source_text": "≤ 60'000 kWh Jahresverbrauch"
+    },
+    "vat_included": false,
+    "vat_statement": "«Alle Preise verstehen sich, sofern nicht anders vermerkt, exklusive Mehrwertsteuer und Zuschlägen» (page 11). No component is marked VAT-exempt; every `vat` below is true by this general statement.",
+    "ht_window": "Mon-Sat 06:00-22:00",
+    "nt_window": "all other times («übrige Zeit»)",
+    "holidays": "not stated",
+    "components": [
+      {
+        "name": "Netznutzung (Arbeit) NNA",
+        "ht": 11.92,
+        "nt": 5.97,
+        "vat": true,
+        "source": "https://www.ewz.ch/dam/ewz/meinewz/Dokumentencenter/2026/Uebersicht_Tarife_ewz-2026.pdf#page=3 (table Privatkund*innen); also page 8 table Netznutzungstarif"
+      },
+      {
+        "name": "Allg. SDL (Swissgrid)",
+        "ht": 0.27,
+        "nt": 0.27,
+        "vat": true,
+        "source": "https://www.ewz.ch/dam/ewz/meinewz/Dokumentencenter/2026/Uebersicht_Tarife_ewz-2026.pdf#page=3"
+      },
+      {
+        "name": "Stromreserve",
+        "ht": 0.41,
+        "nt": 0.41,
+        "vat": true,
+        "source": "https://www.ewz.ch/dam/ewz/meinewz/Dokumentencenter/2026/Uebersicht_Tarife_ewz-2026.pdf#page=3"
+      },
+      {
+        "name": "Solidarisierte Kosten",
+        "ht": 0.05,
+        "nt": 0.05,
+        "vat": true,
+        "source": "https://www.ewz.ch/dam/ewz/meinewz/Dokumentencenter/2026/Uebersicht_Tarife_ewz-2026.pdf#page=3"
+      },
+      {
+        "name": "Kommunale Abgaben (Stadt Zürich)",
+        "ht": 2.0,
+        "nt": 2.0,
+        "vat": true,
+        "source": "https://www.ewz.ch/dam/ewz/meinewz/Dokumentencenter/2026/Uebersicht_Tarife_ewz-2026.pdf#page=3 (footnote 1: Stadt Zürich; Graubünden 1.55); page 10 table Versorgungsgebiet"
+      },
+      {
+        "name": "Nationale Abgaben (Netzzuschlag)",
+        "ht": 2.3,
+        "nt": 2.3,
+        "vat": true,
+        "source": "https://www.ewz.ch/dam/ewz/meinewz/Dokumentencenter/2026/Uebersicht_Tarife_ewz-2026.pdf#page=3; page 10"
+      }
+    ],
+    "products": [
+      {
+        "name": "ewz.pronatur",
+        "ht": 11.4,
+        "nt": 7.0,
+        "vat": true,
+        "per_kwh_adjustment": -0.7,
+        "per_kwh_adjustment_name": "Rückvergütung ökologisch hochwertiger Strom (partial refund of the Netzzuschlag)",
+        "note": "The refund belongs to this product and applies automatically: row «Rückvergütung ökologisch hochwertiger Strom −0,70» on page 3; page 5: «Rückvergütung für Strom aus naturemade star zertifizierten Produktionsanlagen 0,70 Rp./kWh». Published total 27.65 / 17.30.",
+        "source": "https://www.ewz.ch/dam/ewz/meinewz/Dokumentencenter/2026/Uebersicht_Tarife_ewz-2026.pdf#page=3; page 5 table Energietarif"
+      },
+      {
+        "name": "ewz.natur",
+        "ht": 9.3,
+        "nt": 4.9,
+        "vat": true,
+        "note": "Published total 26.25 / 15.90.",
+        "source": "https://www.ewz.ch/dam/ewz/meinewz/Dokumentencenter/2026/Uebersicht_Tarife_ewz-2026.pdf#page=3; page 5"
+      },
+      {
+        "name": "ewz.econatur",
+        "ht": 9.1,
+        "nt": 4.7,
+        "vat": true,
+        "note": "Published total 26.05 / 15.70.",
+        "source": "https://www.ewz.ch/dam/ewz/meinewz/Dokumentencenter/2026/Uebersicht_Tarife_ewz-2026.pdf#page=3; page 5"
+      }
+    ],
+    "options": [
+      {
+        "name": "Option Netzdienliche Leistungsbegrenzung",
+        "kind": "conditional_grid_discount",
+        "default": false,
+        "ht": -2.0,
+        "nt": -0.6,
+        "vat": true,
+        "source": "https://www.ewz.ch/dam/ewz/meinewz/Dokumentencenter/2026/Uebersicht_Tarife_ewz-2026.pdf#page=9",
+        "eligibility": {
+          "network_tariffs": [
+            "(GR-)NNA",
+            "(GR-)NNB"
+          ],
+          "appliance_types": [
+            "controllable_consumer",
+            "storage"
+          ],
+          "interruptible": true,
+          "interruptible_hours_max": null,
+          "scope": "installation",
+          "source_text": "Kund*innen der Netznutzungstarife (GR-)NNA und (GR-)NNB können mit steuerbaren Verbrauchern oder Speichern an der Option Netzdienliche Leistungsbegrenzung teilnehmen, wobei ewz die Energiezufuhr in einem gewissen Umfang sperren kann. Die Vergünstigung wird auf dem gesamten Verbrauch der entsprechenden Anlage angewendet."
+        },
+        "note": "interruptible_hours_max null: ewz states no blocking hours. Discount for the actual blocking: 0,00 Rp."
+      }
+    ],
+    "fixed_fees_left_out": "Messung (MNS) CHF 6.90 per Messpunkt per month (pages 3 and 10).",
+    "notes": "No ewz.basis product exists in the 2026 sheet. The pronatur refund (product-bound, automatic) and the Netzdienliche Leistungsbegrenzung (conditional option on one installation) are separate items and must not be merged. Solartarif ewz.solarzüri 15,63 Rp./kWh incl. MwSt. (HT = NT) is credited for 80 kWh per virtual m² (CHF 250.-) for 20 years; grid and levies still due (page 6); not modelled as a product. Electromobility tariffs (GR-)NNE-H/-S use a different HT window (page 8). No household heat pump tariff exists."
+  },
+  {
+    "city": "Genève",
+    "utility": "SIG (Services Industriels de Genève)",
+    "customer_group": "Particuliers, Tarif Profil Simple",
+    "tariff_profile": "single tariff",
+    "vat_included": false,
+    "vat_statement": "Both printed: bold «Tarif hors TVA», italic «Tarif TVA incluse» (page 9). Values below are hors TVA. Page 6: «taux de TVA ... 8.1%». `vat` true where the sheet prints a «TVA incluse» value for the line.",
+    "ht_window": "single tariff",
+    "nt_window": "single tariff",
+    "holidays": "not stated",
+    "components": [
+      {
+        "name": "Utilisation du réseau",
+        "ht": 10.5,
+        "nt": 10.5,
+        "vat": true,
+        "source": "https://media.sig-ge.ch/documents/tarifs_reglements/electricite/tarifs/tarifs_electricite_tous_clients.pdf#page=9 (TVA incluse 11.35)"
+      },
+      {
+        "name": "Redevances cantonales",
+        "ht": null,
+        "nt": null,
+        "percent": 13.2,
+        "basis": "% du tarif Utilisation du réseau (the grid price of the same period)",
+        "vat": null,
+        "vat_note": "no TVA incluse value printed for this line",
+        "note": "Percentage levy, not a missing price: never treat as 0 and never apply it to another basis.",
+        "source": "https://media.sig-ge.ch/documents/tarifs_reglements/electricite/tarifs/tarifs_electricite_tous_clients.pdf#page=9"
+      },
+      {
+        "name": "Supplément fédéral (Netzzuschlag)",
+        "ht": 2.3,
+        "nt": 2.3,
+        "vat": true,
+        "source": "https://media.sig-ge.ch/documents/tarifs_reglements/electricite/tarifs/tarifs_electricite_tous_clients.pdf#page=9 (TVA incluse 2.49)"
+      },
+      {
+        "name": "Réserve d'électricité de la Confédération",
+        "ht": 0.41,
+        "nt": 0.41,
+        "vat": true,
+        "source": "https://media.sig-ge.ch/documents/tarifs_reglements/electricite/tarifs/tarifs_electricite_tous_clients.pdf#page=9 (TVA incluse 0.44)"
+      },
+      {
+        "name": "Coûts solidaires",
+        "ht": 0.05,
+        "nt": 0.05,
+        "vat": true,
+        "source": "https://media.sig-ge.ch/documents/tarifs_reglements/electricite/tarifs/tarifs_electricite_tous_clients.pdf#page=9 (TVA incluse 0.054)"
+      },
+      {
+        "name": "Swissgrid SDL (services système)",
+        "ht": null,
+        "nt": null,
+        "vat": null,
+        "note": "No published price: SIG prints no separate line (pages 4, 8-10, 28 read). Keep null; never substitute 0 or another utility's 0.27.",
+        "source": "not found"
+      }
+    ],
+    "products": [
+      {
+        "name": "Jusqu'à 10% Vitale Vert (produit de référence)",
+        "ht": 10.4,
+        "nt": 10.4,
+        "vat": true,
+        "source": "https://media.sig-ge.ch/documents/tarifs_reglements/electricite/tarifs/tarifs_electricite_tous_clients.pdf#page=9"
+      },
+      {
+        "name": "20% Vitale Vert",
+        "ht": 11.1,
+        "nt": 11.1,
+        "vat": true,
+        "source": "https://media.sig-ge.ch/documents/tarifs_reglements/electricite/tarifs/tarifs_electricite_tous_clients.pdf#page=9"
+      },
+      {
+        "name": "40% Vitale Vert",
+        "ht": 11.8,
+        "nt": 11.8,
+        "vat": true,
+        "source": "https://media.sig-ge.ch/documents/tarifs_reglements/electricite/tarifs/tarifs_electricite_tous_clients.pdf#page=9"
+      },
+      {
+        "name": "100% Vitale Vert",
+        "ht": 13.9,
+        "nt": 13.9,
+        "vat": true,
+        "source": "https://media.sig-ge.ch/documents/tarifs_reglements/electricite/tarifs/tarifs_electricite_tous_clients.pdf#page=9"
+      }
+    ],
+    "fixed_fees_left_out": "Système de mesure (Comptage) CHF 6.70 per month per point de mesure hors TVA (7.24 TVA incluse), page 9.",
+    "notes": "Billing comparison (noted, not modelled): page 8, with a double-rate meter SIG automatically bills the cheaper of Profil Simple and Profil Double («Votre meilleur tarif»); a static template does not reproduce that comparison. Éco-bonus (page 5): 10 % discount on the energy component at ≥ 4 % consumption reduction, 20 % at ≥ 8 %; not modelled."
+  },
+  {
+    "city": "Genève",
+    "utility": "SIG (Services Industriels de Genève)",
+    "customer_group": "Particuliers, Tarif Profil Double (requires a double-rate meter)",
+    "tariff_profile": "HP/HD (heures pleines / heures douces)",
+    "vat_included": false,
+    "vat_statement": "Both printed: bold «Tarif hors TVA», italic «Tarif TVA incluse» (pages 10, 28). Values below are hors TVA.",
+    "ht_window": "Heures pleines: Mon-Fri 07:00-22:00; Sat-Sun 17:00-22:00",
+    "nt_window": "Heures douces: Mon-Fri 22:00-07:00; Sat-Sun 22:00-17:00",
+    "holidays": "not stated",
+    "window_source": "https://ww2.sig-ge.ch/assistance-en-ligne/faq/333 («De 7h à 22h du lundi au vendredi», «De 17h à 22h les samedi et dimanche»); same bars in the chart on page 8 of the tariff PDF",
+    "components": [
+      {
+        "name": "Utilisation du réseau",
+        "ht": 11.1,
+        "nt": 6.75,
+        "vat": true,
+        "source": "https://media.sig-ge.ch/documents/tarifs_reglements/electricite/tarifs/tarifs_electricite_tous_clients.pdf#page=10 (TVA incluse 12.00 / 7.30)"
+      },
+      {
+        "name": "Redevances cantonales",
+        "ht": null,
+        "nt": null,
+        "percent": 13.2,
+        "basis": "% du tarif Utilisation du réseau (HP levy on the HP grid price, HD levy on the HD grid price)",
+        "vat": null,
+        "vat_note": "no TVA incluse value printed for this line",
+        "note": "Percentage levy, not a missing price: never treat as 0.",
+        "source": "https://media.sig-ge.ch/documents/tarifs_reglements/electricite/tarifs/tarifs_electricite_tous_clients.pdf#page=10"
+      },
+      {
+        "name": "Supplément fédéral (Netzzuschlag)",
+        "ht": 2.3,
+        "nt": 2.3,
+        "vat": true,
+        "source": "https://media.sig-ge.ch/documents/tarifs_reglements/electricite/tarifs/tarifs_electricite_tous_clients.pdf#page=10"
+      },
+      {
+        "name": "Réserve d'électricité de la Confédération",
+        "ht": 0.41,
+        "nt": 0.41,
+        "vat": true,
+        "source": "https://media.sig-ge.ch/documents/tarifs_reglements/electricite/tarifs/tarifs_electricite_tous_clients.pdf#page=10"
+      },
+      {
+        "name": "Coûts solidaires",
+        "ht": 0.05,
+        "nt": 0.05,
+        "vat": true,
+        "source": "https://media.sig-ge.ch/documents/tarifs_reglements/electricite/tarifs/tarifs_electricite_tous_clients.pdf#page=10"
+      },
+      {
+        "name": "Swissgrid SDL (services système)",
+        "ht": null,
+        "nt": null,
+        "vat": null,
+        "note": "No published price; keep null, never 0.",
+        "source": "not found"
+      }
+    ],
+    "products": [
+      {
+        "name": "Jusqu'à 10% Vitale Vert (produit de référence)",
+        "ht": 11.5,
+        "nt": 7.9,
+        "vat": true,
+        "source": "https://media.sig-ge.ch/documents/tarifs_reglements/electricite/tarifs/tarifs_electricite_tous_clients.pdf#page=10"
+      },
+      {
+        "name": "20% Vitale Vert",
+        "ht": 12.2,
+        "nt": 8.6,
+        "vat": true,
+        "source": "https://media.sig-ge.ch/documents/tarifs_reglements/electricite/tarifs/tarifs_electricite_tous_clients.pdf#page=10"
+      },
+      {
+        "name": "40% Vitale Vert",
+        "ht": 12.9,
+        "nt": 9.3,
+        "vat": true,
+        "source": "https://media.sig-ge.ch/documents/tarifs_reglements/electricite/tarifs/tarifs_electricite_tous_clients.pdf#page=10"
+      },
+      {
+        "name": "100% Vitale Vert",
+        "ht": 15.0,
+        "nt": 11.4,
+        "vat": true,
+        "source": "https://media.sig-ge.ch/documents/tarifs_reglements/electricite/tarifs/tarifs_electricite_tous_clients.pdf#page=10"
+      },
+      {
+        "name": "Tarif pompe à chaleur (PAC), Jusqu'à 10% Vitale Vert",
+        "ht": 10.85,
+        "nt": 7.2,
+        "vat": true,
+        "kind": "heat_pump",
+        "eligibility": {
+          "appliance_types": [
+            "heat_pump"
+          ],
+          "installed_until": "2021-12-31",
+          "separate_meter": true,
+          "meter_type": "double_rate",
+          "network_level": "low_voltage",
+          "interruptible": true,
+          "interruptible_hours_max": 3,
+          "interruption_max_block_hours": 2,
+          "scope": "installation",
+          "source_text": "Ce tarif est applicable pour toute nouvelle PAC installée jusqu'au 31.12.2021, raccordée au réseau basse tension et dont l'énergie électrique est enregistrée par un compteur dédié, à double minuterie. ... 3 heures au maximum par période de 24 heures, dont deux heures consécutives au maximum."
+        },
+        "note": "Applies to the heat pump meter only. PAC installed from 01.01.2022 follow the règlement d'application (standard tariffs). SIG may interrupt the PAC 3 hours max. per 24 hours, max. 2 consecutive hours. Grid and levies as Profil Double.",
+        "source": "https://media.sig-ge.ch/documents/tarifs_reglements/electricite/tarifs/tarifs_electricite_tous_clients.pdf#page=28"
+      },
+      {
+        "name": "Tarif PAC, 20% Vitale Vert",
+        "ht": 11.55,
+        "nt": 7.9,
+        "vat": true,
+        "kind": "heat_pump",
+        "eligibility": {
+          "appliance_types": [
+            "heat_pump"
+          ],
+          "installed_until": "2021-12-31",
+          "separate_meter": true,
+          "meter_type": "double_rate",
+          "network_level": "low_voltage",
+          "interruptible": true,
+          "interruptible_hours_max": 3,
+          "interruption_max_block_hours": 2,
+          "scope": "installation",
+          "source_text": "Ce tarif est applicable pour toute nouvelle PAC installée jusqu'au 31.12.2021, raccordée au réseau basse tension et dont l'énergie électrique est enregistrée par un compteur dédié, à double minuterie. ... 3 heures au maximum par période de 24 heures, dont deux heures consécutives au maximum."
+        },
+        "source": "https://media.sig-ge.ch/documents/tarifs_reglements/electricite/tarifs/tarifs_electricite_tous_clients.pdf#page=28"
+      },
+      {
+        "name": "Tarif PAC, 40% Vitale Vert",
+        "ht": 12.25,
+        "nt": 8.6,
+        "vat": true,
+        "kind": "heat_pump",
+        "eligibility": {
+          "appliance_types": [
+            "heat_pump"
+          ],
+          "installed_until": "2021-12-31",
+          "separate_meter": true,
+          "meter_type": "double_rate",
+          "network_level": "low_voltage",
+          "interruptible": true,
+          "interruptible_hours_max": 3,
+          "interruption_max_block_hours": 2,
+          "scope": "installation",
+          "source_text": "Ce tarif est applicable pour toute nouvelle PAC installée jusqu'au 31.12.2021, raccordée au réseau basse tension et dont l'énergie électrique est enregistrée par un compteur dédié, à double minuterie. ... 3 heures au maximum par période de 24 heures, dont deux heures consécutives au maximum."
+        },
+        "source": "https://media.sig-ge.ch/documents/tarifs_reglements/electricite/tarifs/tarifs_electricite_tous_clients.pdf#page=28"
+      },
+      {
+        "name": "Tarif PAC, 100% Vitale Vert",
+        "ht": 14.35,
+        "nt": 10.7,
+        "vat": true,
+        "kind": "heat_pump",
+        "eligibility": {
+          "appliance_types": [
+            "heat_pump"
+          ],
+          "installed_until": "2021-12-31",
+          "separate_meter": true,
+          "meter_type": "double_rate",
+          "network_level": "low_voltage",
+          "interruptible": true,
+          "interruptible_hours_max": 3,
+          "interruption_max_block_hours": 2,
+          "scope": "installation",
+          "source_text": "Ce tarif est applicable pour toute nouvelle PAC installée jusqu'au 31.12.2021, raccordée au réseau basse tension et dont l'énergie électrique est enregistrée par un compteur dédié, à double minuterie. ... 3 heures au maximum par période de 24 heures, dont deux heures consécutives au maximum."
+        },
+        "source": "https://media.sig-ge.ch/documents/tarifs_reglements/electricite/tarifs/tarifs_electricite_tous_clients.pdf#page=28"
+      }
+    ],
+    "fixed_fees_left_out": "Système de mesure CHF 6.70 per month per point de mesure hors TVA (7.24 TVA incluse), pages 10 and 28.",
+    "notes": "Billing comparison of Profil Simple and Profil Double (page 8) is noted, not modelled."
+  },
+  {
+    "city": "Basel",
+    "utility": "IWB (Industrielle Werke Basel)",
+    "customer_group": "A1 Haushalt und Kleingewerbe (Sicherungsgrösse unter 100 A), Netzebene 7 ohne Leistungsmessung, Einfachtarif (Basistarif)",
+    "tariff_profile": "single tariff",
+    "vat_included": false,
+    "vat_statement": "Sheet title «Stromtarife und Abgaben 2026 exklusive Mehrwertsteuer». Page 11: «Der Bund erhebt die MwSt. auf die Rechnungsbeträge für die Lieferung elektrischer Energie, die Netznutzung, die Systemdienstleistungen, die Bundesabgabe KEV und die öffentlichen Leistungen BS.» `vat` follows this list; Lenkungsabgabe and Förderabgabe are not in it.",
+    "ht_window": "single tariff",
+    "nt_window": "single tariff",
+    "holidays": "not stated",
+    "components": [
+      {
+        "name": "IWB Netznutzungsentgelt (NNE)",
+        "ht": 13.2,
+        "nt": 13.2,
+        "vat": true,
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (table A1.2)"
+      },
+      {
+        "name": "Systemdienstleistungen (SDL) der Swissgrid",
+        "ht": 0.27,
+        "nt": 0.27,
+        "vat": true,
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.2)"
+      },
+      {
+        "name": "Stromreserve",
+        "ht": 0.41,
+        "nt": 0.41,
+        "vat": true,
+        "vat_note": "listed in table A1.2 «Tarife für die Netznutzung»; page 11 names «die Netznutzung»",
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.2)"
+      },
+      {
+        "name": "Tarif für solidarisierte Kosten über das Übertragungsnetz",
+        "ht": 0.05,
+        "nt": 0.05,
+        "vat": true,
+        "vat_note": "listed in table A1.2 «Tarife für die Netznutzung»",
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.2)"
+      },
+      {
+        "name": "Öffentliche Leistungen BS (0.85) und Konzessionsgebühr (0.65)",
+        "ht": 1.5,
+        "nt": 1.5,
+        "vat": true,
+        "vat_note": "page 11 names «die öffentlichen Leistungen BS»; the Konzessionsgebühr share is not named separately",
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.4)"
+      },
+      {
+        "name": "Lenkungsabgabe (LA) an das Amt für Umwelt und Energie BS",
+        "ht": 5.1,
+        "nt": 5.1,
+        "vat": false,
+        "vat_note": "not in the VAT list on page 11",
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.4)"
+      },
+      {
+        "name": "Netzzuschlag gemäss EnG (2.20) und Abgabe für Fische und Gewässerschutz (0.10)",
+        "ht": 2.3,
+        "nt": 2.3,
+        "vat": true,
+        "vat_note": "page 11 «die Bundesabgabe KEV»",
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.4)"
+      },
+      {
+        "name": "Förderabgabe (FA) an das Amt für Umwelt und Energie BS",
+        "ht": null,
+        "nt": null,
+        "percent": 9,
+        "basis": "9 % auf den Rechnungsbetrag des IWB Netznutzungsentgelts und der Lenkungsabgabe",
+        "vat": false,
+        "vat_note": "not in the VAT list on page 11",
+        "note": "Percentage levy, not a missing price: never treat as 0.",
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.4); page 11"
+      }
+    ],
+    "products": [
+      {
+        "name": "IWB Strom small",
+        "ht": 11.1,
+        "nt": 11.1,
+        "vat": true,
+        "kind": "consumption_band",
+        "selectable": false,
+        "eligibility": {
+          "annual_kwh_min": 0,
+          "annual_kwh_max": 12999,
+          "source_text": "bis 12 999 kWh Jahresverbrauch pro Verbrauchsstätte"
+        },
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.1)"
+      },
+      {
+        "name": "IWB Strom small plus",
+        "ht": 9.4,
+        "nt": 9.4,
+        "vat": true,
+        "kind": "consumption_band",
+        "selectable": false,
+        "eligibility": {
+          "annual_kwh_min": 13000,
+          "annual_kwh_max": 49999,
+          "source_text": "13 000 bis 49 999"
+        },
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.1)"
+      },
+      {
+        "name": "IWB Strom medium",
+        "ht": 9.2,
+        "nt": 9.2,
+        "vat": true,
+        "kind": "consumption_band",
+        "selectable": false,
+        "eligibility": {
+          "annual_kwh_min": 50000,
+          "annual_kwh_max": 99999,
+          "source_text": "50 000 bis 99 999"
+        },
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.1)"
+      },
+      {
+        "name": "IWB Strom medium plus",
+        "ht": 8.6,
+        "nt": 8.6,
+        "vat": true,
+        "kind": "consumption_band",
+        "selectable": false,
+        "eligibility": {
+          "annual_kwh_min": 100000,
+          "annual_kwh_max": 999999,
+          "source_text": "100 000 bis 999 999"
+        },
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.1)"
+      },
+      {
+        "name": "IWB Sonnenbox Crowd",
+        "ht": 14.85,
+        "nt": 14.85,
+        "vat": true,
+        "kind": "product",
+        "selectable": true,
+        "eligibility": null,
+        "note": "Prepaid tariff for a fixed amount of Swiss solar energy (page 11). No consumption range printed.",
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.1)"
+      }
+    ],
+    "fixed_fees_left_out": "Messtarif reeller Messpunkt CHF 4.50 per Messpunkt per month (A1.3, page 3); virtueller Messpunkt CHF 1.00.",
+    "notes": "The four «IWB Strom» rows are consumption bands assigned by annual consumption per Verbrauchsstätte, not free product choices. IWB Strom Ersatzversorgung (dynamisch, ab 100 000 kWh) applies to customers who left the regulated supply and is not modelled. Page 11: the Einfachtarif is the Standardtarif (Basistarif) on Netzebene 7. The Lenkungsabgabe is paid back to all households via the Stromspar-Fonds Basel independent of consumption (DT leaflet footnote).",
+    "eligibility": {
+      "fuse_max_ampere_exclusive": 100,
+      "network_level": 7,
+      "source_text": "Haushalt und Kleingewerbe (Sicherungsgrösse unter 100A)"
+    }
+  },
+  {
+    "city": "Basel",
+    "utility": "IWB (Industrielle Werke Basel)",
+    "customer_group": "A1 Haushalt und Kleingewerbe (Sicherungsgrösse unter 100 A), Netzebene 7 ohne Leistungsmessung, Doppeltarif (Wahltarif)",
+    "tariff_profile": "Normaltarif / Spartarif",
+    "vat_included": false,
+    "vat_statement": "As the Einfachtarif entry: exklusive MWST; page 11 VAT list (Energie, Netznutzung, Systemdienstleistungen, Bundesabgabe KEV, öffentliche Leistungen BS).",
+    "ht_window": "Normaltarif Mon-Fri 06:00-20:00",
+    "nt_window": "Spartarif all other times («während der restlichen Zeit»)",
+    "holidays": "not stated",
+    "window_source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=11 (Doppeltarifzeiten)",
+    "components": [
+      {
+        "name": "IWB Netznutzungsentgelt (NNE)",
+        "ht": 13.4,
+        "nt": 8.2,
+        "vat": true,
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.2)"
+      },
+      {
+        "name": "Systemdienstleistungen (SDL) der Swissgrid",
+        "ht": 0.27,
+        "nt": 0.27,
+        "vat": true,
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.2)"
+      },
+      {
+        "name": "Stromreserve",
+        "ht": 0.41,
+        "nt": 0.41,
+        "vat": true,
+        "vat_note": "part of table A1.2 «Tarife für die Netznutzung»",
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.2)"
+      },
+      {
+        "name": "Tarif für solidarisierte Kosten über das Übertragungsnetz",
+        "ht": 0.05,
+        "nt": 0.05,
+        "vat": true,
+        "vat_note": "part of table A1.2",
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.2)"
+      },
+      {
+        "name": "Öffentliche Leistungen BS (0.85) und Konzessionsgebühr (0.65)",
+        "ht": 1.5,
+        "nt": 1.5,
+        "vat": true,
+        "vat_note": "page 11 names «die öffentlichen Leistungen BS»",
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.4)"
+      },
+      {
+        "name": "Lenkungsabgabe (LA) an das Amt für Umwelt und Energie BS",
+        "ht": 5.2,
+        "nt": 4.0,
+        "vat": false,
+        "vat_note": "not in the VAT list on page 11",
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.4)"
+      },
+      {
+        "name": "Netzzuschlag gemäss EnG (2.20) und Abgabe für Fische und Gewässerschutz (0.10)",
+        "ht": 2.3,
+        "nt": 2.3,
+        "vat": true,
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.4)"
+      },
+      {
+        "name": "Förderabgabe (FA) an das Amt für Umwelt und Energie BS",
+        "ht": null,
+        "nt": null,
+        "percent": 9,
+        "basis": "9 % auf den Rechnungsbetrag des IWB Netznutzungsentgelts und der Lenkungsabgabe",
+        "vat": false,
+        "vat_note": "not in the VAT list on page 11",
+        "note": "Percentage levy, not a missing price.",
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.4)"
+      }
+    ],
+    "products": [
+      {
+        "name": "IWB Strom small",
+        "ht": 12.25,
+        "nt": 9.65,
+        "vat": true,
+        "kind": "consumption_band",
+        "selectable": false,
+        "eligibility": {
+          "annual_kwh_min": 0,
+          "annual_kwh_max": 12999,
+          "source_text": "bis 12 999"
+        },
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.1)"
+      },
+      {
+        "name": "IWB Strom small plus",
+        "ht": 10.55,
+        "nt": 7.9,
+        "vat": true,
+        "kind": "consumption_band",
+        "selectable": false,
+        "eligibility": {
+          "annual_kwh_min": 13000,
+          "annual_kwh_max": 49999,
+          "source_text": "13 000 bis 49 999"
+        },
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.1)"
+      },
+      {
+        "name": "IWB Strom medium",
+        "ht": 10.4,
+        "nt": 7.85,
+        "vat": true,
+        "kind": "consumption_band",
+        "selectable": false,
+        "eligibility": {
+          "annual_kwh_min": 50000,
+          "annual_kwh_max": 99999,
+          "source_text": "50 000 bis 99 999"
+        },
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.1)"
+      },
+      {
+        "name": "IWB Strom medium plus",
+        "ht": 9.8,
+        "nt": 7.45,
+        "vat": true,
+        "kind": "consumption_band",
+        "selectable": false,
+        "eligibility": {
+          "annual_kwh_min": 100000,
+          "annual_kwh_max": 999999,
+          "source_text": "100 000 bis 999 999"
+        },
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.1)"
+      },
+      {
+        "name": "IWB Sonnenbox Crowd",
+        "ht": 14.85,
+        "nt": 14.85,
+        "vat": true,
+        "kind": "product",
+        "selectable": true,
+        "eligibility": null,
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=3 (A1.1)",
+        "note": "No consumption range printed."
+      }
+    ],
+    "fixed_fees_left_out": "Messtarif reeller Messpunkt CHF 4.50 per month (A1.3, page 3).",
+    "notes": "Record each component once. The one-page leaflet (https://www.iwb.ch/dam/jcr:84f054ea-2174-4db3-8a63-82cb26b32147/IWB%20Strom%20small%20Tarifblatt%202026%20DT.pdf) prints «Netznutzung» 14.13 / 8.93, which equals 13.40 + 0.27 + 0.41 + 0.05 and 8.20 + 0.27 + 0.41 + 0.05: that column already contains the Swissgrid components. VAT is in its separate block «Bund & MwSt.» (4.74 / 4.11); «Kanton» 3.17 / 2.60; Lenkungsabgabe 5.20 / 4.00; total 39.50 / 29.29 Rp./kWh. Never add the leaflet's 14.13 to the separate 0.27/0.41/0.05 lines of this entry.",
+    "eligibility": {
+      "fuse_max_ampere_exclusive": 100,
+      "network_level": 7,
+      "source_text": "Haushalt und Kleingewerbe (Sicherungsgrösse unter 100A)"
+    }
+  },
+  {
+    "city": "Basel",
+    "utility": "IWB (Industrielle Werke Basel)",
+    "customer_group": "C Wahltarif für Wärmepumpen, Netzebene 7, unterbrechbare Stromlieferung",
+    "tariff_profile": "single tariff (heat pump meter only)",
+    "eligibility": {
+      "appliance_types": [
+        "heat_pump"
+      ],
+      "separate_meter": true,
+      "interruptible": true,
+      "interruptions_per_day_max": 3,
+      "interruption_max_block_hours": 2,
+      "min_supply_between_interruptions_hours": 2,
+      "interruptible_hours_max": null,
+      "scope": "installation",
+      "source_text": "Voraussetzung für die Anwendung des Tarifs ist lediglich die Installation eines zweiten Zählers. ... Die Stromzufuhr wird täglich höchstens drei Mal für jeweils längstens zwei Stunden unterbrochen. Zwischen den Unterbrechungen ist die Stromzufuhr für mindestens zwei Stunden sichergestellt."
+    },
+    "vat_included": false,
+    "vat_statement": "exklusive MWST; page 11 VAT list as above.",
+    "ht_window": "single tariff",
+    "nt_window": "single tariff",
+    "holidays": "not stated",
+    "components": [
+      {
+        "name": "IWB Netznutzungsentgelt (NNE), unterbrechbare Stromlieferung",
+        "ht": 8.2,
+        "nt": 8.2,
+        "vat": true,
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=9 (table C2)"
+      },
+      {
+        "name": "Systemdienstleistungen (SDL) der Swissgrid",
+        "ht": 0.27,
+        "nt": 0.27,
+        "vat": true,
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=9 (C2)"
+      },
+      {
+        "name": "Stromreserve",
+        "ht": 0.41,
+        "nt": 0.41,
+        "vat": true,
+        "vat_note": "part of table C2 «Tarife für die Netznutzung»",
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=9 (C2)"
+      },
+      {
+        "name": "Tarif für solidarisierte Kosten über das Übertragungsnetz",
+        "ht": 0.05,
+        "nt": 0.05,
+        "vat": true,
+        "vat_note": "part of table C2",
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=9 (C2)"
+      },
+      {
+        "name": "Öffentliche Leistungen BS (0.85) und Konzessionsgebühr (0.65)",
+        "ht": 1.5,
+        "nt": 1.5,
+        "vat": true,
+        "vat_note": "page 11 names «die öffentlichen Leistungen BS»",
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=10 (table C4)"
+      },
+      {
+        "name": "Netzzuschlag gemäss EnG (2.20) und Abgabe für Fische und Gewässerschutz (0.10)",
+        "ht": 2.3,
+        "nt": 2.3,
+        "vat": true,
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=10 (C4)"
+      },
+      {
+        "name": "Förderabgabe (FA)",
+        "ht": null,
+        "nt": null,
+        "percent": 9,
+        "basis": "9 % auf den Rechnungsbetrag des IWB Netznutzungsentgelts und der Lenkungsabgabe (no Lenkungsabgabe in this tariff)",
+        "vat": false,
+        "vat_note": "not in the VAT list on page 11",
+        "note": "Percentage levy, not a missing price.",
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=10 (C4)"
+      }
+    ],
+    "products": [
+      {
+        "name": "IWB Strom switch (Wahltarif Wärmepumpen)",
+        "ht": 8.7,
+        "nt": 8.7,
+        "vat": true,
+        "kind": "heat_pump",
+        "source": "https://www.iwb.ch/dam/jcr:228b3c16-cb39-4496-9deb-33066420f006/IWB%20Strom%20Tarifblatt%20exkl.%20MWST%202026_.pdf#page=9 (table C1)"
+      }
+    ],
+    "fixed_fees_left_out": "Messtarif reeller Messpunkt CHF 4.50 per month (C3, page 9).",
+    "notes": "Page 11: «Die Stromzufuhr wird täglich höchstens drei Mal für jeweils längstens zwei Stunden unterbrochen. Zwischen den Unterbrechungen ist die Stromzufuhr für mindestens zwei Stunden sichergestellt.» Noteinschaltung: grid fee 40.20 Rp./kWh during that period (C2). «Im Wahltarif «unterbrechbare Stromlieferung für Wärmepumpen» entfällt zusätzlich die Lenkungsabgabe» (page 11)."
+  },
+  {
+    "city": "Lausanne",
+    "utility": "SiL (Services industriels de Lausanne)",
+    "customer_group": "Particuliers, profil SIMPLE (tarif standard, applied by default)",
+    "tariff_profile": "single tariff («Permanent»)",
+    "vat_included": false,
+    "vat_statement": "Page 2: bold value without VAT, second line «TVA incluse 8.1%»; page 3: «Le prix sans TVA fait foi pour l'établissement de la facture». Page 9 (redevances): footnote ¹ «Montant soumis à la TVA» marks only Supplément 2.30, Émolument 0.024 and Usage du sol 0.70; the other four levies carry no mark, so `vat` is false for them.",
+    "ht_window": "single tariff",
+    "nt_window": "single tariff",
+    "holidays": "not stated",
+    "components": [
+      {
+        "name": "Utilisation du réseau",
+        "ht": 12.1,
+        "nt": 12.1,
+        "vat": true,
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=2 (TVA incluse 13.08)"
+      },
+      {
+        "name": "Services système (Swissgrid)",
+        "ht": 0.27,
+        "nt": 0.27,
+        "vat": true,
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=2 (TVA incluse 0.29)"
+      },
+      {
+        "name": "Réserve d'électricité",
+        "ht": 0.41,
+        "nt": 0.41,
+        "vat": true,
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=2 (TVA incluse 0.44)"
+      },
+      {
+        "name": "Coûts solidaires",
+        "ht": 0.05,
+        "nt": 0.05,
+        "vat": true,
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=2 (line «TVA incluse 8.1%», 0.05)"
+      },
+      {
+        "name": "Fédérales: Supplément (Netzzuschlag)",
+        "ht": 2.3,
+        "nt": 2.3,
+        "vat": true,
+        "vat_note": "footnote ¹ «Montant soumis à la TVA»",
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=9 (row Lausanne)"
+      },
+      {
+        "name": "Cantonales: Énergies renouvelables",
+        "ht": 0.6,
+        "nt": 0.6,
+        "vat": false,
+        "vat_note": "no ¹ mark on page 9",
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=9 (row Lausanne)"
+      },
+      {
+        "name": "Cantonales: Émolument",
+        "ht": 0.024,
+        "nt": 0.024,
+        "vat": true,
+        "vat_note": "footnote ¹ «Montant soumis à la TVA»",
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=9 (row Lausanne)"
+      },
+      {
+        "name": "Communales: Usage du sol",
+        "ht": 0.7,
+        "nt": 0.7,
+        "vat": true,
+        "vat_note": "footnote ¹ «Montant soumis à la TVA»",
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=9 (row Lausanne)"
+      },
+      {
+        "name": "Communales: Éclairage public",
+        "ht": 1.0,
+        "nt": 1.0,
+        "vat": false,
+        "vat_note": "no ¹ mark on page 9",
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=9 (row Lausanne)"
+      },
+      {
+        "name": "Communales: Efficacité énergétique",
+        "ht": 1.3,
+        "nt": 1.3,
+        "vat": false,
+        "vat_note": "no ¹ mark on page 9",
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=9 (row Lausanne)"
+      },
+      {
+        "name": "Communales: Développement durable",
+        "ht": 1.3,
+        "nt": 1.3,
+        "vat": false,
+        "vat_note": "no ¹ mark on page 9",
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=9 (row Lausanne; communal Énergies renouvelables «-»; Total 7.224)"
+      }
+    ],
+    "products": [
+      {
+        "name": "nativa (produit de référence)",
+        "ht": 9.88,
+        "nt": 9.88,
+        "vat": true,
+        "note": "Published total 22.71 without the redevances.",
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=2"
+      },
+      {
+        "name": "nativaplus",
+        "ht": 11.18,
+        "nt": 11.18,
+        "vat": true,
+        "note": "Published total 24.01 without the redevances.",
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=2"
+      }
+    ],
+    "fixed_fees_left_out": "Tarifs de la mesure: Compteur basse tension (BT) <80 ampères CHF 7.50 per month (8.11 TVA incluse), page 3.",
+    "notes": "Redevances (page 9) depend on the commune of residence; the rows here are for the commune of Lausanne only (Total 7.224 Rp./kWh). Page 2: «Les redevances fédérales, cantonales et communales sont facturées en sus des montants présentés ci-dessus.» Page 9 footnote *: Supplément, Émolument and Usage du sol «sont intégrées au tarif d'utilisation du réseau conformément à la législation fédérale». No heat pump tariff in the sheet."
+  },
+  {
+    "city": "Lausanne",
+    "utility": "SiL (Services industriels de Lausanne)",
+    "customer_group": "Particuliers, profil DUO (option; switch back to SIMPLE possible at any time)",
+    "tariff_profile": "HP/HC (heures pleines / heures creuses)",
+    "vat_included": false,
+    "vat_statement": "As profil SIMPLE: page 2 values without VAT plus «TVA incluse 8.1%» line; page 9 VAT mark ¹ only on Supplément 2.30, Émolument 0.024, Usage du sol 0.70.",
+    "ht_window": "Heures pleines: Mon-Fri 08:00-22:00 («lundi à vendredi de 08h à 22h»)",
+    "nt_window": "Heures creuses: all other times, Saturday and Sunday all day (chart)",
+    "holidays": "not stated",
+    "window_source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=2 (chart and caption)",
+    "components": [
+      {
+        "name": "Utilisation du réseau",
+        "ht": 13.45,
+        "nt": 8.97,
+        "vat": true,
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=2 (TVA incluse 14.54 / 9.70)"
+      },
+      {
+        "name": "Services système (Swissgrid)",
+        "ht": 0.27,
+        "nt": 0.27,
+        "vat": true,
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=2"
+      },
+      {
+        "name": "Réserve d'électricité",
+        "ht": 0.41,
+        "nt": 0.41,
+        "vat": true,
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=2"
+      },
+      {
+        "name": "Coûts solidaires",
+        "ht": 0.05,
+        "nt": 0.05,
+        "vat": true,
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=2"
+      },
+      {
+        "name": "Fédérales: Supplément (Netzzuschlag)",
+        "ht": 2.3,
+        "nt": 2.3,
+        "vat": true,
+        "vat_note": "footnote ¹",
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=9 (row Lausanne)"
+      },
+      {
+        "name": "Cantonales: Énergies renouvelables",
+        "ht": 0.6,
+        "nt": 0.6,
+        "vat": false,
+        "vat_note": "no ¹ mark",
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=9"
+      },
+      {
+        "name": "Cantonales: Émolument",
+        "ht": 0.024,
+        "nt": 0.024,
+        "vat": true,
+        "vat_note": "footnote ¹",
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=9"
+      },
+      {
+        "name": "Communales: Usage du sol",
+        "ht": 0.7,
+        "nt": 0.7,
+        "vat": true,
+        "vat_note": "footnote ¹",
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=9"
+      },
+      {
+        "name": "Communales: Éclairage public",
+        "ht": 1.0,
+        "nt": 1.0,
+        "vat": false,
+        "vat_note": "no ¹ mark",
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=9"
+      },
+      {
+        "name": "Communales: Efficacité énergétique",
+        "ht": 1.3,
+        "nt": 1.3,
+        "vat": false,
+        "vat_note": "no ¹ mark",
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=9"
+      },
+      {
+        "name": "Communales: Développement durable",
+        "ht": 1.3,
+        "nt": 1.3,
+        "vat": false,
+        "vat_note": "no ¹ mark",
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=9"
+      }
+    ],
+    "products": [
+      {
+        "name": "nativa (produit de référence)",
+        "ht": 10.4,
+        "nt": 8.32,
+        "vat": true,
+        "note": "Published total 24.58 / 18.02 without the redevances.",
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=2"
+      },
+      {
+        "name": "nativaplus",
+        "ht": 11.7,
+        "nt": 9.62,
+        "vat": true,
+        "note": "Published total 25.88 / 19.32 without the redevances.",
+        "source": "https://www.lausanne.ch/dam/jcr:407bb55b-498b-41b1-a0d2-c22c3acd2695/tarifs-electricite-particuliers-et-professionnels-2026.pdf#page=2"
+      }
+    ],
+    "fixed_fees_left_out": "Compteur basse tension (BT) <80 ampères CHF 7.50 per month (page 3).",
+    "notes": "Same redevances as profil SIMPLE (commune Lausanne only, page 9)."
+  },
+  {
+    "city": "Bern",
+    "utility": "ewb (Energie Wasser Bern)",
+    "customer_group": "Netznutzungskategorie Home (Netzebene 7, Verbrauch bis 50'000 kWh/Jahr)",
+    "tariff_profile": "single tariff (Einheitstarif; Home has no HT/NT)",
+    "vat_included": false,
+    "vat_statement": "Page prints «exkl. / inkl. MWST.» for every line; values below are exkl. `vat` true where an inkl. value is printed.",
+    "ht_window": "single tariff",
+    "nt_window": "single tariff",
+    "holidays": "not stated",
+    "components": [
+      {
+        "name": "Netznutzung Arbeitstarif",
+        "ht": 12.3,
+        "nt": 12.3,
+        "vat": true,
+        "source": "https://www.ewb.ch/angebot/strom/beziehen/strompreise-grundversorgung.php (Netznutzung, Home; inkl. 13.30)"
+      },
+      {
+        "name": "Systemdienstleistungen (SDL)",
+        "ht": 0.27,
+        "nt": 0.27,
+        "vat": true,
+        "source": "https://www.ewb.ch/angebot/strom/beziehen/strompreise-grundversorgung.php (inkl. 0.29)"
+      },
+      {
+        "name": "Zuschlag für solidarisierte Kosten über das Übertragungsnetz",
+        "ht": 0.05,
+        "nt": 0.05,
+        "vat": true,
+        "source": "https://www.ewb.ch/angebot/strom/beziehen/strompreise-grundversorgung.php (inkl. 0.05)"
+      },
+      {
+        "name": "Stromreserve",
+        "ht": 0.41,
+        "nt": 0.41,
+        "vat": true,
+        "source": "https://www.ewb.ch/angebot/strom/beziehen/strompreise-grundversorgung.php (inkl. 0.44)"
+      },
+      {
+        "name": "Abgaben und Leistungen an Gemeinwesen",
+        "ht": 2.65,
+        "nt": 2.65,
+        "vat": true,
+        "source": "https://www.ewb.ch/angebot/strom/beziehen/strompreise-grundversorgung.php (Abgaben; inkl. 2.86)"
+      },
+      {
+        "name": "Bundesabgaben (Netzzuschlag)",
+        "ht": 2.3,
+        "nt": 2.3,
+        "vat": true,
+        "source": "https://www.ewb.ch/angebot/strom/beziehen/strompreise-grundversorgung.php (Abgaben; inkl. 2.49)"
+      }
+    ],
+    "products": [
+      {
+        "name": "ewb.Basis.STROM",
+        "ht": 13.0,
+        "nt": 13.0,
+        "vat": true,
+        "source": "https://www.ewb.ch/angebot/strom/beziehen/strompreise-grundversorgung.php (Stromlieferung, Home; inkl. 14.05)"
+      },
+      {
+        "name": "ewb.Natur.STROM",
+        "ht": 13.2,
+        "nt": 13.2,
+        "vat": true,
+        "default": true,
+        "note": "Default: «Verzichten die Stromkundinnen und -kunden auf eine Wahl, liefert und verrechnet ewb das Produkt ewb.Natur.STROM» (Tarif über die Stromlieferung, Art. 2 Abs. 4).",
+        "source": "https://www.ewb.ch/angebot/strom/beziehen/strompreise-grundversorgung.php (inkl. 14.27); default: https://stadtrecht-redaktion.bern.ch/dgn-lex_742_305/lex-742_305.pdf?change-id=1079&effective-from=20260101#page=1 (Art. 2 Abs. 4)"
+      },
+      {
+        "name": "ewb.Öko.STROM",
+        "ht": 13.9,
+        "nt": 13.9,
+        "vat": true,
+        "source": "https://www.ewb.ch/angebot/strom/beziehen/strompreise-grundversorgung.php (inkl. 15.03)"
+      }
+    ],
+    "fixed_fees_left_out": "Monatliche Messkosten (Fixbetrag pro Zähler) CHF 7.80 exkl. (8.43 inkl.).",
+    "notes": "Values confirmed by Codex review against the ewb table and the Bern tariff law. Cross-check with ewb's machine-readable file https://www.ewb.ch/media/docs/xml/Elektrizitaetstarife_ewb_2026.json: Home grid 0.123 CHF/kWh constant, energy 0.13 / 0.132 / 0.139 CHF/kWh constant, regional fees municipality Bern 0.0265 CHF/kWh, metering 7.8 CHF/month. Default product ewb.Natur.STROM (Art. 2 Abs. 4); product change once a year to the first of the next month (Art. 2 Abs. 3). Business and Professional are other consumption categories (above 50'000 kWh or Netzebene 5). No heat pump tariff on the page or in the JSON."
+  },
+  {
+    "city": "Winterthur",
+    "utility": "Stadtwerk Winterthur",
+    "customer_group": "Kundengruppe Basic (Jahresverbrauch bis und mit 50'000 kWh), Doppeltarif",
+    "tariff_profile": "HT/NT",
+    "vat_included": false,
+    "vat_statement": "«Alle Preise exkl. MwSt.» (flyer page 2; Tarifsammlung pages 2, 8, 13). No component is marked VAT-exempt; `vat` true by this general statement.",
+    "ht_window": "Mon-Fri 07:00-20:00",
+    "nt_window": "all other times («an allen übrigen Zeiten»)",
+    "holidays": "Holidays count as normal tariff days: on Mon-Fri the high tariff applies 07:00-20:00 («Feiertage gelten als normale Tariftage»; Stadtwerk Winterthur, Rechnung, Hinweis Tarifzeiten (2026)).",
+    "components": [
+      {
+        "name": "Netznutzungsentgelt Arbeitspreis",
+        "ht": 11.27,
+        "nt": 8.47,
+        "vat": true,
+        "source": "https://stadtwerk.winterthur.ch/dam/jcr:d2e038a9-f60f-45c7-9728-f09a853238cd/Flyer%20Stromprodukte%20und%20-tarife%202026.pdf#page=2; Tarifsammlung page 8"
+      },
+      {
+        "name": "Systemdienstleistungen (SDL)",
+        "ht": 0.27,
+        "nt": 0.27,
+        "vat": true,
+        "source": "https://stadtwerk.winterthur.ch/dam/jcr:d2e038a9-f60f-45c7-9728-f09a853238cd/Flyer%20Stromprodukte%20und%20-tarife%202026.pdf#page=2"
+      },
+      {
+        "name": "Stromreserve",
+        "ht": 0.41,
+        "nt": 0.41,
+        "vat": true,
+        "source": "https://stadtwerk.winterthur.ch/dam/jcr:d2e038a9-f60f-45c7-9728-f09a853238cd/Flyer%20Stromprodukte%20und%20-tarife%202026.pdf#page=2"
+      },
+      {
+        "name": "Solidarisierte Kosten",
+        "ht": 0.05,
+        "nt": 0.05,
+        "vat": true,
+        "source": "https://stadtwerk.winterthur.ch/dam/jcr:d2e038a9-f60f-45c7-9728-f09a853238cd/Flyer%20Stromprodukte%20und%20-tarife%202026.pdf#page=2"
+      },
+      {
+        "name": "Abgabe Gemeinwesen (Förderprogramm)",
+        "ht": 0.9,
+        "nt": 0.9,
+        "vat": true,
+        "source": "https://stadtwerk.winterthur.ch/dam/jcr:d2e038a9-f60f-45c7-9728-f09a853238cd/Flyer%20Stromprodukte%20und%20-tarife%202026.pdf#page=2; Tarifsammlung page 13 (0,90 bis 100'000 kWh/Jahr)"
+      },
+      {
+        "name": "Abgabe an den Bund (Netzzuschlag)",
+        "ht": 2.3,
+        "nt": 2.3,
+        "vat": true,
+        "source": "https://stadtwerk.winterthur.ch/dam/jcr:d2e038a9-f60f-45c7-9728-f09a853238cd/Flyer%20Stromprodukte%20und%20-tarife%202026.pdf#page=2; Tarifsammlung page 13"
+      }
+    ],
+    "products": [
+      {
+        "name": "KlimaGold",
+        "ht": 15.3,
+        "nt": 14.55,
+        "vat": true,
+        "source": "https://stadtwerk.winterthur.ch/dam/jcr:d2e038a9-f60f-45c7-9728-f09a853238cd/Flyer%20Stromprodukte%20und%20-tarife%202026.pdf#page=2 (Energiepreise)"
+      },
+      {
+        "name": "KlimaSilber (Standardprodukt)",
+        "ht": 14.59,
+        "nt": 13.84,
+        "vat": true,
+        "source": "https://stadtwerk.winterthur.ch/dam/jcr:d2e038a9-f60f-45c7-9728-f09a853238cd/Flyer%20Stromprodukte%20und%20-tarife%202026.pdf#page=2"
+      },
+      {
+        "name": "KlimaBronze",
+        "ht": 14.25,
+        "nt": 13.5,
+        "vat": true,
+        "source": "https://stadtwerk.winterthur.ch/dam/jcr:d2e038a9-f60f-45c7-9728-f09a853238cd/Flyer%20Stromprodukte%20und%20-tarife%202026.pdf#page=2"
+      }
+    ],
+    "fixed_fees_left_out": "Netznutzung Grundpreis CHF 2.70 per month; Messtarif CHF 7.30 per month (direkt; indirekt 14.30, Tarifsammlung page 8).",
+    "notes": "Optional: Freiwilliger Förderbeitrag Klimafonds Stadtwerk Winterthur 2 Rappen per kWh, independent of the product (flyer page 2, Tarifsammlung page 13). The Tarifsammlung (https://stadtwerk.winterthur.ch/dam/jcr:b7cfd5b0-8cbe-4b54-81e4-0c16e91ae26c/Tarifsammlung%20Strom%202026.pdf, contents page 4) lists no heat pump tariff. Published H4 example (page 9): 30,48 Rp./kWh average with KlimaSilber. Tariff times: Tarifordnung betreffend Abgabe von Elektrizität, Stadt Winterthur (winterthur.tlex.ch 7.6-5.1), Art. 3 Abs. 1: high tariff Mon-Fri 07:00-20:00, low tariff all other times."
+  },
+  {
+    "city": "Winterthur",
+    "utility": "Stadtwerk Winterthur",
+    "customer_group": "Kundengruppe Basic (Jahresverbrauch bis und mit 50'000 kWh), Einfachtarif",
+    "tariff_profile": "single tariff",
+    "vat_included": false,
+    "vat_statement": "«Alle Preise exkl. MwSt.» (Tarifsammlung page 8); `vat` true by this general statement.",
+    "ht_window": "single tariff",
+    "nt_window": "single tariff",
+    "holidays": "Holidays count as normal tariff days («Feiertage gelten als normale Tariftage»; Stadtwerk Winterthur, Rechnung, Hinweis Tarifzeiten (2026)); the single tariff has no tariff times.",
+    "components": [
+      {
+        "name": "Netznutzung Arbeitspreis",
+        "ht": 9.67,
+        "nt": 9.67,
+        "vat": true,
+        "source": "https://stadtwerk.winterthur.ch/dam/jcr:b7cfd5b0-8cbe-4b54-81e4-0c16e91ae26c/Tarifsammlung%20Strom%202026.pdf#page=8 (Stromtarife im Einfachtarif)"
+      },
+      {
+        "name": "Systemdienstleistungen (SDL)",
+        "ht": 0.27,
+        "nt": 0.27,
+        "vat": true,
+        "source": "https://stadtwerk.winterthur.ch/dam/jcr:b7cfd5b0-8cbe-4b54-81e4-0c16e91ae26c/Tarifsammlung%20Strom%202026.pdf#page=8 (footnote Netzstabilität Schweiz)"
+      },
+      {
+        "name": "Stromreserve",
+        "ht": 0.41,
+        "nt": 0.41,
+        "vat": true,
+        "source": "https://stadtwerk.winterthur.ch/dam/jcr:b7cfd5b0-8cbe-4b54-81e4-0c16e91ae26c/Tarifsammlung%20Strom%202026.pdf#page=8"
+      },
+      {
+        "name": "Solidarisierte Kosten",
+        "ht": 0.05,
+        "nt": 0.05,
+        "vat": true,
+        "source": "https://stadtwerk.winterthur.ch/dam/jcr:b7cfd5b0-8cbe-4b54-81e4-0c16e91ae26c/Tarifsammlung%20Strom%202026.pdf#page=8"
+      },
+      {
+        "name": "Abgabe an das Gemeinwesen",
+        "ht": 0.9,
+        "nt": 0.9,
+        "vat": true,
+        "source": "https://stadtwerk.winterthur.ch/dam/jcr:b7cfd5b0-8cbe-4b54-81e4-0c16e91ae26c/Tarifsammlung%20Strom%202026.pdf#page=13"
+      },
+      {
+        "name": "Abgabe an den Bund (Netzzuschlag)",
+        "ht": 2.3,
+        "nt": 2.3,
+        "vat": true,
+        "source": "https://stadtwerk.winterthur.ch/dam/jcr:b7cfd5b0-8cbe-4b54-81e4-0c16e91ae26c/Tarifsammlung%20Strom%202026.pdf#page=13"
+      }
+    ],
+    "products": [
+      {
+        "name": "KlimaGold",
+        "ht": 14.92,
+        "nt": 14.92,
+        "vat": true,
+        "eligibility": {
+          "meter_type": "single_rate",
+          "meter_distinguishes_tariff_times": false,
+          "source_text": "Der Einfachtarif gilt für Endverbrauchende mit einem Stromzähler, der keine Tarifzeiten unterscheiden kann. (Tarifordnung betreffend Abgabe von Elektrizität, Stadt Winterthur, winterthur.tlex.ch 7.6-5.1, Art. 3 Abs. 2)"
+        },
+        "source": "https://stadtwerk.winterthur.ch/dam/jcr:b7cfd5b0-8cbe-4b54-81e4-0c16e91ae26c/Tarifsammlung%20Strom%202026.pdf#page=8"
+      },
+      {
+        "name": "KlimaSilber (Standardprodukt)",
+        "ht": 14.21,
+        "nt": 14.21,
+        "vat": true,
+        "eligibility": {
+          "meter_type": "single_rate",
+          "meter_distinguishes_tariff_times": false,
+          "source_text": "Der Einfachtarif gilt für Endverbrauchende mit einem Stromzähler, der keine Tarifzeiten unterscheiden kann. (Tarifordnung betreffend Abgabe von Elektrizität, Stadt Winterthur, winterthur.tlex.ch 7.6-5.1, Art. 3 Abs. 2)"
+        },
+        "source": "https://stadtwerk.winterthur.ch/dam/jcr:b7cfd5b0-8cbe-4b54-81e4-0c16e91ae26c/Tarifsammlung%20Strom%202026.pdf#page=8"
+      },
+      {
+        "name": "KlimaBronze",
+        "ht": 13.87,
+        "nt": 13.87,
+        "vat": true,
+        "eligibility": {
+          "meter_type": "single_rate",
+          "meter_distinguishes_tariff_times": false,
+          "source_text": "Der Einfachtarif gilt für Endverbrauchende mit einem Stromzähler, der keine Tarifzeiten unterscheiden kann. (Tarifordnung betreffend Abgabe von Elektrizität, Stadt Winterthur, winterthur.tlex.ch 7.6-5.1, Art. 3 Abs. 2)"
+        },
+        "source": "https://stadtwerk.winterthur.ch/dam/jcr:b7cfd5b0-8cbe-4b54-81e4-0c16e91ae26c/Tarifsammlung%20Strom%202026.pdf#page=8"
+      }
+    ],
+    "fixed_fees_left_out": "Netznutzung Grundpreis CHF 2.70 per month; Messtarif CHF 7.30 per month (page 8).",
+    "notes": "Page 8 prints «Netzstabilität Schweiz 0,73» and «Abgaben 3,20» as sums; the single values come from the footnote (0,27 / 0,41 / 0,05) and page 13 (0,90 / 2,30). Basic customers on Einfachtarif may switch to Doppeltarif metering (page 8). Klimafonds optional 2 Rp./kWh as above. Einfachtarif condition: Tarifordnung betreffend Abgabe von Elektrizität, Stadt Winterthur (winterthur.tlex.ch 7.6-5.1), Art. 3 Abs. 2 (single tariff only for a meter that cannot distinguish tariff times); Art. 3 Abs. 3 (on request and at the customer's cost, Stadtwerk Winterthur installs a meter that distinguishes the tariff times); Art. 17 Abs. 2 (a flat fee applies to customers who refuse a smart meter). Shown as condition winterthur_single_meter (tariff-conditions-2026.json)."
+  },
+  {
+    "city": "Luzern",
+    "utility": "ewl energie wasser luzern",
+    "customer_group": "Netznutzung Klassik (Basisprodukt nach Art. 18 StromVV), Stadt Luzern",
+    "tariff_profile": "single tariff",
+    "supplier_area_source": "https://www.stadtluzern.ch/_docn/2222144/Atomausstieg_Stadt_Luzern._Lagebeurteilung.pdf#page=9",
+    "vat_included": false,
+    "vat_statement": "The component table carries no «exkl.» label; the sheet adds «Mehrwertsteuer (MWST) 8.1 %» after it, and the final «Ihr Strompreis» rows are «inklusive ... Mehrwertsteuer» (page 1). No component is marked VAT-exempt; `vat` true. The published Stadt Luzern totals equal (energy + Netzkosten total) × 1.081 for all four products, e.g. (9.35 + 16.68) × 1.081 = 28.14.",
+    "ht_window": "single tariff",
+    "nt_window": "single tariff",
+    "holidays": "not stated",
+    "components": [
+      {
+        "name": "Netznutzung exkl. Messkosten",
+        "ht": 11.55,
+        "nt": 11.55,
+        "vat": true,
+        "source": "https://www.ewl-luzern.ch/content-media/documents/ewl/02-Energie/Preisblatt-Klassik-2026.pdf#page=1 (column Stadt Luzern)"
+      },
+      {
+        "name": "Systemdienstleistungen SDL",
+        "ht": 0.27,
+        "nt": 0.27,
+        "vat": true,
+        "source": "https://www.ewl-luzern.ch/content-media/documents/ewl/02-Energie/Preisblatt-Klassik-2026.pdf#page=1"
+      },
+      {
+        "name": "Stromreserve",
+        "ht": 0.41,
+        "nt": 0.41,
+        "vat": true,
+        "source": "https://www.ewl-luzern.ch/content-media/documents/ewl/02-Energie/Preisblatt-Klassik-2026.pdf#page=1"
+      },
+      {
+        "name": "Solidarisierte Kosten",
+        "ht": 0.05,
+        "nt": 0.05,
+        "vat": true,
+        "source": "https://www.ewl-luzern.ch/content-media/documents/ewl/02-Energie/Preisblatt-Klassik-2026.pdf#page=1"
+      },
+      {
+        "name": "Gemeindeabgaben (Stadt Luzern)",
+        "ht": 1.6,
+        "nt": 1.6,
+        "vat": true,
+        "source": "https://www.ewl-luzern.ch/content-media/documents/ewl/02-Energie/Preisblatt-Klassik-2026.pdf#page=1"
+      },
+      {
+        "name": "Klimarappen (Stadt Luzern)",
+        "ht": 0.5,
+        "nt": 0.5,
+        "vat": true,
+        "source": "https://www.ewl-luzern.ch/content-media/documents/ewl/02-Energie/Preisblatt-Klassik-2026.pdf#page=1"
+      },
+      {
+        "name": "Netzzuschlag",
+        "ht": 2.3,
+        "nt": 2.3,
+        "vat": true,
+        "source": "https://www.ewl-luzern.ch/content-media/documents/ewl/02-Energie/Preisblatt-Klassik-2026.pdf#page=1"
+      }
+    ],
+    "products": [
+      {
+        "name": "ewl Naturstrom",
+        "ht": 9.35,
+        "nt": 9.35,
+        "vat": true,
+        "source": "https://www.ewl-luzern.ch/content-media/documents/ewl/02-Energie/Preisblatt-Klassik-2026.pdf#page=1 (Energiepreis pro Kilowattstunde)"
+      },
+      {
+        "name": "Luzerner Wasserstrom",
+        "ht": 12.85,
+        "nt": 12.85,
+        "vat": true,
+        "source": "https://www.ewl-luzern.ch/content-media/documents/ewl/02-Energie/Preisblatt-Klassik-2026.pdf#page=1"
+      },
+      {
+        "name": "Luzerner Solarstrom",
+        "ht": 19.35,
+        "nt": 19.35,
+        "vat": true,
+        "source": "https://www.ewl-luzern.ch/content-media/documents/ewl/02-Energie/Preisblatt-Klassik-2026.pdf#page=1"
+      },
+      {
+        "name": "ewl Mixstrom",
+        "ht": 8.85,
+        "nt": 8.85,
+        "vat": true,
+        "note": "printed «08.85 Rp.»",
+        "source": "https://www.ewl-luzern.ch/content-media/documents/ewl/02-Energie/Preisblatt-Klassik-2026.pdf#page=1"
+      }
+    ],
+    "fixed_fees_left_out": "Messtarif direkte Messung CHF 7.20 per month exkl. MwSt (indirekte 14.00), page 2.",
+    "notes": "Values confirmed by Codex review. Published «Netzkosten total» Stadt Luzern 16.68 Rp.; totals incl. VAT Stadt Luzern 28.14 / 31.92 / 38.95 / 27.60 Rp. Page 2: ewl recommends Klassik when the night share (22-06) is below 10 %. The sheet names no default energy product. About 93 % of the electricity on city territory flows through the ewl grid (supply-area source, page 9). CKW entries for the rest of the city follow below.",
+    "supplier_rule": "bill_or_grid_assignment",
+    "supplier_localities": [
+      {
+        "name": "Luzern (Stadtgebiet vor der Fusion)",
+        "partial": false
+      },
+      {
+        "name": "Littau",
+        "partial": true
+      }
+    ]
+  },
+  {
+    "city": "Luzern",
+    "utility": "ewl energie wasser luzern",
+    "customer_group": "Netznutzung Kombi (Wahlprodukt nach Art. 18 StromVV), Stadt Luzern",
+    "tariff_profile": "Tag/Nacht",
+    "supplier_area_source": "https://www.stadtluzern.ch/_docn/2222144/Atomausstieg_Stadt_Luzern._Lagebeurteilung.pdf#page=9",
+    "vat_included": false,
+    "vat_statement": "As Klassik: components listed before «Mehrwertsteuer (MWST) 8.1 %»; totals «inklusive ... Mehrwertsteuer» (page 1); `vat` true.",
+    "ht_window": "Strompreis Tag 06:00-22:00 (no weekday restriction stated)",
+    "nt_window": "Strompreis Nacht 22:00-06:00",
+    "holidays": "not stated",
+    "window_source": "https://www.ewl-luzern.ch/content-media/documents/ewl/02-Energie/Preisblatt-Kombi-2026.pdf#page=2 («Der Strompreis Tag gilt von 6 bis 22 Uhr und der Strompreis Nacht von 22 bis 6 Uhr.»)",
+    "components": [
+      {
+        "name": "Netznutzung exkl. Messkosten",
+        "ht": 11.95,
+        "nt": 7.95,
+        "vat": true,
+        "source": "https://www.ewl-luzern.ch/content-media/documents/ewl/02-Energie/Preisblatt-Kombi-2026.pdf#page=1 (column Stadt Luzern)"
+      },
+      {
+        "name": "Systemdienstleistungen SDL",
+        "ht": 0.27,
+        "nt": 0.27,
+        "vat": true,
+        "source": "https://www.ewl-luzern.ch/content-media/documents/ewl/02-Energie/Preisblatt-Kombi-2026.pdf#page=1"
+      },
+      {
+        "name": "Stromreserve",
+        "ht": 0.41,
+        "nt": 0.41,
+        "vat": true,
+        "source": "https://www.ewl-luzern.ch/content-media/documents/ewl/02-Energie/Preisblatt-Kombi-2026.pdf#page=1"
+      },
+      {
+        "name": "Solidarisierte Kosten",
+        "ht": 0.05,
+        "nt": 0.05,
+        "vat": true,
+        "source": "https://www.ewl-luzern.ch/content-media/documents/ewl/02-Energie/Preisblatt-Kombi-2026.pdf#page=1"
+      },
+      {
+        "name": "Gemeindeabgaben (Stadt Luzern)",
+        "ht": 1.6,
+        "nt": 1.6,
+        "vat": true,
+        "source": "https://www.ewl-luzern.ch/content-media/documents/ewl/02-Energie/Preisblatt-Kombi-2026.pdf#page=1"
+      },
+      {
+        "name": "Klimarappen (Stadt Luzern)",
+        "ht": 0.5,
+        "nt": 0.5,
+        "vat": true,
+        "source": "https://www.ewl-luzern.ch/content-media/documents/ewl/02-Energie/Preisblatt-Kombi-2026.pdf#page=1"
+      },
+      {
+        "name": "Netzzuschlag",
+        "ht": 2.3,
+        "nt": 2.3,
+        "vat": true,
+        "source": "https://www.ewl-luzern.ch/content-media/documents/ewl/02-Energie/Preisblatt-Kombi-2026.pdf#page=1"
+      }
+    ],
+    "products": [
+      {
+        "name": "ewl Naturstrom",
+        "ht": 9.45,
+        "nt": 7.45,
+        "vat": true,
+        "note": "printed «09.45 Rp.» / «07.45 Rp.»",
+        "source": "https://www.ewl-luzern.ch/content-media/documents/ewl/02-Energie/Preisblatt-Kombi-2026.pdf#page=1"
+      },
+      {
+        "name": "Luzerner Wasserstrom",
+        "ht": 12.95,
+        "nt": 10.95,
+        "vat": true,
+        "source": "https://www.ewl-luzern.ch/content-media/documents/ewl/02-Energie/Preisblatt-Kombi-2026.pdf#page=1"
+      },
+      {
+        "name": "Luzerner Solarstrom",
+        "ht": 19.45,
+        "nt": 17.45,
+        "vat": true,
+        "source": "https://www.ewl-luzern.ch/content-media/documents/ewl/02-Energie/Preisblatt-Kombi-2026.pdf#page=1"
+      },
+      {
+        "name": "ewl Mixstrom",
+        "ht": 8.95,
+        "nt": 6.95,
+        "vat": true,
+        "note": "printed «08.95 Rp.» / «06.95 Rp.»",
+        "source": "https://www.ewl-luzern.ch/content-media/documents/ewl/02-Energie/Preisblatt-Kombi-2026.pdf#page=1"
+      }
+    ],
+    "fixed_fees_left_out": "Messtarif direkte Messung CHF 7.20 per month exkl. MwSt, page 2.",
+    "notes": "Values confirmed by Codex review. Page 2: ewl recommends Kombi when the night share (22-06) exceeds 10 %, e.g. heat pumps, boilers or washing machines at night. Published «Netzkosten total» Stadt Luzern 17.08 / 13.08 Rp. Page 2 carries the print code 202501 while stating «gültig ab 1. Januar 2026». No separate heat pump tariff found.",
+    "supplier_rule": "bill_or_grid_assignment",
+    "supplier_localities": [
+      {
+        "name": "Luzern (Stadtgebiet vor der Fusion)",
+        "partial": false
+      },
+      {
+        "name": "Littau",
+        "partial": true
+      }
+    ]
+  },
+  {
+    "city": "Luzern",
+    "utility": "CKW (Centralschweizerische Kraftwerke AG)",
+    "customer_group": "Privat- und Gewerbekunden in der Grundversorgung, Strombezug weniger als 50'000 kWh pro Jahr, Netzprodukt CKW Netz E (Standard)",
+    "tariff_profile": "single tariff (Einheitstarif 24/7)",
+    "eligibility": {
+      "annual_kwh_max": 49999,
+      "source_text": "Strombezug von weniger als 50'000 kWh pro Jahr"
+    },
+    "supplier_area_source": "https://www.stadtluzern.ch/_docn/2222144/Atomausstieg_Stadt_Luzern._Lagebeurteilung.pdf#page=9",
+    "vat_included": false,
+    "vat_statement": "Sheet prints «exkl. 8,1%» and «inkl. 8,1%» for every numbered line; values below are exkl. The Konzessionsabgabe has no number.",
+    "ht_window": "single tariff",
+    "nt_window": "single tariff",
+    "holidays": "not stated",
+    "components": [
+      {
+        "name": "Netznutzung Einheitstarif (CKW Netz E)",
+        "ht": 6.0,
+        "nt": 6.0,
+        "vat": true,
+        "source": "https://www.ckw.ch/_Resources/Persistent/b/2/b/1/b2b135be0472fe589ad8a75c21c770c99c39b79f/Preisinformation%20Stromprodukte%202026_Privat-und%20Gewerbekunden_weniger%20als%2050%27000.pdf#page=1 (Netznutzung; inkl. 6,49)"
+      },
+      {
+        "name": "SDL Swissgrid",
+        "ht": 0.27,
+        "nt": 0.27,
+        "vat": true,
+        "source": "https://www.ckw.ch/_Resources/Persistent/b/2/b/1/b2b135be0472fe589ad8a75c21c770c99c39b79f/Preisinformation%20Stromprodukte%202026_Privat-und%20Gewerbekunden_weniger%20als%2050%27000.pdf#page=1 (inkl. 0,29)"
+      },
+      {
+        "name": "Stromreserve",
+        "ht": 0.41,
+        "nt": 0.41,
+        "vat": true,
+        "source": "https://www.ckw.ch/_Resources/Persistent/b/2/b/1/b2b135be0472fe589ad8a75c21c770c99c39b79f/Preisinformation%20Stromprodukte%202026_Privat-und%20Gewerbekunden_weniger%20als%2050%27000.pdf#page=1 (inkl. 0,44)"
+      },
+      {
+        "name": "Solidarisierte Kosten",
+        "ht": 0.05,
+        "nt": 0.05,
+        "vat": true,
+        "source": "https://www.ckw.ch/_Resources/Persistent/b/2/b/1/b2b135be0472fe589ad8a75c21c770c99c39b79f/Preisinformation%20Stromprodukte%202026_Privat-und%20Gewerbekunden_weniger%20als%2050%27000.pdf#page=1 (inkl. 0,05)"
+      },
+      {
+        "name": "Netzzuschlag",
+        "ht": 2.3,
+        "nt": 2.3,
+        "vat": true,
+        "source": "https://www.ckw.ch/_Resources/Persistent/b/2/b/1/b2b135be0472fe589ad8a75c21c770c99c39b79f/Preisinformation%20Stromprodukte%202026_Privat-und%20Gewerbekunden_weniger%20als%2050%27000.pdf#page=1 (Öffentliche Abgaben; inkl. 2,49)"
+      },
+      {
+        "name": "Konzessionsabgabe an Gemeinde",
+        "ht": null,
+        "nt": null,
+        "vat": null,
+        "note": "Municipality-dependent and printed without a number (footnote: «Je nach Gemeinde werden unterschiedliche Konzessionsabgaben geltend gemacht. Details unter www.ckw.ch/konzessionsabgabe»). The value for the City of Luzern was not established: keep null, never 0.",
+        "source": "https://www.ckw.ch/_Resources/Persistent/b/2/b/1/b2b135be0472fe589ad8a75c21c770c99c39b79f/Preisinformation%20Stromprodukte%202026_Privat-und%20Gewerbekunden_weniger%20als%2050%27000.pdf#page=1 (footnote 10)"
+      }
+    ],
+    "products": [
+      {
+        "name": "CKW BudgetStrom",
+        "ht": 11.3,
+        "nt": 11.3,
+        "vat": true,
+        "note": "Kernkraft aus der Schweiz; Online-Self-Service.",
+        "source": "https://www.ckw.ch/_Resources/Persistent/b/2/b/1/b2b135be0472fe589ad8a75c21c770c99c39b79f/Preisinformation%20Stromprodukte%202026_Privat-und%20Gewerbekunden_weniger%20als%2050%27000.pdf#page=1 (Energielieferung; inkl. 12,22)"
+      },
+      {
+        "name": "CKW ClassicStrom",
+        "ht": 12.0,
+        "nt": 12.0,
+        "vat": true,
+        "default": true,
+        "note": "Standard-Stromprodukt: «Als Standard erhalten alle Kunden von CKW das Produkt CKW ClassicStrom zugeteilt.»",
+        "source": "https://www.ckw.ch/_Resources/Persistent/b/2/b/1/b2b135be0472fe589ad8a75c21c770c99c39b79f/Preisinformation%20Stromprodukte%202026_Privat-und%20Gewerbekunden_weniger%20als%2050%27000.pdf#page=1 (inkl. 12,97; footnote 2)"
+      },
+      {
+        "name": "CKW MeinRegioStrom",
+        "ht": 15.0,
+        "nt": 15.0,
+        "vat": true,
+        "note": "Sonnenkraft aus der Zentralschweiz.",
+        "source": "https://www.ckw.ch/_Resources/Persistent/b/2/b/1/b2b135be0472fe589ad8a75c21c770c99c39b79f/Preisinformation%20Stromprodukte%202026_Privat-und%20Gewerbekunden_weniger%20als%2050%27000.pdf#page=1 (inkl. 16,22)"
+      }
+    ],
+    "fixed_fees_left_out": "Leistungstarif CKW Netz E CHF 1.50 per kW per month (highest 15-minute mean power of the month); Messentgelt Direktmessung CHF 5.15 per month (virtuell 1.05).",
+    "notes": "Footnote 3: «Im Einheitstarif sind 0,02 Rp./kWh für Kosten aus der Effizienzverpflichtung nach Art. 46b enthalten»: already inside the energy price, never add it again. «Tarife gültig ab 1.1.2026». The capacity charge is a CHF/kW component and is not part of this per-kWh template.",
+    "supplier_rule": "bill_or_grid_assignment",
+    "supplier_localities": [
+      {
+        "name": "Reussbühl",
+        "partial": false
+      },
+      {
+        "name": "Littauerboden",
+        "partial": true
+      },
+      {
+        "name": "Littauerberg",
+        "partial": false
+      }
+    ]
+  },
+  {
+    "city": "Luzern",
+    "utility": "CKW (Centralschweizerische Kraftwerke AG)",
+    "customer_group": "Privat- und Gewerbekunden in der Grundversorgung mit einem sperrbaren Stromprodukt, Netzprodukt CKW Netz ES",
+    "tariff_profile": "single tariff (Einheitstarif 24/7), interruptible",
+    "eligibility": {
+      "appliance_types": [
+        "heat_pump",
+        "fixed_appliance"
+      ],
+      "separate_meter": true,
+      "interruptible": true,
+      "interruptible_hours_max": 6,
+      "interruption_times": "variable",
+      "non_interruptible_main_supply": true,
+      "scope": "installation",
+      "source_text": "Für Ihre Wärmepumpe oder eine fest angeschlossene Verbrauchsanlage mit einem separaten Zähler. ... Strombezug wird für max. 6 Stunden pro Tag zu variablen Zeiten gesperrt. Das Produkt ist nur in Verbindung mit einer nicht sperrbaren Hauptversorgung verfügbar."
+    },
+    "supplier_area_source": "https://www.stadtluzern.ch/_docn/2222144/Atomausstieg_Stadt_Luzern._Lagebeurteilung.pdf#page=9",
+    "vat_included": false,
+    "vat_statement": "Sheet prints «exkl. 8,1%» and «inkl. 8,1%»; values below are exkl.",
+    "ht_window": "single tariff",
+    "nt_window": "single tariff",
+    "holidays": "not stated",
+    "components": [
+      {
+        "name": "Netznutzung Einheitstarif (CKW Netz ES)",
+        "ht": 6.0,
+        "nt": 6.0,
+        "vat": true,
+        "source": "https://www.ckw.ch/_Resources/Persistent/c/1/e/2/c1e2af5084a75c2f871248248a6a73a103b03b9a/Preisinformation%20Stromprodukte%202026_Privat-und%20Gewerbekunden_sperrbaren%20Stromprodukt.pdf#page=1 (Netznutzung; inkl. 6,49)"
+      },
+      {
+        "name": "SDL Swissgrid",
+        "ht": 0.27,
+        "nt": 0.27,
+        "vat": true,
+        "source": "https://www.ckw.ch/_Resources/Persistent/c/1/e/2/c1e2af5084a75c2f871248248a6a73a103b03b9a/Preisinformation%20Stromprodukte%202026_Privat-und%20Gewerbekunden_sperrbaren%20Stromprodukt.pdf#page=1"
+      },
+      {
+        "name": "Stromreserve",
+        "ht": 0.41,
+        "nt": 0.41,
+        "vat": true,
+        "source": "https://www.ckw.ch/_Resources/Persistent/c/1/e/2/c1e2af5084a75c2f871248248a6a73a103b03b9a/Preisinformation%20Stromprodukte%202026_Privat-und%20Gewerbekunden_sperrbaren%20Stromprodukt.pdf#page=1"
+      },
+      {
+        "name": "Solidarisierte Kosten",
+        "ht": 0.05,
+        "nt": 0.05,
+        "vat": true,
+        "source": "https://www.ckw.ch/_Resources/Persistent/c/1/e/2/c1e2af5084a75c2f871248248a6a73a103b03b9a/Preisinformation%20Stromprodukte%202026_Privat-und%20Gewerbekunden_sperrbaren%20Stromprodukt.pdf#page=1"
+      },
+      {
+        "name": "Netzzuschlag",
+        "ht": 2.3,
+        "nt": 2.3,
+        "vat": true,
+        "source": "https://www.ckw.ch/_Resources/Persistent/c/1/e/2/c1e2af5084a75c2f871248248a6a73a103b03b9a/Preisinformation%20Stromprodukte%202026_Privat-und%20Gewerbekunden_sperrbaren%20Stromprodukt.pdf#page=1"
+      },
+      {
+        "name": "Konzessionsabgabe an Gemeinde",
+        "ht": null,
+        "nt": null,
+        "vat": null,
+        "note": "Municipality-dependent, printed without a number (footnote 12, www.ckw.ch/konzessionsabgabe); keep null, never 0.",
+        "source": "https://www.ckw.ch/_Resources/Persistent/c/1/e/2/c1e2af5084a75c2f871248248a6a73a103b03b9a/Preisinformation%20Stromprodukte%202026_Privat-und%20Gewerbekunden_sperrbaren%20Stromprodukt.pdf#page=1"
+      }
+    ],
+    "products": [
+      {
+        "name": "CKW BudgetStrom",
+        "ht": 11.3,
+        "nt": 11.3,
+        "vat": true,
+        "kind": "heat_pump",
+        "source": "https://www.ckw.ch/_Resources/Persistent/c/1/e/2/c1e2af5084a75c2f871248248a6a73a103b03b9a/Preisinformation%20Stromprodukte%202026_Privat-und%20Gewerbekunden_sperrbaren%20Stromprodukt.pdf#page=1"
+      },
+      {
+        "name": "CKW ClassicStrom",
+        "ht": 12.0,
+        "nt": 12.0,
+        "vat": true,
+        "default": true,
+        "kind": "heat_pump",
+        "source": "https://www.ckw.ch/_Resources/Persistent/c/1/e/2/c1e2af5084a75c2f871248248a6a73a103b03b9a/Preisinformation%20Stromprodukte%202026_Privat-und%20Gewerbekunden_sperrbaren%20Stromprodukt.pdf#page=1 (footnote 3: Standard)"
+      },
+      {
+        "name": "CKW MeinRegioStrom",
+        "ht": 15.0,
+        "nt": 15.0,
+        "vat": true,
+        "kind": "heat_pump",
+        "source": "https://www.ckw.ch/_Resources/Persistent/c/1/e/2/c1e2af5084a75c2f871248248a6a73a103b03b9a/Preisinformation%20Stromprodukte%202026_Privat-und%20Gewerbekunden_sperrbaren%20Stromprodukt.pdf#page=1"
+      }
+    ],
+    "fixed_fees_left_out": "Leistungstarif CKW Netz ES CHF 0.50 per kW per month; Messentgelt Direktmessung CHF 5.15 per month (Wandler 18.60, virtuell 1.05); Blindenergie 4.50 Rp./kvarh only above 55 kVA connection power.",
+    "notes": "Energy prices are the same as the standard sheet; the 0,02 Rp./kWh efficiency amount is inside them (footnote 4), never add it. «Tarife gültig ab 1.1.2026».",
+    "supplier_rule": "bill_or_grid_assignment",
+    "supplier_localities": [
+      {
+        "name": "Reussbühl",
+        "partial": false
+      },
+      {
+        "name": "Littauerboden",
+        "partial": true
+      },
+      {
+        "name": "Littauerberg",
+        "partial": false
+      }
+    ]
+  },
+  {
+    "city": "Luzern",
+    "utility": "CKW (Centralschweizerische Kraftwerke AG)",
+    "customer_group": "Privat- und Gewerbekunden in der Grundversorgung mit einem dynamischen Tarif, Netzprodukt CKW Netz Home dynamic (< 50'000 kWh pro Jahr)",
+    "tariff_profile": "dynamic grid price (energy single tariff)",
+    "kind": "dynamic",
+    "eligibility": {
+      "annual_kwh_max": 49999,
+      "source_text": "CKW Netz Home dynamic < 50'000 kWh pro Jahr"
+    },
+    "supplier_area_source": "https://www.stadtluzern.ch/_docn/2222144/Atomausstieg_Stadt_Luzern._Lagebeurteilung.pdf#page=9",
+    "vat_included": false,
+    "vat_statement": "Sheet prints «exkl. 8,1%» and «inkl. 8,1%»; values below are exkl.",
+    "ht_window": "not applicable: grid price varies hourly",
+    "nt_window": "not applicable: grid price varies hourly",
+    "holidays": "not stated",
+    "components": [
+      {
+        "name": "Netznutzung Dynamischer Tarif (CKW Netz Home dynamic)",
+        "ht": null,
+        "nt": null,
+        "vat": true,
+        "kind": "dynamic",
+        "note": "Printed «dynamisch». Footnote 1: «Der dynamische Netztarif wird täglich mit einem variierenden Tarifprofil veröffentlicht, das auf der prognostizierten Netzbelastung basiert.» No fixed price exists: keep null, never a fixed or zero value.",
+        "source": "https://www.ckw.ch/_Resources/Persistent/c/8/a/a/c8aa65040b94b6d0b687142ef494f00707a0f75a/2026_Preisblaetter_Energieprodukte_dynamisch.pdf#page=1"
+      },
+      {
+        "name": "SDL Swissgrid",
+        "ht": 0.27,
+        "nt": 0.27,
+        "vat": true,
+        "source": "https://www.ckw.ch/_Resources/Persistent/c/8/a/a/c8aa65040b94b6d0b687142ef494f00707a0f75a/2026_Preisblaetter_Energieprodukte_dynamisch.pdf#page=1"
+      },
+      {
+        "name": "Stromreserve",
+        "ht": 0.41,
+        "nt": 0.41,
+        "vat": true,
+        "source": "https://www.ckw.ch/_Resources/Persistent/c/8/a/a/c8aa65040b94b6d0b687142ef494f00707a0f75a/2026_Preisblaetter_Energieprodukte_dynamisch.pdf#page=1"
+      },
+      {
+        "name": "Solidarisierte Kosten",
+        "ht": 0.05,
+        "nt": 0.05,
+        "vat": true,
+        "source": "https://www.ckw.ch/_Resources/Persistent/c/8/a/a/c8aa65040b94b6d0b687142ef494f00707a0f75a/2026_Preisblaetter_Energieprodukte_dynamisch.pdf#page=1"
+      },
+      {
+        "name": "Netzzuschlag",
+        "ht": 2.3,
+        "nt": 2.3,
+        "vat": true,
+        "source": "https://www.ckw.ch/_Resources/Persistent/c/8/a/a/c8aa65040b94b6d0b687142ef494f00707a0f75a/2026_Preisblaetter_Energieprodukte_dynamisch.pdf#page=1"
+      },
+      {
+        "name": "Konzessionsabgabe an Gemeinde",
+        "ht": null,
+        "nt": null,
+        "vat": null,
+        "note": "Municipality-dependent, printed without a number; keep null, never 0.",
+        "source": "https://www.ckw.ch/_Resources/Persistent/c/8/a/a/c8aa65040b94b6d0b687142ef494f00707a0f75a/2026_Preisblaetter_Energieprodukte_dynamisch.pdf#page=1 (footnote 12)"
+      }
+    ],
+    "products": [
+      {
+        "name": "CKW BudgetStrom",
+        "ht": 11.3,
+        "nt": 11.3,
+        "vat": true,
+        "source": "https://www.ckw.ch/_Resources/Persistent/c/8/a/a/c8aa65040b94b6d0b687142ef494f00707a0f75a/2026_Preisblaetter_Energieprodukte_dynamisch.pdf#page=1"
+      },
+      {
+        "name": "CKW ClassicStrom",
+        "ht": 12.0,
+        "nt": 12.0,
+        "vat": true,
+        "default": true,
+        "source": "https://www.ckw.ch/_Resources/Persistent/c/8/a/a/c8aa65040b94b6d0b687142ef494f00707a0f75a/2026_Preisblaetter_Energieprodukte_dynamisch.pdf#page=1"
+      },
+      {
+        "name": "CKW MeinRegioStrom",
+        "ht": 15.0,
+        "nt": 15.0,
+        "vat": true,
+        "source": "https://www.ckw.ch/_Resources/Persistent/c/8/a/a/c8aa65040b94b6d0b687142ef494f00707a0f75a/2026_Preisblaetter_Energieprodukte_dynamisch.pdf#page=1"
+      }
+    ],
+    "fixed_fees_left_out": "Leistungstarif CKW Netz Home dynamic CHF 1.00 per kW per month; Messentgelt Direktmessung CHF 5.15 per month (virtuell 1.05).",
+    "notes": "Not a fixed-price template: the grid price is published daily per hour (details www.ckw.ch/dynamic). The sheet prints «Tarife gültig ab 1.1.2026» (the coordinator's brief said 1.12.2026; the saved sheet and its text say 1.1.2026). Energy prices as the standard sheet; 0,02 Rp./kWh efficiency amount already inside them.",
+    "supplier_rule": "bill_or_grid_assignment",
+    "supplier_localities": [
+      {
+        "name": "Reussbühl",
+        "partial": false
+      },
+      {
+        "name": "Littauerboden",
+        "partial": true
+      },
+      {
+        "name": "Littauerberg",
+        "partial": false
+      }
+    ]
+  },
+  {
+    "city": "St. Gallen",
+    "utility": "St.Galler Stadtwerke (sgsw)",
+    "customer_group": "Haushalte & Kleingewerbe, Netztarif K (Jahresverbrauch weniger als 50'000 kWh), Doppeltarif",
+    "tariff_profile": "HT/NT",
+    "vat_included": false,
+    "vat_statement": "Both printed: «Preise exkl. MWST» and «Preise inkl. MWST»; values below are exkl. `vat` true where an inkl. value is printed (every line).",
+    "ht_window": "Mon-Fri 07:00-20:00; Sat 07:00-13:00",
+    "nt_window": "Mon-Fri 20:00-07:00; Saturday 13:00 to Monday 07:00",
+    "holidays": "not stated",
+    "window_source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_copy/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_copy_c.ocFile/2026%20Tarifblatt%20Netztarif%20K.pdf#page=1 (Tarifzeiten; «Die Tarifzeiten können aus technischen Gründen vorübergehend verschoben werden.»)",
+    "components": [
+      {
+        "name": "Netznutzung Arbeitspreis",
+        "ht": 10.7,
+        "nt": 8.8,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_copy/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_copy_c.ocFile/2026%20Tarifblatt%20Netztarif%20K.pdf#page=1 (inkl. 11,57 / 9,51)"
+      },
+      {
+        "name": "Systemdienstleistungen",
+        "ht": 0.27,
+        "nt": 0.27,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_13079/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_copy_c.ocFile/2026%20Tarifblatt%20Kosten%20Swissgrid.pdf#page=1 (inkl. 0,29)"
+      },
+      {
+        "name": "Stromreserve",
+        "ht": 0.41,
+        "nt": 0.41,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_13079/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_copy_c.ocFile/2026%20Tarifblatt%20Kosten%20Swissgrid.pdf#page=1 (inkl. 0,44)"
+      },
+      {
+        "name": "Solidarisierte Kosten",
+        "ht": 0.05,
+        "nt": 0.05,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_13079/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_copy_c.ocFile/2026%20Tarifblatt%20Kosten%20Swissgrid.pdf#page=1 (inkl. 0,05)"
+      },
+      {
+        "name": "Netzzuschlag",
+        "ht": 2.3,
+        "nt": 2.3,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_copy_/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_203907_835422521.ocFile/2026%20%C3%9Cbersicht%20Strompreise%20Tarif%20K%20Haushalt%20Kleingewerbe%20Doppeltarif.pdf#page=1 (inkl. 2,49)"
+      },
+      {
+        "name": "Abgabe Energiefonds der Stadt St.Gallen",
+        "ht": 0.88,
+        "nt": 0.88,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_184093473/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_188936.ocFile/2026%20Tarifblatt%20Abgaben%20Gemeindewesen.pdf#page=1 (inkl. 0,95)"
+      },
+      {
+        "name": "Nutzung des öffentlichen Grundes für die Stromdurchleitung",
+        "ht": 0.88,
+        "nt": 0.88,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_184093473/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_188936.ocFile/2026%20Tarifblatt%20Abgaben%20Gemeindewesen.pdf#page=1 (inkl. 0,95; overview sheet prints the sum «Abgaben an das Gemeinwesen 1,76»)"
+      }
+    ],
+    "products": [
+      {
+        "name": "St.Galler Strom Basis",
+        "ht": 15.0,
+        "nt": 11.1,
+        "vat": true,
+        "note": "printed «15,0 Rp.» / «11,1 Rp.» (Stromprodukte, < 50 MWh/a); overview sheet «15,00» / «11,10»",
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_1235363722/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_138731.ocFile/2026%20%C3%9Cbersicht%20Stromprodukte.pdf#page=1"
+      },
+      {
+        "name": "St.Galler Strom Öko",
+        "ht": 16.9,
+        "nt": 13.0,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_1235363722/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_138731.ocFile/2026%20%C3%9Cbersicht%20Stromprodukte.pdf#page=1"
+      },
+      {
+        "name": "St.Galler Strom Öko Plus",
+        "ht": 18.8,
+        "nt": 14.9,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_1235363722/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_138731.ocFile/2026%20%C3%9Cbersicht%20Stromprodukte.pdf#page=1"
+      },
+      {
+        "name": "St.Galler Strom Grau",
+        "ht": 14.5,
+        "nt": 10.6,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_1235363722/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_138731.ocFile/2026%20%C3%9Cbersicht%20Stromprodukte.pdf#page=1"
+      }
+    ],
+    "fixed_fees_left_out": "Grundpreis Netznutzung CHF 3.00 per month per Zähler; Grundpreis Messwesen CHF 8.60 per month per Zähler (Messtarif D).",
+    "notes": "Values confirmed by Codex review. Published totals exkl. MWST: Basis 30,49 / 24,69; Öko 32,39 / 26,59; Öko Plus 34,29 / 28,49; Grau 29,99 / 24,19 Rp./kWh (overview Doppeltarif). The sheets name no default product. Products can be changed at each month end with one month notice. Doppeltarif billing «sofern die installationstechnischen Voraussetzungen gegeben sind». No heat pump tariff among the 2026 documents listed on https://www.sgsw.ch/home/strom/tarife.html."
+  },
+  {
+    "city": "St. Gallen",
+    "utility": "St.Galler Stadtwerke (sgsw)",
+    "customer_group": "Haushalte & Kleingewerbe, Netztarif K (weniger als 50'000 kWh/Jahr), Einfachtarif",
+    "tariff_profile": "single tariff",
+    "vat_included": false,
+    "vat_statement": "Both printed (exkl. / inkl. MWST); values below are exkl.; `vat` true for every line.",
+    "ht_window": "single tariff",
+    "nt_window": "single tariff",
+    "holidays": "not stated",
+    "components": [
+      {
+        "name": "Netznutzung Arbeitspreis",
+        "ht": 10.1,
+        "nt": 10.1,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_copy/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_copy_c.ocFile/2026%20Tarifblatt%20Netztarif%20K.pdf#page=1 (inkl. 10,92)"
+      },
+      {
+        "name": "Systemdienstleistungen",
+        "ht": 0.27,
+        "nt": 0.27,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_13079/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_copy_c.ocFile/2026%20Tarifblatt%20Kosten%20Swissgrid.pdf#page=1"
+      },
+      {
+        "name": "Stromreserve",
+        "ht": 0.41,
+        "nt": 0.41,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_13079/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_copy_c.ocFile/2026%20Tarifblatt%20Kosten%20Swissgrid.pdf#page=1"
+      },
+      {
+        "name": "Solidarisierte Kosten",
+        "ht": 0.05,
+        "nt": 0.05,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_13079/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_copy_c.ocFile/2026%20Tarifblatt%20Kosten%20Swissgrid.pdf#page=1"
+      },
+      {
+        "name": "Netzzuschlag",
+        "ht": 2.3,
+        "nt": 2.3,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_copy_/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_203907_835422521.ocFile/2026%20%C3%9Cbersicht%20Strompreise%20Tarif%20K%20Haushalt%20Kleingewerbe%20Doppeltarif.pdf#page=1 (same federal value; the Einfachtarif overview sheet was not opened)"
+      },
+      {
+        "name": "Abgabe Energiefonds der Stadt St.Gallen",
+        "ht": 0.88,
+        "nt": 0.88,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_184093473/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_188936.ocFile/2026%20Tarifblatt%20Abgaben%20Gemeindewesen.pdf#page=1"
+      },
+      {
+        "name": "Nutzung des öffentlichen Grundes für die Stromdurchleitung",
+        "ht": 0.88,
+        "nt": 0.88,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_184093473/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_188936.ocFile/2026%20Tarifblatt%20Abgaben%20Gemeindewesen.pdf#page=1"
+      }
+    ],
+    "products": [
+      {
+        "name": "St.Galler Strom Basis",
+        "ht": 13.5,
+        "nt": 13.5,
+        "vat": true,
+        "note": "Net 13,5 kept. The Einfachtarif overview brochure prints gross 14,90 (total 30,99) beside net 13,50, which does not match 13,50 × 1.081; the Stromprodukte sheet prints the consistent gross 14,59. Use the net value only.",
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_1235363722/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_138731.ocFile/2026%20%C3%9Cbersicht%20Stromprodukte.pdf#page=1 (Einfachtarif, < 50 MWh/a)"
+      },
+      {
+        "name": "St.Galler Strom Öko",
+        "ht": 15.4,
+        "nt": 15.4,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_1235363722/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_138731.ocFile/2026%20%C3%9Cbersicht%20Stromprodukte.pdf#page=1"
+      },
+      {
+        "name": "St.Galler Strom Öko Plus",
+        "ht": 17.3,
+        "nt": 17.3,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_1235363722/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_138731.ocFile/2026%20%C3%9Cbersicht%20Stromprodukte.pdf#page=1"
+      },
+      {
+        "name": "St.Galler Strom Grau",
+        "ht": 13.0,
+        "nt": 13.0,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_1235363722/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_138731.ocFile/2026%20%C3%9Cbersicht%20Stromprodukte.pdf#page=1"
+      }
+    ],
+    "fixed_fees_left_out": "Grundpreis Netznutzung CHF 3.00 per month per Zähler (Netztarif K); Grundpreis Messwesen CHF 8.60 per month (Messtarif D, from the Doppeltarif overview).",
+    "notes": "Values confirmed by Codex review. Product choice as Doppeltarif."
+  },
+  {
+    "city": "St. Gallen",
+    "utility": "St.Galler Stadtwerke (sgsw)",
+    "customer_group": "Netztarif U (unterbrechbare Netznutzung in Niederspannung), Jahresverbrauch < 50 MWh",
+    "tariff_profile": "HT/NT (both grid prices 9.10), interruptible",
+    "eligibility": {
+      "annual_kwh_max": 49999,
+      "appliance_types": [
+        "fixed_appliance"
+      ],
+      "own_meter_circuit": true,
+      "interruptible": true,
+      "interruptible_hours_max": null,
+      "network_level": "low_voltage",
+      "scope": "installation",
+      "source_text": "Tarif U für die unterbrechbare Netznutzung in Niederspannung für fest angeschlossene Anlagen oder Geräte mit einem eigenen Zählerstromkreis (Art. 5 Abs. 1 lit. b); Abgabe elektrischer Energie in Niederspannung für fest angeschlossene Anlagen oder Geräte, sofern die Belieferung zeitweise unterbrochen werden kann."
+    },
+    "vat_included": false,
+    "vat_statement": "U sheet prints «Preise exkl. MWST» and «Preise inkl. MWST»; values below are exkl.; `vat` true (inkl. values printed for every line used).",
+    "ht_window": "Mon-Fri 07:00-20:00; Sat 07:00-13:00",
+    "nt_window": "Mon-Fri 20:00-07:00; Saturday 13:00 to Monday 07:00",
+    "holidays": "not stated",
+    "window_source": "https://www.sgsw.ch/home/strom/geschaeftskunden/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_149304175/AccordionPar/sgsw_downloadlist_619349626/DownloadListPar/sgsw_download_167608.ocFile/2026%20Tarifblatt%20Netztarif%20U.pdf#page=1 (Tarifzeiten; «Die Tarifzeiten können aus technischen Gründen vorübergehend verschoben werden.»)",
+    "components": [
+      {
+        "name": "Netznutzung Arbeitspreis Tarif U (< 50 MWh)",
+        "ht": 9.1,
+        "nt": 9.1,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/geschaeftskunden/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_149304175/AccordionPar/sgsw_downloadlist_619349626/DownloadListPar/sgsw_download_167608.ocFile/2026%20Tarifblatt%20Netztarif%20U.pdf#page=1 (inkl. 9,84 / 9,84); law https://st.gallen.tlex.ch/api/de/versions/899/pdf_file#page=3 (Art. 7 Abs. 1)"
+      },
+      {
+        "name": "Systemdienstleistungen",
+        "ht": 0.27,
+        "nt": 0.27,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_13079/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_copy_c.ocFile/2026%20Tarifblatt%20Kosten%20Swissgrid.pdf#page=1"
+      },
+      {
+        "name": "Stromreserve",
+        "ht": 0.41,
+        "nt": 0.41,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_13079/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_copy_c.ocFile/2026%20Tarifblatt%20Kosten%20Swissgrid.pdf#page=1"
+      },
+      {
+        "name": "Solidarisierte Kosten",
+        "ht": 0.05,
+        "nt": 0.05,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_13079/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_copy_c.ocFile/2026%20Tarifblatt%20Kosten%20Swissgrid.pdf#page=1"
+      },
+      {
+        "name": "Netzzuschlag",
+        "ht": 2.3,
+        "nt": 2.3,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_copy_/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_203907_835422521.ocFile/2026%20%C3%9Cbersicht%20Strompreise%20Tarif%20K%20Haushalt%20Kleingewerbe%20Doppeltarif.pdf#page=1 (federal value; not printed on the U sheet)"
+      },
+      {
+        "name": "Abgabe Energiefonds der Stadt St.Gallen",
+        "ht": 0.88,
+        "nt": 0.88,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_184093473/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_188936.ocFile/2026%20Tarifblatt%20Abgaben%20Gemeindewesen.pdf#page=1"
+      },
+      {
+        "name": "Nutzung des öffentlichen Grundes für die Stromdurchleitung",
+        "ht": 0.88,
+        "nt": 0.88,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_184093473/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_188936.ocFile/2026%20Tarifblatt%20Abgaben%20Gemeindewesen.pdf#page=1"
+      }
+    ],
+    "products": [
+      {
+        "name": "St.Galler Strom Basis",
+        "ht": 15.0,
+        "nt": 11.1,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_1235363722/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_138731.ocFile/2026%20%C3%9Cbersicht%20Stromprodukte.pdf#page=1 (Doppeltarif, < 50 MWh/a)"
+      },
+      {
+        "name": "St.Galler Strom Öko",
+        "ht": 16.9,
+        "nt": 13.0,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_1235363722/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_138731.ocFile/2026%20%C3%9Cbersicht%20Stromprodukte.pdf#page=1"
+      },
+      {
+        "name": "St.Galler Strom Öko Plus",
+        "ht": 18.8,
+        "nt": 14.9,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_1235363722/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_138731.ocFile/2026%20%C3%9Cbersicht%20Stromprodukte.pdf#page=1"
+      },
+      {
+        "name": "St.Galler Strom Grau",
+        "ht": 14.5,
+        "nt": 10.6,
+        "vat": true,
+        "source": "https://www.sgsw.ch/home/strom/tarife/_jcr_content/Par/sgsw_accordion_list_/AccordionListPar/sgsw_accordion_1235363722/AccordionPar/sgsw_downloadlist/DownloadListPar/sgsw_download_138731.ocFile/2026%20%C3%9Cbersicht%20Stromprodukte.pdf#page=1"
+      }
+    ],
+    "fixed_fees_left_out": "Grundpreis Netznutzung Tarif U CHF 3.00 per month and Zähler (< 50 MWh); Blindenergie 3,70 / 2,78 Rp./kVarh beyond the free quota of 42.6 % of active energy; metering fee not on the U sheet.",
+    "notes": "Conditional profile for a separately metered, interruptible installation; not a cheaper variant every household can choose. The U sheet measures HT and NT separately («Die Energiebezüge werden getrennt nach Hoch- und Niedertarif gemessen»), so the Doppeltarif energy prices of the Stromprodukte sheet apply («Jedem mengenabgestuften Kundensegment stehen alle vier Stromprodukte zur Auswahl»). The sheet states no interruption hours. Abgaben, Swissgrid costs and Netzzuschlag come from the general sgsw sheets. interruptible_hours_max null: neither the U sheet nor the law states interruption hours."
+  },
+  {
+    "city": "Lugano",
+    "utility": "AIL SA (Aziende Industriali di Lugano)",
+    "customer_group": "Casa & PMI 24h (segment 50MWHs-PRI, households below 50 MWh/year)",
+    "tariff_profile": "single tariff (24h)",
+    "tariff_codes": {
+      "base": "ELE-F1.B.24.TIM",
+      "tiacqua": "ELE-F1.B.24.TIA"
+    },
+    "vat_included": false,
+    "vat_statement": "Per-row VAT column in AIL's tariff tables: 8.1 % on every row except Fondo cantonale per le energie rinnovabili (FER) 0.0 %. Letter: «I prezzi riportati sono da considerarsi IVA esclusa».",
+    "ht_window": "single tariff",
+    "nt_window": "single tariff",
+    "holidays": "not stated",
+    "components": [
+      {
+        "name": "Tariffa trasporto (Utilizzo rete)",
+        "ht": 7.1,
+        "nt": 7.1,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.24.TIA&period=2026 (Utilizzo rete); same in ELE-F1.B.24.TIM"
+      },
+      {
+        "name": "Tassa prestazioni di sistema generale Swissgrid",
+        "ht": 0.27,
+        "nt": 0.27,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.24.TIA&period=2026 (Tasse)"
+      },
+      {
+        "name": "Costi solidali (0.04 potenziamento rete + 0.01 aiuti transitori industria siderurgica)",
+        "ht": 0.05,
+        "nt": 0.05,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.24.TIA&period=2026"
+      },
+      {
+        "name": "Contributo federale per le energie rinnovabili",
+        "ht": 2.2,
+        "nt": 2.2,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.24.TIA&period=2026"
+      },
+      {
+        "name": "Risanamento ecologico degli impianti idroelettrici esistenti",
+        "ht": 0.1,
+        "nt": 0.1,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.24.TIA&period=2026"
+      },
+      {
+        "name": "Tassa per l'utilizzo del demanio pubblico (primi 8 GWh/anno; oltre 0.00)",
+        "ht": 1.02,
+        "nt": 1.02,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.24.TIA&period=2026"
+      },
+      {
+        "name": "Fondo cantonale per le energie rinnovabili (FER) (primi 500 MWh/anno; oltre 0.00)",
+        "ht": 1.2,
+        "nt": 1.2,
+        "vat": false,
+        "vat_rate": 0.0,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.24.TIA&period=2026 (VAT column 0.0 %)"
+      },
+      {
+        "name": "Riserva di energia elettrica",
+        "ht": 0.41,
+        "nt": 0.41,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.24.TIA&period=2026"
+      }
+    ],
+    "products": [
+      {
+        "name": "Casa & PMI 24h (base, «vettori determinati da AIL»)",
+        "tariff_code": "ELE-F1.B.24.TIM",
+        "ht": 8.35,
+        "nt": 8.35,
+        "vat": true,
+        "note": "Published TOTALE 20.70 CHF/100kWh.",
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.24.TIM&period=2026"
+      },
+      {
+        "name": "Casa & PMI 24h tìacqua",
+        "tariff_code": "ELE-F1.B.24.TIA",
+        "ht": 8.35,
+        "nt": 8.35,
+        "supplement": 0.6,
+        "supplement_name": "Tìacqua (Prodotti sostenibili)",
+        "vat": true,
+        "note": "Published TOTALE 21.30 CHF/100kWh.",
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.24.TIA&period=2026"
+      }
+    ],
+    "fixed_fees_left_out": "Tassa di potenza installata CHF 4.50 per A per year; Tariffa di misurazione Standard (diretto) CHF 5.00 per contatore per month (same tables).",
+    "notes": "Product inventory: https://www.ail.ch/servlettariffe?choice=tariffa&settore=ELE&segm=50MWHs-PRI&period=2026 (24h, giorno-notte, flessibilità, dinamica, each as base TIM and tìacqua TIA, plus temporanei & forfait). A 24h customer never gets the night price. Prices are printed in CHF/100kWh, equal to Rp./kWh. Tìnatura (2.5 cts/kWh) and Tìsole (4 cts/kWh) are extra subscriptions of a chosen energy quantity (https://www.ail.ch/privati/elettricita/prodotti/ecoprodotti.html); the page does not say they replace Tìacqua or apply to the whole consumption; not templates. The 2026 letter also lists Casa Plus (tassa di potenza 5.50 CHF/A/anno, same per-kWh prices); Casa Plus is not in the 50MWHs-PRI selector.",
+    "eligibility": {
+      "annual_kwh_max": 49999,
+      "segment": "50MWHs-PRI",
+      "source_text": "segm=50MWHs-PRI"
+    }
+  },
+  {
+    "city": "Lugano",
+    "utility": "AIL SA (Aziende Industriali di Lugano)",
+    "customer_group": "Casa & PMI giorno-notte (segment 50MWHs-PRI)",
+    "tariff_profile": "diurna / notturna",
+    "tariff_codes": {
+      "base": "ELE-F1.B.12.TIM",
+      "tiacqua": "ELE-F1.B.12.TIA"
+    },
+    "eligibility": {
+      "annual_kwh_max": 49999,
+      "segment": "50MWHs-PRI",
+      "double_tariff_right": true,
+      "appliance_types": [
+        "storage_heating",
+        "heat_pump",
+        "storage_boiler",
+        "air_conditioning_heating",
+        "ev_charger"
+      ],
+      "scope": "household",
+      "source_text": "Per impianti di riscaldamento elettrico ad accumulazione autorizzati o altri apparecchi calorici che danno diritto alle doppie tariffe (utilizzo rete e fornitura energia). Condizioni Generali, Allegato 2: Pompa di Calore e/o Boiler pompa di calore, diritto alla doppia tariffa Casa&PMI: sì."
+    },
+    "vat_included": false,
+    "vat_statement": "Per-row VAT column: 8.1 % on every row except FER 0.0 %.",
+    "ht_window": "Diurna 06:00-22:00 (every day; no weekday rule printed)",
+    "nt_window": "Notturna 22:00-06:00",
+    "holidays": "not stated",
+    "window_source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.12.TIA&period=2026 (rows «Diurna (06:00 - 22:00)», «Notturna (22:00 - 06:00)»)",
+    "components": [
+      {
+        "name": "Tariffa trasporto (Utilizzo rete)",
+        "ht": 7.1,
+        "nt": 6.45,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.12.TIA&period=2026; same in ELE-F1.B.12.TIM"
+      },
+      {
+        "name": "Tassa prestazioni di sistema generale Swissgrid",
+        "ht": 0.27,
+        "nt": 0.27,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.12.TIA&period=2026"
+      },
+      {
+        "name": "Costi solidali",
+        "ht": 0.05,
+        "nt": 0.05,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.12.TIA&period=2026"
+      },
+      {
+        "name": "Contributo federale per le energie rinnovabili",
+        "ht": 2.2,
+        "nt": 2.2,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.12.TIA&period=2026"
+      },
+      {
+        "name": "Risanamento ecologico degli impianti idroelettrici esistenti",
+        "ht": 0.1,
+        "nt": 0.1,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.12.TIA&period=2026"
+      },
+      {
+        "name": "Tassa per l'utilizzo del demanio pubblico (primi 8 GWh/anno; oltre 0.00)",
+        "ht": 1.02,
+        "nt": 1.02,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.12.TIA&period=2026"
+      },
+      {
+        "name": "Fondo cantonale per le energie rinnovabili (FER) (primi 500 MWh/anno; oltre 0.00)",
+        "ht": 1.2,
+        "nt": 1.2,
+        "vat": false,
+        "vat_rate": 0.0,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.12.TIA&period=2026 (VAT column 0.0 %)"
+      },
+      {
+        "name": "Riserva di energia elettrica",
+        "ht": 0.41,
+        "nt": 0.41,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.12.TIA&period=2026"
+      }
+    ],
+    "products": [
+      {
+        "name": "Casa & PMI giorno-notte (base)",
+        "tariff_code": "ELE-F1.B.12.TIM",
+        "ht": 8.35,
+        "nt": 7.4,
+        "vat": true,
+        "note": "Published TOTALE 20.70 / 19.10 CHF/100kWh.",
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.12.TIM&period=2026"
+      },
+      {
+        "name": "Casa & PMI giorno-notte tìacqua",
+        "tariff_code": "ELE-F1.B.12.TIA",
+        "ht": 8.35,
+        "nt": 7.4,
+        "supplement": 0.6,
+        "supplement_name": "Tìacqua (Prodotti sostenibili)",
+        "vat": true,
+        "note": "Published TOTALE 21.30 / 19.70 CHF/100kWh.",
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.12.TIA&period=2026"
+      }
+    ],
+    "fixed_fees_left_out": "Tassa di potenza installata CHF 4.50 per A per year; misurazione Standard (diretto) CHF 5.00 per contatore per month.",
+    "notes": "The night price requires the right to the double tariff (eligibility above). The dynamic variant Casa & PMI dinamica follows as its own profile."
+  },
+  {
+    "city": "Lugano",
+    "utility": "AIL SA (Aziende Industriali di Lugano)",
+    "customer_group": "Casa & PMI dinamica (segment 50MWHs-PRI)",
+    "tariff_profile": "dynamic (four daily bands)",
+    "kind": "dynamic",
+    "tariff_codes": {
+      "base": "ELE-F1.D.12.TIM",
+      "tiacqua": "ELE-F1.D.12.TIA"
+    },
+    "eligibility": {
+      "annual_kwh_max": 49999,
+      "segment": "50MWHs-PRI",
+      "requires_category": "Casa & PMI Giorno-Notte",
+      "double_tariff_right": true,
+      "smart_meter": true,
+      "excludes_local_electricity_community": true,
+      "excludes_self_consumption_group": true,
+      "min_term_months": 12,
+      "source_text": "Per Cliente s'intende un Consumatore fisso finale che rientra nella categoria \"Casa & PMI Giorno-Notte\" con consumo annuo inferiore ai 50 MWh. ... contatore intelligente (smart meter) con comunicazione funzionante. ... non è compatibile con la partecipazione a una Comunità locale di energia elettrica (CLE). ... la prima volta dopo 12 mesi dall'attivazione.",
+      "source": "https://www.ail.ch/dam/jcr:5aa79d5a-1b44-4011-8efd-31b6f60d72d1/Condizioni%20applicabili%20alla%20Tariffa%20dinamica.pdf"
+    },
+    "vat_included": false,
+    "vat_statement": "Per-row VAT column: 8.1 % on every row except FER 0.0 %.",
+    "time_bands": [
+      {
+        "band": "Mattutina",
+        "from": "06:00",
+        "to": "10:00"
+      },
+      {
+        "band": "Solare",
+        "from": "10:00",
+        "to": "17:00"
+      },
+      {
+        "band": "Serale",
+        "from": "17:00",
+        "to": "22:00"
+      },
+      {
+        "band": "Notturna",
+        "from": "22:00",
+        "to": "06:00"
+      }
+    ],
+    "ht_window": "not applicable: four daily bands with daily prices",
+    "nt_window": "not applicable: four daily bands with daily prices",
+    "holidays": "not stated",
+    "window_source": "https://www.ail.ch/dam/jcr:5aa79d5a-1b44-4011-8efd-31b6f60d72d1/Condizioni%20applicabili%20alla%20Tariffa%20dinamica.pdf#page=1 (section 5: mattutina 6:00-10:00, solare 10:00-17:00, serale 17:00-22:00, notturna 22:00-6:00)",
+    "components": [
+      {
+        "name": "Tariffa trasporto (Utilizzo rete), dynamic",
+        "ht": null,
+        "nt": null,
+        "vat": true,
+        "vat_rate": 8.1,
+        "kind": "dynamic",
+        "published_limits": [
+          {
+            "band": "Mattutina",
+            "from": "06:00",
+            "to": "10:00",
+            "min": 7.1,
+            "max": 12.1
+          },
+          {
+            "band": "Solare",
+            "from": "10:00",
+            "to": "17:00",
+            "min": 2.1,
+            "max": 7.1
+          },
+          {
+            "band": "Serale",
+            "from": "17:00",
+            "to": "22:00",
+            "min": 7.1,
+            "max": 12.1
+          },
+          {
+            "band": "Notturna",
+            "from": "22:00",
+            "to": "06:00",
+            "min": 1.45,
+            "max": 6.45
+          }
+        ],
+        "note": "No fixed price: AIL publishes the price per band each day by 18:00 for the next day. The minima and maxima are limits, not prices.",
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.D.12.TIA&period=2026; same in ELE-F1.D.12.TIM; conditions https://www.ail.ch/dam/jcr:5aa79d5a-1b44-4011-8efd-31b6f60d72d1/Condizioni%20applicabili%20alla%20Tariffa%20dinamica.pdf#page=1 (section 5)"
+      },
+      {
+        "name": "Tassa prestazioni di sistema generale Swissgrid",
+        "ht": 0.27,
+        "nt": 0.27,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.D.12.TIA&period=2026; same in ELE-F1.D.12.TIM"
+      },
+      {
+        "name": "Costi solidali",
+        "ht": 0.05,
+        "nt": 0.05,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.D.12.TIA&period=2026; same in ELE-F1.D.12.TIM"
+      },
+      {
+        "name": "Contributo federale per le energie rinnovabili",
+        "ht": 2.2,
+        "nt": 2.2,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.D.12.TIA&period=2026; same in ELE-F1.D.12.TIM"
+      },
+      {
+        "name": "Risanamento ecologico degli impianti idroelettrici esistenti",
+        "ht": 0.1,
+        "nt": 0.1,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.D.12.TIA&period=2026; same in ELE-F1.D.12.TIM"
+      },
+      {
+        "name": "Tassa per l'utilizzo del demanio pubblico (primi 8 GWh/anno; oltre 0.00)",
+        "ht": 1.02,
+        "nt": 1.02,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.D.12.TIA&period=2026; same in ELE-F1.D.12.TIM"
+      },
+      {
+        "name": "Fondo cantonale per le energie rinnovabili (FER) (primi 500 MWh/anno; oltre 0.00)",
+        "ht": 1.2,
+        "nt": 1.2,
+        "vat": false,
+        "vat_rate": 0.0,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.D.12.TIA&period=2026; same in ELE-F1.D.12.TIM"
+      },
+      {
+        "name": "Riserva di energia elettrica",
+        "ht": 0.41,
+        "nt": 0.41,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.D.12.TIA&period=2026; same in ELE-F1.D.12.TIM"
+      }
+    ],
+    "products": [
+      {
+        "name": "Casa & PMI dinamica (base)",
+        "tariff_code": "ELE-F1.D.12.TIM",
+        "kind": "dynamic",
+        "ht": null,
+        "nt": null,
+        "vat": true,
+        "published_limits": [
+          {
+            "band": "Mattutina",
+            "from": "06:00",
+            "to": "10:00",
+            "min": 8.35,
+            "max": 13.35
+          },
+          {
+            "band": "Solare",
+            "from": "10:00",
+            "to": "17:00",
+            "min": 3.35,
+            "max": 8.35
+          },
+          {
+            "band": "Serale",
+            "from": "17:00",
+            "to": "22:00",
+            "min": 8.35,
+            "max": 13.35
+          },
+          {
+            "band": "Notturna",
+            "from": "22:00",
+            "to": "06:00",
+            "min": 2.4,
+            "max": 7.4
+          }
+        ],
+        "note": "Energy price per band published daily by 18:00 for the next day; minima and maxima are limits, not prices. Keep null.",
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.D.12.TIM&period=2026"
+      },
+      {
+        "name": "Casa & PMI dinamica tìacqua",
+        "tariff_code": "ELE-F1.D.12.TIA",
+        "kind": "dynamic",
+        "ht": null,
+        "nt": null,
+        "supplement": 0.6,
+        "supplement_name": "Tìacqua (Prodotti sostenibili)",
+        "vat": true,
+        "published_limits": [
+          {
+            "band": "Mattutina",
+            "from": "06:00",
+            "to": "10:00",
+            "min": 8.35,
+            "max": 13.35
+          },
+          {
+            "band": "Solare",
+            "from": "10:00",
+            "to": "17:00",
+            "min": 3.35,
+            "max": 8.35
+          },
+          {
+            "band": "Serale",
+            "from": "17:00",
+            "to": "22:00",
+            "min": 8.35,
+            "max": 13.35
+          },
+          {
+            "band": "Notturna",
+            "from": "22:00",
+            "to": "06:00",
+            "min": 2.4,
+            "max": 7.4
+          }
+        ],
+        "note": "Energy price per band published daily; keep null. The Tìacqua supplement 0.60 is fixed.",
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.D.12.TIA&period=2026"
+      }
+    ],
+    "fixed_fees_left_out": "Tassa di potenza installata CHF 4.50 per A per year; misurazione Standard (diretto) CHF 5.00 per contatore per month (same tables).",
+    "notes": "Product inventory: https://www.ail.ch/servlettariffe?choice=tariffa&settore=ELE&segm=50MWHs-PRI&period=2026. The published tables carry no TOTALE row. Start of the tariff at the earliest at the next quarter after the request; notice to the next quarter."
+  },
+  {
+    "city": "Lugano",
+    "utility": "AIL SA (Aziende Industriali di Lugano)",
+    "customer_group": "Casa & PMI flessibilità (segment 50MWHs-PRI)",
+    "tariff_profile": "diurna / notturna",
+    "tariff_codes": {
+      "base": "ELE-F1.B.12.TIMF",
+      "tiacqua": "ELE-F1.B.12.TIAF"
+    },
+    "eligibility": {
+      "annual_kwh_max": 49999,
+      "segment": "50MWHs-PRI",
+      "product_page_annual_kwh_max": 99999,
+      "appliance_types": [
+        "heat_pump",
+        "ev_charger",
+        "electric_boiler"
+      ],
+      "interruptible": true,
+      "interruption_max_block_hours": 2,
+      "interruptible_hours_max": null,
+      "control": "smart_grid_interface",
+      "source_text": "Per impianti quali: pompe di calore, colonnine di ricarica auto elettriche o altri apparecchi che ricevono il diritto alla tariffa flessibilità. Product page: Solo clienti AIL con consumi inferiori ai 100 MWh all'anno; per brevi periodi di una, massimo due ore (ore di punta).",
+      "source": "https://www.ail.ch/privati/elettricita/prodotti/tariffa-flessibilita.html"
+    },
+    "vat_included": false,
+    "vat_statement": "Per-row VAT column: 8.1 % on every row except FER 0.0 %.",
+    "ht_window": "Diurna 06:00-22:00",
+    "nt_window": "Notturna 22:00-06:00",
+    "holidays": "not stated",
+    "window_source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.12.TIAF&period=2026",
+    "components": [
+      {
+        "name": "Tariffa trasporto (Utilizzo rete)",
+        "ht": 6.1,
+        "nt": 6.45,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.12.TIAF&period=2026; same in ELE-F1.B.12.TIMF"
+      },
+      {
+        "name": "Tassa prestazioni di sistema generale Swissgrid",
+        "ht": 0.27,
+        "nt": 0.27,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.12.TIAF&period=2026"
+      },
+      {
+        "name": "Costi solidali",
+        "ht": 0.05,
+        "nt": 0.05,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.12.TIAF&period=2026"
+      },
+      {
+        "name": "Contributo federale per le energie rinnovabili",
+        "ht": 2.2,
+        "nt": 2.2,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.12.TIAF&period=2026"
+      },
+      {
+        "name": "Risanamento ecologico degli impianti idroelettrici esistenti",
+        "ht": 0.1,
+        "nt": 0.1,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.12.TIAF&period=2026"
+      },
+      {
+        "name": "Tassa per l'utilizzo del demanio pubblico (primi 8 GWh/anno; oltre 0.00)",
+        "ht": 1.02,
+        "nt": 1.02,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.12.TIAF&period=2026"
+      },
+      {
+        "name": "Fondo cantonale per le energie rinnovabili (FER) (primi 500 MWh/anno; oltre 0.00)",
+        "ht": 1.2,
+        "nt": 1.2,
+        "vat": false,
+        "vat_rate": 0.0,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.12.TIAF&period=2026 (VAT column 0.0 %)"
+      },
+      {
+        "name": "Riserva di energia elettrica",
+        "ht": 0.41,
+        "nt": 0.41,
+        "vat": true,
+        "vat_rate": 8.1,
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.12.TIAF&period=2026"
+      }
+    ],
+    "products": [
+      {
+        "name": "Casa & PMI flessibilità (base)",
+        "tariff_code": "ELE-F1.B.12.TIMF",
+        "ht": 8.35,
+        "nt": 7.4,
+        "vat": true,
+        "kind": "heat_pump_eligible",
+        "note": "Published TOTALE 19.70 / 19.10 CHF/100kWh.",
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.12.TIMF&period=2026"
+      },
+      {
+        "name": "Casa & PMI flessibilità tìacqua",
+        "tariff_code": "ELE-F1.B.12.TIAF",
+        "ht": 8.35,
+        "nt": 7.4,
+        "supplement": 0.6,
+        "supplement_name": "Tìacqua (Prodotti sostenibili)",
+        "vat": true,
+        "kind": "heat_pump_eligible",
+        "note": "Published TOTALE 20.30 / 19.70 CHF/100kWh.",
+        "source": "https://www.ail.ch/privati/elettricita/servizi/tariffe/content/0.html?ajax=true&tariffa=ELE-F1.B.12.TIAF&period=2026"
+      }
+    ],
+    "fixed_fees_left_out": "Tassa di potenza installata CHF 4.50 per A per year; misurazione Standard (diretto) CHF 5.00 per contatore per month.",
+    "notes": "Compared with giorno-notte only the daytime grid price differs (6.10 instead of 7.10)."
+  },
+  {
+    "city": "Biel/Bienne",
+    "utility": "ESB (Energie Service Biel/Bienne)",
+    "customer_group": "Classique (Haushalte und Gewerbebetriebe bis 50'000 kWh/Jahr; Basistarif)",
+    "tariff_profile": "single tariff",
+    "vat_included": false,
+    "vat_statement": "«Mehrwertsteuer: alle Preise exkl. MwSt.» (Classique sheet); «alle Tarife, Preise und Gebühren exkl. MwSt.» (Tarif- und Preisblatt). No component is marked VAT-exempt; `vat` true by this general statement.",
+    "ht_window": "single tariff",
+    "nt_window": "single tariff",
+    "holidays": "not stated",
+    "components": [
+      {
+        "name": "Netznutzung Tarif",
+        "ht": 8.3,
+        "nt": 8.3,
+        "vat": true,
+        "source": "https://www.esb.ch/system/files/2026-04/d_01_2026_preisblaetter_strom_classique.pdf#page=2; https://www.esb.ch/system/files/2026-04/strompreise_2026_de.pdf#page=1 (Netz Niederspannung, Classique)"
+      },
+      {
+        "name": "Systemdienstleistungen Swissgrid",
+        "ht": 0.27,
+        "nt": 0.27,
+        "vat": true,
+        "source": "https://www.esb.ch/system/files/2026-04/d_01_2026_preisblaetter_strom_classique.pdf#page=2"
+      },
+      {
+        "name": "Winterstromreserve",
+        "ht": 0.41,
+        "nt": 0.41,
+        "vat": true,
+        "source": "https://www.esb.ch/system/files/2026-04/d_01_2026_preisblaetter_strom_classique.pdf#page=2"
+      },
+      {
+        "name": "Übertragungsnetz (Tarifzuschlag für solidarisierte Kosten)",
+        "ht": 0.05,
+        "nt": 0.05,
+        "vat": true,
+        "source": "https://www.esb.ch/system/files/2026-04/d_01_2026_preisblaetter_strom_classique.pdf#page=2; footnote 6 in strompreise_2026_de.pdf page 1"
+      },
+      {
+        "name": "Eidgenössische Abgabe: Gesetzliche Förderabgabe (Netzzuschlag)",
+        "ht": 2.3,
+        "nt": 2.3,
+        "vat": true,
+        "source": "https://www.esb.ch/system/files/2026-04/d_01_2026_preisblaetter_strom_classique.pdf#page=2"
+      },
+      {
+        "name": "Abgabe an das Gemeinwesen: Öffentliche Beleuchtung und Stadt Biel",
+        "ht": 1.9,
+        "nt": 1.9,
+        "vat": true,
+        "source": "https://www.esb.ch/system/files/2026-04/d_01_2026_preisblaetter_strom_classique.pdf#page=2"
+      }
+    ],
+    "products": [
+      {
+        "name": "Suisse",
+        "ht": 11.65,
+        "nt": 11.65,
+        "vat": true,
+        "source": "https://www.esb.ch/system/files/2026-04/d_01_2026_preisblaetter_strom_classique.pdf#page=2"
+      },
+      {
+        "name": "Seeland (default: «Ohne Ihren Gegenbericht beziehen Sie automatisch das Produkt Seeland»)",
+        "ht": 12.15,
+        "nt": 12.15,
+        "vat": true,
+        "source": "https://www.esb.ch/system/files/2026-04/d_01_2026_preisblaetter_strom_classique.pdf#page=2"
+      },
+      {
+        "name": "Biel/Bienne",
+        "ht": 16.15,
+        "nt": 16.15,
+        "vat": true,
+        "source": "https://www.esb.ch/system/files/2026-04/d_01_2026_preisblaetter_strom_classique.pdf#page=2"
+      }
+    ],
+    "fixed_fees_left_out": "Netznutzung Grundgebühr CHF 100.00 per year; Messung Niederspannung Direkt CHF 7.25 per month (Wandler 10.00, virtuell 3.00).",
+    "notes": "Confirmed by Codex root review. Product change at the end of the billing year by notice to ESB. ESB has no HT/NT and no heat pump tariff in the 2026 Tarif- und Preisblatt (https://www.esb.ch/system/files/2026-04/strompreise_2026_de.pdf); the Pauschal tariff (energy 14.35, grid 8.30) is for unmetered installations."
+  }
+]
