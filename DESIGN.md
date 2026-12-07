@@ -92,7 +92,7 @@ For stacked charts, show each series name, unit and total clearly. Distinguish p
 
 Size the plot, tick labels and tooltips from the width and font of their own card. Keep the full tooltip inside the card and wrap long names. Draw labels above the curves so a line crossing a label leaves the words legible.
 
-Let people scroll the page and zoom with two fingers when they touch a chart. A new reading or a change in window size must preserve the series selection and any open table. In print, keep each chart together where it fits, expand the series list and omit pointer tooltips. Check the result in the browser and on paper.
+Let people scroll the page and zoom with two fingers when they touch a chart. Keep a pressed chart control under the pointer while new readings change the cards above it. Releasing over the control activates it. Dragging off cancels the click. A new reading or a change in window size must preserve the series selection and any open table. In print, keep each chart together where it fits, expand the series list and omit pointer tooltips. Check the result in the browser and on paper.
 
 ## Forms and messages
 

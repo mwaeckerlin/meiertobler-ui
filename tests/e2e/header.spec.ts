@@ -1,8 +1,56 @@
 import { test, expect, type Page } from '@playwright/test'
-import { chooseLanguage, chooseLevel, loggedIn, navigation, openPage, reset, type Language, type Level } from './stack'
+import { chooseLanguage, chooseLevel, fake, loggedIn, navigation, openPage, reset, type Language, type Level } from './stack'
 import { contrastFindings } from './audit'
 
 test.beforeEach(async () => { await reset() })
+
+test('F30 overview title, recording source and period controls stay readable with larger text (postgres)', async ({ page }) => {
+  await loggedIn(page, 'postgres')
+  const head = page.locator('.overview .page-head')
+  await expect(head.locator('.range button').first()).toBeVisible()
+  await expect(head.locator('.source')).toHaveAttribute('data-recorder', 'active')
+  await page.evaluate(() => document.fonts.ready)
+  const findings: string[] = []
+  for (const zoom of [100, 200]) {
+    await page.evaluate(value => document.documentElement.style.setProperty('font-size', value + '%', 'important'), zoom)
+    for (const width of [320, 390, 430, 768, 960, 1024, 1280, 1440]) {
+      await page.setViewportSize({ width, height: 900 })
+      const result = await head.evaluate(head => {
+        const title = head.querySelector('h1')!
+        const source = head.querySelector('.source')!
+        const period = head.querySelector('fieldset.range')!.getBoundingClientRect()
+        const arrange = head.querySelector('button.customize')!.getBoundingClientRect()
+        const overlap = (a: DOMRect, b: DOMRect) =>
+          Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
+          Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1
+        // A grid cell can be narrow enough that its text paints over the next cell.
+        const textBoxes = (element: Element) => {
+          const range = document.createRange()
+          range.selectNodeContents(element)
+          return Array.from(range.getClientRects()).filter(box => box.width > 0 && box.height > 0)
+        }
+        const conflicts = []
+        for (const el of [title, source]) {
+          for (const box of textBoxes(el)) {
+            if (overlap(box, period)) conflicts.push(el.tagName + '/period')
+            if (overlap(box, arrange)) conflicts.push(el.tagName + '/arrange')
+          }
+        }
+        for (const button of head.querySelectorAll('fieldset.range button')) {
+          const border = button.getBoundingClientRect()
+          if (textBoxes(button).some(box => box.left < border.left - 1 || box.right > border.right + 1)) {
+            conflicts.push('period label ' + button.textContent)
+          }
+        }
+        if (overlap(period, arrange)) conflicts.push('period/arrange')
+        return { conflicts, compact: title.getBoundingClientRect().bottom > period.top && arrange.top < period.bottom }
+      })
+      findings.push(...result.conflicts.map(pair => width + 'px, ' + zoom + '%, ' + pair))
+      if (width === 1440 && zoom === 100) expect(result.compact, 'the wide overview keeps its controls in one band').toBe(true)
+    }
+  }
+  expect(findings).toEqual([])
+})
 
 /** The layouts of the header from the widest to the narrowest, as `LAYOUTS` of crates/ui-kit/src/header.rs names them. */
 const LAYOUTS = ['wide', 'compact', 'tight']
@@ -303,5 +351,46 @@ test('F27 the account button shows the user name in one line and its symbol in t
       // the button holds its whole caption: nothing of it reaches past the button
       expect(await label.evaluate((e) => (e.parentElement as HTMLElement).scrollWidth - (e.parentElement as HTMLElement).clientWidth), `${width} px: «${text}» not cut`).toBeLessThanOrEqual(1)
     }
+  }
+})
+
+test('F27 double text size keeps the named menu beside the full brand and the status beside the account', async ({ page }) => {
+  await loggedIn(page, 'live')
+  const header = page.locator('header.top')
+  for (const state of ['ok', 'error']) {
+    if (state === 'error') {
+      await fake('values', 'POST', { unit: 'controller', id: 1004, value: true })
+      await page.reload()
+    }
+    await expect(header.locator(`.status[data-state="${state}"]`)).toBeVisible()
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
+    for (const width of [390, 320]) {
+      const m = await widthOf(page, width)
+      const first = m.parts.filter(p => ['menu-button', 'brand'].includes(p.name))
+      const second = m.parts.filter(p => ['status-area', 'account'].includes(p.name))
+      expect(first).toHaveLength(2)
+      expect(second).toHaveLength(2)
+      expect(oneLine(first), `${width}px: menu and brand share a row`).toBe(true)
+      expect(oneLine(second), `${width}px: installation status and account share a row`).toBe(true)
+      expect(Math.max(...first.map(p => p.bottom))).toBeLessThanOrEqual(Math.min(...second.map(p => p.top)) + 0.5)
+      for (const part of [...first, ...second]) {
+        expect(part.left).toBeGreaterThanOrEqual(m.header.left - 0.5)
+        expect(part.right).toBeLessThanOrEqual(m.header.right + 0.5)
+      }
+      await expect(header.locator('.menu-button > .label')).toHaveText('Menü')
+      await expect(header.locator('.brand .name')).toHaveText('SmartGuard')
+      await expect(header.locator('.menu-button > .label')).toBeVisible()
+      await expect(header.locator('.brand .name')).toBeVisible()
+      for (const chip of m.chips) expect(chip.overflow, chip.name).toBeLessThanOrEqual(1)
+    }
+    await header.getByRole('button', { name: 'Menü', exact: true }).click()
+    await expect(navigation(page).getByRole('link', { name: 'Übersicht', exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await header.locator('.status').click()
+    await expect(header.locator('.status-panel')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await header.locator('.account-button').click()
+    await expect(header.locator('.account-panel .account-name')).toContainText('installer')
+    await page.keyboard.press('Escape')
   }
 })

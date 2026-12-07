@@ -89,6 +89,68 @@ test('F28 F30 the first daily energy report preserves a press on the series choo
   }
 })
 
+for (const [source, action] of [['grid reading', 'open'], ['grid reading', 'drag away'], ['cost report', 'open'], ['fault', 'open']] as const) {
+  test(`F30 a ${source} during a chart press at 430 pixels lets the user ${action}`, async ({ page }) => {
+    await page.setViewportSize({ width: 430, height: 932 })
+    await page.emulateMedia({ colorScheme: 'dark' })
+    if (source === 'fault') await fake('values', 'POST', { unit: 'controller', id: 1004, value: true })
+    const hourly = (url: URL) => url.pathname === '/api/energy/report' && url.searchParams.has('until')
+    const match = (url: URL) => source === 'cost report' ? hourly(url) : url.pathname === `/api/units/controller/datapoints/${source === 'fault' ? 1004 : 1106}`
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    let ready!: () => void
+    const received = new Promise<void>(resolve => { ready = resolve })
+    await page.route(match, async route => {
+      const response = await route.fetch()
+      ready()
+      await held
+      await route.fulfill({ response })
+    })
+    try {
+      await loggedIn(page, 'postgres')
+      await received
+      const operatingMode = card(page, 'grid').getByText('Betriebsart von SmartGuard', { exact: true })
+      const costs = card(page, 'cost').locator('article')
+      const alarm = page.locator('.overview .alarm')
+      if (source === 'grid reading') await expect(operatingMode).toBeVisible()
+      if (source === 'cost report') await expect(costs).toHaveAttribute('data-state', 'loading')
+      if (source === 'fault') await expect(alarm).toHaveCount(0)
+      const series = card(page, 'chart:circuit:1/1').locator('details.series')
+      const summary = series.locator('summary')
+      await expect(series).toHaveJSProperty('open', false)
+      await summary.scrollIntoViewIfNeeded()
+      const box = (await summary.boundingBox())!
+      const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+      await page.mouse.move(point.x, point.y)
+      await page.mouse.down()
+      const pressed = (await summary.boundingBox())!
+      const delivery = page.waitForResponse(response => match(new URL(response.url())))
+      release()
+      const response = await delivery
+      if (source === 'grid reading') {
+        expect((await response.json()).code).toBe('device_not_available')
+        await expect(operatingMode).toHaveCount(0)
+      } else if (source === 'cost report') {
+        expect(response.ok()).toBe(true)
+        await expect(costs).toContainText(/CHF|kWh/)
+      } else {
+        expect(response.ok()).toBe(true)
+        await expect(alarm).toBeVisible()
+      }
+      await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+      expect(Math.abs((await summary.boundingBox())!.y - pressed.y)).toBeLessThan(1)
+      expect(await summary.evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), point)).toBe(true)
+      if (action === 'drag away') await page.mouse.move(2, 2)
+      await page.mouse.up()
+      await expect(series).toHaveJSProperty('open', action === 'open')
+      if (action === 'open') await expect(series.getByRole('switch', { name: /Vorlauftemperatur IST/ })).toBeVisible()
+    } finally {
+      release()
+      await page.mouse.up()
+    }
+  })
+}
+
 test('F6 a datapoint the device refuses is not available: no card row, plain words on its page, the reason in the details', async ({ page }) => {
   await loggedIn(page, 'live')
   await overviewReady(page)

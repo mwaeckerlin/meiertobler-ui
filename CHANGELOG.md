@@ -1,3 +1,10 @@
+- 2026-12-07 **1.0.8**
+    - the System page keeps Open settings beside its title, within reach while device details load. Data export is the first section below the title.
+    - Data series and Table stay under the pointer when an hourly energy report arrives or a reading changes the height of a card above the chart. Releasing the control opens it on the first click.
+    - at 200% text size, the overview title, period selector, description and Customize overview control remain readable on phones and desktops.
+    - the export choices stack below the introduction when the available width is too narrow for the reader's text size.
+    - the phone header keeps the menu and full brand name together when text is enlarged to 200%. Device status and account share the next row.
+
 - 2026-12-07 **1.0.7**
     - on the overview, Table and Data series open or close on the first click, even when new readings arrive or the first daily energy report appears during that click.
     - heating charts keep labels legible over the measured curves. When space is tight, the legend below the chart gives each name and temperature. On touchscreens, the page can also be enlarged with two fingers over the plot.

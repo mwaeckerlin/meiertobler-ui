@@ -875,20 +875,52 @@ test('F7 F30 the heating curve names the limits outside its scale until «Alle G
   await loggedIn(page, 'live')
   await boardDrawn(page, STANDARD_ROWS)
   const curve = card(page, 'chart:curve:1/1')
+  const plot = curve.locator('svg.plot')
+  const references = plot.locator('line.series.ref')
+  const checkLimits = async (): Promise<void> => {
+    await expect(references).toHaveCount(limits.length)
+    const temperatures = await plot.evaluate(svg => {
+      const ticks = Array.from(svg.querySelectorAll('.gridlines line:not(.axis)')).map(line => ({
+        y: Number(line.getAttribute('y1')), value: Number(line.nextElementSibling?.textContent)
+      }))
+      const [first, last] = [ticks[0], ticks[ticks.length - 1]]
+      return Array.from(svg.querySelectorAll('line.series.ref')).map(line => {
+        const fraction = (Number(line.getAttribute('y1')) - first.y) / (last.y - first.y)
+        return Number((first.value + fraction * (last.value - first.value)).toFixed(1))
+      }).sort((a, b) => a - b)
+    })
+    expect(temperatures).toEqual([52.5, 55, 55])
+    const labels = plot.locator('text.ref-label')
+    if (await labels.count()) {
+      const names = await labels.evaluateAll(items => items.map(item =>
+        Array.from(item.querySelectorAll('tspan')).map(span => span.textContent).join(' ')
+      ))
+      expect(names.sort()).toEqual([...limits].sort())
+    } else {
+      const legend = curve.locator('.chart-ends li')
+      await expect(legend).toHaveCount(limits.length)
+      for (const name of limits) {
+        const [title, temperature] = name.split(/ (?=\d+\.\d+$)/)
+        const row = legend.filter({ has: page.getByText(title, { exact: true }) })
+        await expect(row.locator('svg.key')).toBeVisible()
+        await expect(row.locator('svg.key line.ref')).toHaveCount(1)
+        await expect(row.locator('.series-value')).toHaveText(`${temperature} °C`)
+      }
+    }
+  }
   await expect(curve.locator('svg circle.dot').first()).toBeAttached({ timeout: 60_000 })
   const outside = curve.locator('p.facts[data-facts="outside"]')
   await expect(outside).toContainText(german['ui.chart.above'])
   for (const name of limits) await expect(outside).toContainText(new RegExp(`${name.replace(/\./g, '\\.')}\\s°C`))
-  await expect(curve.locator('svg line.series.ref')).toHaveCount(0)
+  await expect(references).toHaveCount(0)
   await outside.getByRole('button', { name: 'Alle Grenzen zeigen' }).click()
   await expect(curve.locator('p.facts[data-facts="outside"]')).toHaveCount(0)
-  await expect(curve.locator('svg line.series.ref')).toHaveCount(limits.length)
-  await expect.poll(async () => (await curve.locator('svg text.ref-label').allTextContents()).map((t) => t.trim()).sort()).toEqual([...limits].sort())
+  await checkLimits()
   expect((await browserView(page))?.layout?.references).toEqual(['chart:curve:1/1'])
   await page.reload()
   await boardDrawn(page, STANDARD_ROWS)
   await expect(curve.locator('svg circle.dot').first()).toBeAttached({ timeout: 60_000 })
-  await expect(curve.locator('svg line.series.ref')).toHaveCount(limits.length)
+  await checkLimits()
   await expect(curve.locator('p.facts[data-facts="outside"]')).toHaveCount(0)
 })
 

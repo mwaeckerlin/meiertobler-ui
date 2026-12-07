@@ -1,5 +1,23 @@
 # Bugs
 
+## Fixed in 1.0.8
+
+### Device details could move Open settings during a click
+
+On System, the controller identity, versions and recorder status loaded above Open settings. The link moved by 160 pixels during a press in Firefox and Chromium. It now sits beside the page title, above the export form and device details.
+
+### Enlarged text overlapped the overview controls
+
+With text enlarged to 200%, Customize overview covered the title on a 390-pixel phone. At 1024 and 1280 pixels the period selector covered the description of the recorded data. The title, description and controls now have room to wrap into separate rows.
+
+### Export choices extended beyond the screen at large text sizes
+
+At 768 pixels with text enlarged to 200%, the introduction occupied 416 pixels and left too little room for the export choices. Some choices extended 67 pixels beyond the screen. The introduction and choices now stack when their text needs that space.
+
+### A row disappearing above a chart interrupted the first click on Data series
+
+On a 430-pixel phone, the grid card became 30 pixels shorter when the controller reported that the SmartGuard operating mode was unavailable. The energy card grew by 92 pixels when the first hourly cost report arrived. A new fault message also moved the charts down. These updates still appear immediately. A pressed chart control stays in place until the reader releases it or drags away.
+
 ## Fixed in 1.0.7
 
 ### A live reading moved the chart table during a click

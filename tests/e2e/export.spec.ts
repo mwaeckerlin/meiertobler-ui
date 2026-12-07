@@ -65,6 +65,26 @@ async function systemPage (page: Page, variant: Parameters<typeof loggedIn>[1]):
 
 const NAME = /^meiertobler-export-\d{4}-\d{2}-\d{2}-\d{6}\.(json|zip)$/
 
+test('F34 the System export fits the page at double text size', async ({ page }) => {
+  await systemPage(page, 'mariadb')
+  const panel = section(page)
+  await expect(panel.getByRole('button', { name: de['system.export.download'] })).toBeDisabled()
+  for (const width of [768, 320, 1280]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
+    const widths = await panel.evaluate(section => {
+      const root = document.documentElement
+      const panel = section.getBoundingClientRect()
+      const controls = Array.from(section.querySelectorAll('label, label span, button'), el => el.getBoundingClientRect())
+      return { full: root.scrollWidth, viewport: root.clientWidth, inside: controls.every(r => r.left >= panel.left - 1 && r.right <= panel.right + 1) }
+    })
+    expect(widths.full, `document width at ${width}`).toBe(widths.viewport)
+    expect(widths.inside, `complete labels and download button at ${width}`).toBe(true)
+  }
+  await choice(page, 'current').check()
+  await expect(panel.getByRole('button', { name: de['system.export.download'] })).toBeEnabled()
+})
+
 test('F34 Download stays under the pointer while the device identity and versions load', async ({ page }) => {
   await clickWhileLoading(page, 'healthy')
 })
@@ -170,7 +190,7 @@ async function clickWhileLoading (page: Page, scenario: 'healthy' | 'fault' | 'c
     expect(await file.failure()).toBeNull()
     expect(JSON.parse(readFileSync(await file.path(), 'utf8')).header.selection.areas).toEqual(['log'])
     expect(starts).toBe(1)
-    await expect(page.locator('section.system > h1 + section.export')).toHaveCount(1)
+  await expect(page.locator('section.system > .system-heading:has(> h1) + section.export')).toHaveCount(1)
   } finally {
     release()
     if (pointerDown) await page.mouse.up()

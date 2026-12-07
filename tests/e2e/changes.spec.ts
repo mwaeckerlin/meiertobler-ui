@@ -14,6 +14,43 @@ async function settingsDialog (page: Page): Promise<void> {
 
 const field = settingField
 
+test('F20 System opens the settings on the first click while device and recorder details arrive', async ({ page }) => {
+  await loggedIn(page, 'postgres')
+  const paths = new Set(['/api/device/identity', '/api/device/versions', '/api/recorder'])
+  const received = new Set<string>()
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  let ready!: () => void
+  const complete = new Promise<void>(resolve => { ready = resolve })
+  await page.route(url => paths.has(url.pathname), async route => {
+    const response = await route.fetch()
+    received.add(new URL(response.url()).pathname)
+    if (received.size === paths.size) ready()
+    await held
+    await route.fulfill({ response })
+  })
+  try {
+    await page.goto(`${base('postgres')}/system`)
+    const link = page.getByRole('link', { name: 'Einstellungen öffnen' })
+    await expect(link).toBeVisible()
+    await complete
+    await link.scrollIntoViewIfNeeded()
+    const box = (await link.boundingBox())!
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    await page.mouse.move(point.x, point.y)
+    await page.mouse.down()
+    release()
+    await expect(page.locator('.system .document dl')).toHaveCount(2)
+    await expect(page.locator('.recorder [data-field="last_round"]')).toBeVisible()
+    expect(await link.evaluate((a, p) => a.contains(document.elementFromPoint(p.x, p.y)), point)).toBe(true)
+    await page.mouse.up()
+    await expect(page.getByRole('heading', { level: 1, name: 'Einstellungen' })).toBeVisible()
+  } finally {
+    release()
+    await page.mouse.up()
+  }
+})
+
 /**
  * Waits until the settings round of the recorder has gone round twice, so one round began after a change on the device.
  * SETTINGS_INTERVAL is 4s in the test stack. Where the rounds come late, the total bound is 90 s: the case took 7 to 35 s

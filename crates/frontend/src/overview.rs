@@ -1250,6 +1250,20 @@ pub fn Overview() -> impl IntoView {
             .and_then(|element| element.closest(".chart details > summary").ok().flatten())
             .and_then(|summary| summary.parent_element()?.dyn_into::<web_sys::HtmlDetailsElement>().ok());
         if let Some(details) = details {
+            // Keep the chart at its document coordinates while the cards and alarm above it update.
+            // Scrolling still moves it through the viewport and dragging away still cancels the click.
+            if let Some(frame) = details.closest(".slot > .chart-frame, .slot > .chart").ok().flatten()
+                && let Some(slot) = frame.parent_element().and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+                && let Some(window) = web_sys::window()
+                && let (Ok(x), Ok(y)) = (window.scroll_x(), window.scroll_y())
+            {
+                let rect = frame.get_bounding_client_rect();
+                let style = web_sys::HtmlElement::style(&slot);
+                for (property, value) in [("--press-left", rect.x() + x), ("--press-top", rect.y() + y), ("--press-width", rect.width()), ("--press-height", rect.height())] {
+                    let _ = style.set_property(property, &format!("{value}px"));
+                }
+                let _ = slot.set_attribute("data-chart-press", "");
+            }
             pressed_summary.set_value(Some(event.pointer_id()));
             pressed_details.set_value(Some(details));
         }
@@ -1257,6 +1271,9 @@ pub fn Overview() -> impl IntoView {
     let resume = move || {
         if let Some(Some(details)) = pressed_details.try_update_value(Option::take) {
             ui_kit::charts::remember_disclosure(&details);
+            if let Some(slot) = details.closest(".slot[data-chart-press]").ok().flatten() {
+                let _ = slot.remove_attribute("data-chart-press");
+            }
         }
         pressed_summary.set_value(None);
         if let Some(Some(latest)) = pending_report.try_update_value(Option::take) {

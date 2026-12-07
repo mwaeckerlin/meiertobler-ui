@@ -346,12 +346,11 @@ fn SettingsLink() -> impl IntoView {
         let _ = info.try_set(Some(result));
     });
     view! {
-        <section class="settings-link">
-            <h2>{move || t("operating.title")}</h2>
+        <section class="settings-link" aria-label=move || t("operating.title")>
             {move || match info.get() {
-                None => view! { <p class="message info" role="status">{t("value.loading")}</p> }.into_any(),
+                None => view! { <button type="button" class="button" disabled>{t("operating.open")}</button> }.into_any(),
                 Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
-                Some(Ok(a)) if a.enabled => view! { <p><a class="button" href=url(&format!("settings?{}", crate::operating::SHOW_ALL))>{t("operating.open")}</a></p> }.into_any(),
+                Some(Ok(a)) if a.enabled => view! { <a class="button" href=url(&format!("settings?{}", crate::operating::SHOW_ALL))>{t("operating.open")}</a> }.into_any(),
                 Some(Ok(a)) => {
                     let reason = a.reason.unwrap_or_default();
                     view! { <p class="message info" data-operating="off" data-reason=reason.clone()>{t(&format!("operating.off_{reason}"))}</p> }.into_any()
@@ -450,14 +449,16 @@ pub fn SystemPage() -> impl IntoView {
         .collect_view();
     view! {
         <section class="system">
-            <h1>{move || t("system.title")}</h1>
+            <div class="system-heading">
+                <h1>{move || t("system.title")}</h1>
+                <SettingsLink />
+            </div>
             <crate::export::ExportPanel database=Signal::derive(move || recorder.get().and_then(Result::ok).map(|r| r.active)) />
             <div class="grid">
                 <Document title="system.identity" url="/api/device/identity" />
                 <Document title="system.versions" url="/api/device/versions" />
             </div>
             <RecorderPanel info=recorder />
-            <SettingsLink />
             <section>
                 <h2>{move || t("system.units")}</h2>
                 <button type="button" class="refresh" on:click=move |_| load_units(true)>{move || t("system.units_reload")}</button>

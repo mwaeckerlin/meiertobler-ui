@@ -497,13 +497,27 @@ header.top:not([data-layout="wide"]) li.group > .group-links { padding-left: cal
    by its symbol at the end, so a long user name never widens the header; the account menu names
    the user in full. A long command wraps between words inside its chip. */
 header.top[data-layout="tight"] {
+  --heading-space: clamp(.125rem, calc(100vi - 11rem), var(--short));
   flex-wrap: wrap;
+  column-gap: var(--heading-space);
   row-gap: 0;
-  padding-inline: var(--short);
+  padding-inline: var(--heading-space);
 }
-header.top[data-layout="tight"] .brand { margin-inline-start: auto; gap: var(--close); font-size: 1rem; }
+/* Reserve the width of both full names before placing their icons. If the icon and
+   name no longer fit side by side, they wrap inside the control. */
+header.top[data-layout="tight"] :is(.menu-button, .brand) {
+  flex: 1 1 min-content;
+  max-inline-size: max-content;
+  flex-wrap: wrap;
+}
+header.top[data-layout="tight"] .menu-button {
+  justify-content: center;
+  row-gap: 0;
+  padding-inline: clamp(.125rem, calc(100vi - 11rem), .75rem);
+}
+header.top[data-layout="tight"] .brand { margin-inline-start: auto; justify-content: flex-end; gap: var(--close); font-size: 1rem; }
 header.top[data-layout="tight"] .brand .mark { width: var(--long); height: var(--long); }
-/* Start the status and account on their own row; the menu and brand can wrap independently at large text sizes. */
+/* Start the status and account together below the brand. */
 header.top[data-layout="tight"]::before { content: ""; order: 1; flex-basis: 100%; height: var(--short); }
 header.top[data-layout="tight"] .status-area { order: 2; flex: 1 1 0; flex-wrap: wrap; min-width: 0; margin-left: 0; }
 header.top[data-layout="tight"] .account { order: 3; }

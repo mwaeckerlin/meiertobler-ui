@@ -187,7 +187,7 @@ If the SmartGuard reports that this installation does not provide a datapoint (s
 
 ### System
 
-At the top of **System** you can [download the installation data](#export-data). Below the export, the page shows the controller's identity, hardware and software versions, and detected heat pump model. The recording section gives the sampling interval and the times of the latest measurement, settings check and aggregation. If a recording round fails, its cause appears here.
+At the top of **System**, choose **Open settings** to change the recorder, connection or sign-in settings. The [data export](#export-data) is directly below the page title. Further down you can see the controller's identity, hardware and software versions, and detected heat pump model. The recording section gives the sampling interval and the times of the latest measurement, settings check and aggregation. If a recording round fails, its cause appears here.
 
 The component tables separate In use and Not in use. Their links open the component pages in both cases. Reload configuration refreshes the detected installation. Under All heat pump models, expand a model to reach its nine documented instances. These pages query the actual SmartGuard; a model listed in the document need not exist in the installation.
 
