@@ -129,6 +129,27 @@ pub struct Bucket {
     pub avg: Option<f64>,
     pub max: Option<f64>,
     pub n: i64,
+    pub runs: Vec<CoveredRun>,
+}
+
+/// A continuously covered part of a bucket, from start (inclusive) to end (exclusive).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CoveredRun {
+    pub start: i64,
+    pub end: i64,
+    pub min: f64,
+    pub avg: f64,
+    pub max: f64,
+}
+
+#[derive(Default)]
+struct BucketValues {
+    min: Option<f64>,
+    max: Option<f64>,
+    weighted: f64,
+    seconds: i64,
+    count: i64,
+    runs: Vec<CoveredRun>,
 }
 
 /// The buckets of `length` seconds within `[from, to)` of one series, in time order. Every stored
@@ -138,15 +159,14 @@ pub struct Bucket {
 /// and up to `now` or the longest hold after `to`, so every value holding into the range is known.
 pub fn buckets(samples: &[(i64, Option<f64>)], timings: &Timings, length: i64, from: i64, to: i64, now: i64) -> Vec<Bucket> {
     let start = |t: i64| t - t.rem_euclid(length);
-    // per bucket: minimum, maximum, value times seconds, seconds with a value, stored values
-    let mut folded: std::collections::BTreeMap<i64, (Option<f64>, Option<f64>, f64, i64, i64)> = std::collections::BTreeMap::new();
+    let mut folded: std::collections::BTreeMap<i64, BucketValues> = std::collections::BTreeMap::new();
     for (i, (t, value)) in samples.iter().enumerate() {
         if *t >= to {
             break;
         }
         if *t >= from {
             let entry = folded.entry(start(*t)).or_default();
-            entry.4 += i64::from(value.is_some());
+            entry.count += i64::from(value.is_some());
         }
         let Some(v) = value else { continue };
         // a value still holding counts up to the present, at least its own interval
@@ -157,16 +177,24 @@ pub fn buckets(samples: &[(i64, Option<f64>)], timings: &Timings, length: i64, f
             let bucket = start(at);
             let until = (bucket + length).min(end);
             let entry = folded.entry(bucket).or_default();
-            entry.0 = Some(entry.0.map_or(*v, |m| m.min(*v)));
-            entry.1 = Some(entry.1.map_or(*v, |m| m.max(*v)));
-            entry.2 += v * (until - at) as f64;
-            entry.3 += until - at;
+            entry.min = Some(entry.min.map_or(*v, |m| m.min(*v)));
+            entry.max = Some(entry.max.map_or(*v, |m| m.max(*v)));
+            entry.weighted += v * (until - at) as f64;
+            entry.seconds += until - at;
+            if let Some(run) = entry.runs.last_mut().filter(|run| run.end == at) {
+                run.min = run.min.min(*v);
+                run.max = run.max.max(*v);
+                run.avg += (*v - run.avg) * ((until - at) as f64 / (until - run.start) as f64);
+                run.end = until;
+            } else {
+                entry.runs.push(CoveredRun { start: at, end: until, min: *v, avg: *v, max: *v });
+            }
             at = until;
         }
     }
     folded
         .into_iter()
-        .map(|(bucket, (min, max, sum, seconds, n))| Bucket { bucket, min, avg: (seconds > 0).then(|| sum / seconds as f64), max, n })
+        .map(|(bucket, b)| Bucket { bucket, min: b.min, avg: (b.seconds > 0).then(|| b.weighted / b.seconds as f64), max: b.max, n: b.count, runs: b.runs })
         .collect()
 }
 
@@ -190,6 +218,11 @@ pub fn held_points(samples: &[(i64, Option<f64>)], timings: &Timings, from: i64,
         while at < end && at <= to {
             points.push((at, *value));
             at += interval;
+        }
+        // A silent recorder has no stored null. Mark where the last valid reading expired,
+        // before the next observation, even when the display later reduces the point count.
+        if value.is_some() && end >= from && end <= to && samples.get(i + 1).is_some_and(|s| end < s.0) {
+            points.push((end, None));
         }
     }
     points
@@ -357,7 +390,7 @@ mod tests {
         let points = held_points(&samples, &timings, 600, 1800, 1500);
         let expected: Vec<(i64, Option<f64>)> = (600..=1500).step_by(60).map(|t| (t, Some(if t < 900 { 1.0 } else { 3.0 }))).collect();
         assert_eq!(points, expected);
-        assert_eq!(held_points(&[(0, Some(1.0)), (2000, Some(3.0))], &timings, 0, 2000, 5000), vec![(0, Some(1.0)), (2000, Some(3.0))], "a gap after one interval");
+        assert_eq!(held_points(&[(0, Some(1.0)), (2000, Some(3.0))], &timings, 0, 2000, 5000), vec![(0, Some(1.0)), (60, None), (2000, Some(3.0))], "a gap after one interval");
         // a changed keepalive applies to the samples stored after it
         let changed = Timings::new(vec![(0, timing), (1000, Timing { interval: 60, keepalive: 60 })], timing);
         assert_eq!((changed.at(999).hold(), changed.at(1000).hold(), changed.longest_hold()), (960, 120, 960));
@@ -366,5 +399,19 @@ mod tests {
         assert_eq!(changed.open_from(1050), 90, "the samples before the change may still hold on for 960 s");
         assert_eq!(changed.open_from(1500), 540);
         assert_eq!(changed.open_from(2000), 1880, "once the old hold has passed, the samples of the last 120 s");
+    }
+
+    #[test]
+    fn a_faster_recording_preserves_the_old_cadence_and_the_real_gaps() {
+        let old = Timing { interval: 300, keepalive: 300 };
+        let fast = Timing { interval: 3, keepalive: 3 };
+        let timings = Timings::new(vec![(0, old), (600, fast)], old);
+        let samples = [(0, Some(1.0)), (300, Some(2.0)), (600, Some(3.0)), (603, Some(3.0)), (620, Some(4.0)), (623, None), (626, Some(5.0))];
+        let points = held_points(&samples, &timings, 0, 626, 626);
+        assert_eq!(points.iter().filter_map(|(t, v)| v.is_none().then_some(*t)).collect::<Vec<_>>(), [606, 623]);
+        let bucket = &buckets(&samples, &timings, 900, 0, 629, 629)[0];
+        assert_eq!(bucket.runs.iter().map(|r| (r.start, r.end, r.min, r.max)).collect::<Vec<_>>(),
+                   [(0, 606, 1.0, 3.0), (620, 623, 4.0, 4.0), (626, 629, 5.0, 5.0)]);
+        assert!((bucket.runs[0].avg - (300.0 + 600.0 + 18.0) / 606.0).abs() < 1e-9);
     }
 }

@@ -7,7 +7,7 @@
 use crate::app::{AppState, discover_units};
 use crate::device::{Credentials, DeviceError};
 use crate::metrics::{Observation, monitored_series};
-use catalogue::graphs::{Series, Timing, Timings, buckets, held_points, recorded_series};
+use catalogue::graphs::{CoveredRun, Series, Timing, Timings, buckets, held_points, recorded_series};
 use catalogue::{Catalogue, Unit, interpret};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,8 +24,8 @@ pub const BUCKET: i64 = 900;
 /// Longest range served from raw samples; longer ranges come from the aggregates.
 pub const RAW_RANGE: i64 = 2 * 86400;
 
-/// Version of the schema that `migrate` creates; 2 adds the settings history and the change log.
-pub const SCHEMA_VERSION: i64 = 2;
+/// Version 2 added the settings history and change log; version 3 preserves aggregate coverage.
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// Entries of the change log per page.
 pub const CHANGES_PAGE: i64 = 50;
@@ -557,26 +557,46 @@ pub struct History {
     pub series: BTreeMap<String, Vec<Point>>,
 }
 
-/// Averages a series into at most `max` points, keeping minimum and maximum of each group.
+fn average(group: &[Point]) -> Point {
+    let n = group.len() as f64;
+    Point {
+        t: (group.iter().map(|p| i128::from(p.t)).sum::<i128>() / group.len() as i128) as i64,
+        v: Some(group.iter().filter_map(|p| p.v).sum::<f64>() / n),
+        min: group.iter().filter_map(|p| p.min.or(p.v)).reduce(f64::min),
+        max: group.iter().filter_map(|p| p.max.or(p.v)).reduce(f64::max),
+    }
+}
+
+/// Reduces only contiguous numeric runs. Even a budget smaller than the number of runs
+/// cannot connect across an outage: select whole runs and keep real separators between them.
 pub fn thin(points: Vec<Point>, max: usize) -> Vec<Point> {
     if points.len() <= max || max == 0 {
         return points;
     }
-    let per = points.len().div_ceil(max);
-    points
-        .chunks(per)
-        .map(|group| {
-            let values: Vec<f64> = group.iter().filter_map(|p| p.v).collect();
-            let low = group.iter().filter_map(|p| p.min.or(p.v)).reduce(f64::min);
-            let high = group.iter().filter_map(|p| p.max.or(p.v)).reduce(f64::max);
-            Point {
-                t: group.iter().map(|p| p.t).sum::<i64>() / group.len() as i64,
-                v: (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64),
-                min: low,
-                max: high,
-            }
-        })
-        .collect()
+    let runs: Vec<_> = points.chunk_by(|a, b| a.v.is_some() == b.v.is_some()).collect();
+    let mut out = Vec::with_capacity(max);
+    if runs.len() > max {
+        let values: Vec<_> = runs.iter().enumerate().filter(|(_, r)| r[0].v.is_some()).collect();
+        let keep = usize::min(values.len(), max.div_ceil(2));
+        for i in 0..keep {
+            let index = if keep == 1 { values.len() - 1 } else { i * (values.len() - 1) / (keep - 1) };
+            let (run, values) = values[index];
+            if i > 0 { out.push(runs[run - 1][0].clone()); }
+            out.push(average(values));
+        }
+        return out;
+    }
+    let mut lo = 1;
+    let mut hi = points.len();
+    while lo < hi {
+        let width = lo + (hi - lo) / 2;
+        let needed: usize = runs.iter().map(|r| if r[0].v.is_some() { r.len().div_ceil(width) } else { 1 }).sum();
+        if needed > max { lo = width + 1; } else { hi = width; }
+    }
+    for run in runs {
+        if run[0].v.is_none() { out.push(run[0].clone()); } else { out.extend(run.chunks(lo).map(average)); }
+    }
+    out
 }
 
 impl Store {
@@ -724,15 +744,22 @@ impl Store {
             Dialect::MySql => "MEDIUMTEXT NULL",
             Dialect::Postgres => "TEXT NULL",
         };
-        for (column, kind) in CHANGE_LOG_ADDED_COLUMNS.into_iter().zip(["VARCHAR(8) NULL", "VARCHAR(1600) NULL", list]) {
+        let columns = CHANGE_LOG_ADDED_COLUMNS.into_iter().zip(["VARCHAR(8) NULL", "VARCHAR(1600) NULL", list])
+            .map(|(column, kind)| ("change_log", column, kind))
+            .chain([("history_aggregate", "coverage_runs", list)]);
+        for (table, column, kind) in columns {
             let present: i64 = sqlx::query(AssertSqlSafe(format!(
-                "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = {schema} AND table_name = 'change_log' AND column_name = '{column}'"
+                "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = {schema} AND table_name = '{table}' AND column_name = '{column}'"
             )))
             .fetch_one(&self.pool)
             .await?
             .try_get(0)?;
             if present == 0 {
-                sqlx::query(AssertSqlSafe(format!("ALTER TABLE change_log ADD COLUMN {column} {kind}"))).execute(&self.pool).await?;
+                match sqlx::query(AssertSqlSafe(format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))).execute(&self.pool).await {
+                    // Another instance can finish the same column after our catalog read.
+                    Err(sqlx::Error::Database(e)) if matches!(e.code().as_deref(), Some("42S21" | "42701")) => {}
+                    result => { result?; }
+                }
             }
         }
         let mut tx = self.pool.begin().await?;
@@ -892,13 +919,19 @@ impl Store {
             }
             for (series, list) in &samples {
                 for b in buckets(list, timings, BUCKET, start, end, now) {
-                    statement!(self, "INSERT INTO history_aggregate (series, bucket, vmin, vavg, vmax, n) VALUES (?, ?, ?, ?, ?, ?)")
+                    let coverage = if b.runs.len() == 1 && b.runs[0].start == b.bucket && b.runs[0].end == b.bucket + BUCKET {
+                        "[]".to_owned()
+                    } else {
+                        serde_json::to_string(&b.runs).map_err(|e| StoreError { message: format!("cannot encode aggregate coverage: {e}") })?
+                    };
+                    statement!(self, "INSERT INTO history_aggregate (series, bucket, vmin, vavg, vmax, n, coverage_runs) VALUES (?, ?, ?, ?, ?, ?, ?)")
                         .bind(series.clone())
                         .bind(b.bucket)
                         .bind(b.min)
                         .bind(b.avg)
                         .bind(b.max)
                         .bind(b.n)
+                        .bind(coverage)
                         .execute(&mut *connection)
                         .await?;
                 }
@@ -945,16 +978,16 @@ impl Store {
                 let samples = self.series_samples(&mut *connection, key, from.saturating_sub(hold), to.saturating_add(hold + 1)).await?;
                 held_points(&samples, &timings, from, to, now).into_iter().map(|(t, v)| Point { t, v, min: None, max: None }).collect()
             } else {
-                self.quarter_points(&mut *connection, key, from, to, now, aggregated_until, &timings).await?
+                self.quarter_points(&mut *connection, key, from, to, now, aggregated_until, &timings, true).await?
             };
             result.insert(key.clone(), thin(points, max_points));
         }
         Ok(History { resolution: if raw { Resolution::Raw } else { Resolution::Aggregate }, series: result })
     }
 
-    /// The 15-minute buckets of one series from the bucket before `from` up to `to`, each as a
-    /// point at its middle: the stored aggregates before `aggregated_until`, and the buckets since
-    /// the last aggregation straight from the raw samples.
+    /// The quarters before the aggregation watermark come from storage, newer ones from raw samples.
+    /// Charts receive a point per known covered run and a null between runs. Energy calculations
+    /// use one time-weighted value per quarter, including those with multiple runs.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn quarter_points(
         &self,
@@ -965,26 +998,46 @@ impl Store {
         now: i64,
         aggregated_until: i64,
         timings: &Timings,
+        chart: bool,
     ) -> Result<Vec<Point>, StoreError> {
-        let stored = statement!(self, "SELECT bucket, vavg, vmin, vmax FROM history_aggregate WHERE series = ? AND bucket >= ? AND bucket <= ? AND bucket < ? ORDER BY bucket")
+        let stored = statement!(self, "SELECT bucket, vavg, vmin, vmax, coverage_runs FROM history_aggregate WHERE series = ? AND bucket >= ? AND bucket <= ? AND bucket < ? ORDER BY bucket")
             .bind(key.to_owned())
             .bind(from.saturating_sub(BUCKET))
             .bind(to)
             .bind(aggregated_until)
             .fetch_all(&mut *connection)
             .await?;
-        let mut points = stored
-            .iter()
-            .map(|r| Ok(Point { t: r.try_get::<i64, _>(0)? + BUCKET / 2, v: r.try_get(1)?, min: r.try_get(2)?, max: r.try_get(3)? }))
-            .collect::<Result<Vec<_>, sqlx::Error>>()?;
+        let mut points = Vec::new();
+        let mut last_end = None;
+        let mut add = |start: i64, end: i64, value: Option<f64>, min, max| {
+            if chart && value.is_some() && let Some(t) = last_end.filter(|previous| *previous < start) {
+                points.push(Point { t, v: None, min: None, max: None });
+            }
+            points.push(Point { t: start + (end - start) / 2, v: value, min, max });
+            last_end = value.map(|_| end);
+        };
+        let mut bucket = |start, value, min, max, runs: &[CoveredRun]| {
+            // A legacy row knows only its quarter-hour statistics. A modern complete
+            // bucket can use the same representation. Never split either into invented points.
+            if !chart || runs.is_empty() {
+                add(start, start + BUCKET, value, min, max);
+            } else {
+                for r in runs { add(r.start, r.end, Some(r.avg), Some(r.min), Some(r.max)); }
+            }
+        };
+        for row in stored {
+            let coverage: Option<String> = row.try_get(4)?;
+            let runs = if chart && let Some(text) = coverage {
+                serde_json::from_str::<Vec<CoveredRun>>(&text).map_err(|e| StoreError { message: format!("unreadable aggregate coverage for {key}: {e}") })?
+            } else { Vec::new() };
+            bucket(row.try_get::<i64, _>(0)?, row.try_get(1)?, row.try_get(2)?, row.try_get(3)?, &runs);
+        }
         let hold = timings.longest_hold();
         let recent_from = aggregated_until.max(from.saturating_sub(BUCKET));
         let samples = self.series_samples(&mut *connection, key, recent_from.saturating_sub(hold), to.saturating_add(hold + 1)).await?;
-        points.extend(
-            buckets(&samples, timings, BUCKET, recent_from, to.saturating_add(1), now)
-                .into_iter()
-                .map(|b| Point { t: b.bucket + BUCKET / 2, v: b.avg, min: b.min, max: b.max }),
-        );
+        for b in buckets(&samples, timings, BUCKET, recent_from, to.saturating_add(1), now) {
+            bucket(b.bucket, b.avg, b.min, b.max, &b.runs);
+        }
         Ok(points)
     }
 
@@ -1686,6 +1739,17 @@ mod tests {
         assert_eq!(thinned[0].v, Some(1.0));
         let short: Vec<Point> = (0..5).map(|i| Point { t: i, v: None, min: None, max: None }).collect();
         assert_eq!(thin(short.clone(), 1000), short);
+    }
+
+    #[test]
+    fn a_small_plot_budget_keeps_separate_measurements_apart() {
+        let points: Vec<_> = (0..101).map(|t| Point { t, v: (t % 2 == 0).then_some(t as f64), min: None, max: None }).collect();
+        for budget in 1..=20 {
+            let reduced = thin(points.clone(), budget);
+            assert!(reduced.len() <= budget && !reduced.is_empty());
+            assert!(reduced.windows(2).all(|pair| pair[0].v.is_some() != pair[1].v.is_some()));
+            assert!(reduced.iter().all(|p| p.v == points[p.t as usize].v));
+        }
     }
 
     #[test]

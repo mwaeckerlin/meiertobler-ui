@@ -853,14 +853,14 @@ async fn history(State(state): State<Shared>, headers: HeaderMap, Query(query): 
         }
     }
     let Some(store) = &state.store else {
-        return Ok(Json(json!({ "active": false, "resolution": "raw", "series": {} })));
+        return Ok(Json(json!({ "active": false, "resolution": "raw", "explicit_gaps": true, "series": {} })));
     };
     let operating = state.operating();
     let history = store
         .history(&keys, query.from, query.to, now, operating.raw_retention, operating.history_max_points, &operating.timing())
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
-    Ok(Json(json!({ "active": true, "resolution": history.resolution, "series": history.series })))
+    Ok(Json(json!({ "active": true, "resolution": history.resolution, "explicit_gaps": true, "series": history.series })))
 }
 
 #[derive(Deserialize)]

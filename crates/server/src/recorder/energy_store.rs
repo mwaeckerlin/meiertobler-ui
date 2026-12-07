@@ -304,7 +304,7 @@ impl Store {
         let mut sums: BTreeMap<i64, (f64, u32)> = BTreeMap::new();
         for (from, to) in joined {
             let from = from - from.rem_euclid(HOUR);
-            for point in self.quarter_points(&mut *connection, &key, from, to, now, aggregated_until, timings).await? {
+            for point in self.quarter_points(&mut *connection, &key, from, to, now, aggregated_until, timings, false).await? {
                 let bucket = point.t - super::BUCKET / 2;
                 if let (Some(v), true) = (point.v, bucket >= from && bucket < to) {
                     let sum = sums.entry(bucket - bucket.rem_euclid(HOUR)).or_default();

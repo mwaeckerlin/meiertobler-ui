@@ -1,5 +1,7 @@
-import { test, expect, type Page } from '@playwright/test'
-import { card, cardRows, chooseLanguage, loggedIn, openPage, overviewReady, reset, type Variant } from './stack'
+import { test, expect, type Locator, type Page } from '@playwright/test'
+import { base, card, cardRows, chooseLanguage, csrf, loggedIn, openPage, overviewReady, reset, type Variant } from './stack'
+// @ts-expect-error the stack module is plain JavaScript
+import { compose, stackState, waitFor } from '../stack.mjs'
 
 test.beforeEach(async () => { await reset() })
 
@@ -12,6 +14,94 @@ const chart = (page: Page, title: string) => page.locator('figure.chart').filter
 async function hasLine (page: Page, title: string): Promise<void> {
   await expect(chart(page, title).locator('svg path.series[d*="L"]').first()).toBeAttached({ timeout: 60_000 })
 }
+
+async function sql (statement: string): Promise<string> {
+  const result = await compose(stackState(), ['exec', '-T', 'postgres', 'psql', '-qAt', '-v', 'ON_ERROR_STOP=1', '-U', 'recorder', '-d', 'history'], { input: statement, quiet: true })
+  if (result.code !== 0) throw new Error(result.output)
+  return result.output.trim()
+}
+
+test('F7 switching recorder cadence keeps temperature peaks connected and draws an isolated reading after a gap (postgres)', async ({ page }, testInfo) => {
+  const state = stackState()
+  const restart = async () => {
+    const result = await compose(state, ['restart', '--timeout', '5', 'app-postgres'], { quiet: true })
+    expect(result.code, result.output).toBe(0)
+    await waitFor('app-postgres', async () => (await fetch(`${base('postgres')}/healthz`)).ok, 120)
+  }
+  // Use an empty historical window. The test recorder keeps writing today's measurements.
+  const boundary = Math.floor(Date.now() / 1000) - 23 * 3600
+  const start = Number(await sql(`SELECT t FROM generate_series(${boundary}, ${boundary + 21 * 3600}, 4800) AS t
+    WHERE NOT EXISTS (SELECT FROM history_raw WHERE series='controller/1115' AND history_raw.t BETWEEN t.t - 1000 AND t.t + 4800)
+      AND NOT EXISTS (SELECT FROM recorder_timing WHERE since BETWEEN t.t AND t.t + 4800)
+    ORDER BY t DESC LIMIT 1;`))
+  expect(start, 'the fixture has an unused time window').toBeGreaterThan(0)
+  const samples = new Map<number, number>([[0, 12], [300, 24], [600, 9], [900, 18], [1200, 10]])
+  const timings = new Map<number, number>([[0, 300], [1200, 3]])
+  let t = 1200
+  for (let i = 1; i <= 80; ++i) {
+    t += 3
+    samples.set(t, i === 39 ? 28 : i % 2 ? 12 : 14)
+  }
+  for (const [interval, temperature] of [[6, 16], [12, 17], [24, 19], [48, 21], [96, 23], [192, 27], [300, 13]]) {
+    timings.set(t, interval)
+    t += interval
+    samples.set(t, temperature)
+  }
+  samples.set(t + 1800, 31)
+  const times = (entries: Map<number, number>) => [...entries.keys()].map(offset => start + offset).join(',')
+  const rows = [...samples].map(([offset, value]) => `('controller/1115',${start + offset},${value})`)
+  const changes = [...timings].map(([offset, interval]) => `(${start + offset},${interval},${interval})`)
+  await sql(`BEGIN; INSERT INTO history_raw (series,t,v) VALUES ${rows.join(',')};
+    INSERT INTO recorder_timing (since,interval_seconds,keepalive_seconds) VALUES ${changes.join(',')}; COMMIT;`)
+  try {
+    // The service loads historical recorder intervals on startup.
+    await restart()
+    await loggedIn(page, 'postgres')
+    await expect(page.locator('.source[data-recorder="active"]')).toHaveText('Aufgezeichneter Verlauf mit einzelnen Messwerten.')
+    const figure = chart(page, 'Aussen und Wärmepumpe')
+    const line = figure.locator('path.series[data-series="controller/1115"]')
+    await expect(line).toBeAttached()
+    await figure.scrollIntoViewIfNeeded()
+    const screenshot = testInfo.outputPath('recorder-cadence.png')
+    await figure.screenshot({ path: screenshot, animations: 'disabled' })
+    await testInfo.attach('recorder-cadence', { path: screenshot, contentType: 'image/png' })
+    await expect(async () => {
+      const segments = await line.evaluate(el => {
+        const svg = el.closest('svg')!
+        const ticks = Array.from(svg.querySelectorAll('.gridlines line + text.tick')).filter(tick => tick.previousElementSibling?.hasAttribute('y1'))
+        const y1 = Number(ticks[0].previousElementSibling!.getAttribute('y1'))
+        const y2 = Number(ticks[1].previousElementSibling!.getAttribute('y1'))
+        const v1 = Number(ticks[0].textContent)
+        const v2 = Number(ticks[1].textContent)
+        const style = getComputedStyle(el)
+        return (el.getAttribute('d') ?? '').split('M').filter(Boolean).map(part => {
+          const coordinates = Array.from(part.matchAll(/(?:^|L)([-.\d]+),([-.\d]+)/g), match => ({ x: Number(match[1]), y: Number(match[2]) }))
+          return {
+            values: coordinates.map(({ y }) => Math.round(v1 + (v2 - v1) * (y - y1) / (y2 - y1))),
+            firstX: coordinates[0].x, lastX: coordinates.at(-1)!.x,
+            dot: /l\s*0(?:\.0+)?[ ,]+0(?:\.0+)?\s*$/.test(part) && style.strokeLinecap === 'round' && parseFloat(style.strokeWidth) > 0 && style.stroke !== 'none'
+          }
+        })
+      })
+      // All these peaks must appear, in time order, in the same stroke.
+      const expected = [12, 24, 9, 18, 10, 28, 16, 17, 19, 21, 23, 27, 13]
+      const index = segments.findIndex(({ values }) => {
+        let match = 0
+        for (const value of values) if (value === expected[match]) ++match
+        return match === expected.length
+      })
+      expect(index, 'slow, fast and gradually slowing samples form one line').toBeGreaterThanOrEqual(0)
+      const isolated = segments[index + 1]
+      expect(isolated?.values, 'the next segment contains only the reading after the outage').toEqual([31])
+      expect(isolated.firstX).toBeGreaterThan(segments[index].lastX)
+      expect(isolated.dot, 'a visible dot paints that isolated measurement').toBe(true)
+    }).toPass({ timeout: 30_000 })
+  } finally {
+    await sql(`BEGIN; DELETE FROM history_raw WHERE series='controller/1115' AND t IN (${times(samples)});
+      DELETE FROM recorder_timing WHERE since IN (${times(timings)}); COMMIT;`)
+    await restart()
+  }
+})
 
 /** Checks the text after the browser has applied the viewBox transform and current base font. */
 async function readableCharts (page: Page, minimum = 3): Promise<void> {
@@ -195,6 +285,47 @@ test('F7 F30 charts fit their cards; series controls stay together below the dra
   await figure.locator('figcaption').hover()
 })
 
+test('F30 the chart names every selected series and distinguishes a missing reading from zero at the inspected time', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  let firstReading: number | undefined
+  await page.route(url => url.pathname === '/api/history', async route => {
+    const response = await route.fetch()
+    const answer = await response.json()
+    const query = new URL(route.request().url()).searchParams
+    if (Object.hasOwn(answer.series, 'controller/1115')) {
+      const time = firstReading ??= Number(query.get('from')) + 3600
+      for (const [key, readings] of Object.entries({
+        'controller/1115': [[0, 0], [120, 2]],
+        '1007/1/1008': [[60, 41], [120, 42]],
+        '1007/1/1009': [[0, 39], [120, 40]]
+      })) {
+        answer.series[key] = readings.map(([offset, v]) => ({ t: time + offset, v }))
+      }
+    }
+    await route.fulfill({ response, json: answer })
+  })
+  await loggedIn(page, 'postgres')
+  const figure = chart(page, 'Aussen und Wärmepumpe')
+  const slider = figure.getByRole('slider')
+  await expect(slider).toHaveAttribute('aria-valuemax', '3')
+  await slider.press('Home')
+  const entries = figure.locator('.chart-tooltip dd')
+  const marks = figure.locator('svg g.hover circle')
+  await expect(entries).toHaveText([/0[.,]0\s*°C/, 'Kein Messwert', /39[.,]0\s*°C/])
+  await expect(slider).toHaveAttribute('aria-valuetext', /Kein Messwert/)
+  await expect(marks).toHaveCount(2)
+  await slider.press('ArrowRight')
+  await expect(entries).toHaveText(['Kein Messwert', /41[.,]0\s*°C/, 'Kein Messwert'])
+  await expect(marks).toHaveCount(1)
+  const before = await figure.locator('svg.plot').getAttribute('viewBox')
+  await page.setViewportSize({ width: 400, height: 900 })
+  await expect(figure.locator('svg.plot')).not.toHaveAttribute('viewBox', before!)
+  await expect(slider).toBeFocused()
+  await expect(entries).toHaveText(['Kein Messwert', /41[.,]0\s*°C/, 'Kein Messwert'])
+  await page.keyboard.press('End')
+  await expect(entries).toHaveText([/2[.,]0\s*°C/, /42[.,]0\s*°C/, /40[.,]0\s*°C/])
+})
+
 test('F30 a reader can inspect the first, next and last measurement with the keyboard and restore a chart after hiding every series', async ({ page }) => {
   await loggedIn(page, 'postgres')
   const figure = chart(page, 'Aussen und Wärmepumpe')
@@ -265,8 +396,44 @@ test('F7 F24 F30 chart labels keep the Small font size and fit the card in both 
     await expect(page.locator('figure.chart .chart-axis-unit').first()).toBeVisible()
   }
   await chooseLanguage(page, 'de')
+  await checkHistoricalEnergyCharts(page)
+})
+
+async function checkHistoricalEnergyCharts (page: Page): Promise<void> {
+  // One completed day with 2 kW for heating throughout, at CHF 0.30/kWh.
+  // The recorder stores one amount and its measurement coverage per quarter hour.
+  const day = '2019-03-11'
+  const first = Date.parse(`${day}T00:00:00+01:00`) / 1000
+  const last = first + 86_400
+  const settings = `${base('postgres')}/api/energy/settings`
+  const response = await page.request.get(settings)
+  expect(response.ok()).toBe(true)
+  const { settings: original } = await response.json()
+  const headers = { 'x-csrf-token': await csrf(page, base('postgres')) }
+  const periods = [{ valid_from: day, name: 'Messtarif', components: [{ name: 'Strom', price: 30 }], vat_included: true, vat_percent: 0 }]
+  expect(await sql(`SELECT COUNT(*) FROM energy_quarter WHERE bucket >= ${first} AND bucket < ${last}`)).toBe('0')
+  await sql(`INSERT INTO energy_quarter (bucket, consumer, amount, covered)
+    SELECT t, 'heating', 0.5, 900 FROM generate_series(${first}, ${last - 900}, 900) AS t`)
+  try {
+    expect((await page.request.post(settings, { headers, data: { ...original, periods } })).status()).toBe(200)
+    await checkEnergyChartLayout(page, day)
+  } finally {
+    try {
+      expect((await page.request.post(settings, { headers, data: original })).status()).toBe(200)
+    } finally {
+      await sql(`DELETE FROM energy_quarter WHERE consumer = 'heating' AND bucket >= ${first} AND bucket < ${last}`)
+    }
+  }
+}
+
+async function checkEnergyChartLayout (page: Page, day: string): Promise<void> {
   await openPage(page, 'Energiekosten')
   await page.getByRole('button', { name: 'Tag', exact: true }).click()
+  await page.locator('input[name="day"]').fill(day)
+  const consumerTable = page.locator('table.energy-costs')
+  await expect(consumerTable).toHaveAttribute('data-range', `${day} ${day}`)
+  await expect(consumerTable.locator('tfoot [data-field="kwh"]')).toHaveAttribute('data-value', '48')
+  await expect.poll(async () => Number(await consumerTable.locator('tfoot [data-field="chf"]').getAttribute('data-value'))).toBeCloseTo(14.4, 5)
   const cost = chart(page, 'Kosten pro Stunde')
   await expect(cost.locator('svg[role="img"]')).toBeVisible({ timeout: 60_000 })
   const currencyTotals = cost.locator('.series-total .series-value abbr')
@@ -286,7 +453,6 @@ test('F7 F24 F30 chart labels keep the Small font size and fit the card in both 
   await expect(cost.locator('svg rect[data-value] title').first()).toContainText('\nCHF: Schweizer Franken')
   await cost.locator('details.table summary').click()
   await expect(cost.locator('details.table tbody tr').first()).toBeVisible()
-  const consumerTable = page.locator('table.energy-costs')
   await expect(consumerTable.locator('thead th')).toHaveCount(7)
   const francs = consumerTable.locator('thead abbr').filter({ hasText: /^CHF$/ })
   await expect(francs).toHaveCount(2)
@@ -337,10 +503,9 @@ test('F7 F24 F30 chart labels keep the Small font size and fit the card in both 
         }
         await consumerTable.locator('thead th').first().scrollIntoViewIfNeeded()
         await consumerTable.evaluate(table => { table.parentElement!.scrollLeft = table.parentElement!.scrollWidth })
-        const lastColumn = consumerTable.locator('thead th').last()
-        await expect(lastColumn).toBeInViewport({ ratio: 1 })
+        await expectVisibleColumn(consumerTable.locator('thead th').last(), 'right')
         await consumerTable.evaluate(table => { table.parentElement!.scrollLeft = 0 })
-        await expect(consumerTable.locator('thead th').first()).toBeInViewport({ ratio: 1 })
+        await expectVisibleColumn(consumerTable.locator('thead th').first(), 'left')
       }
     }
   }
@@ -388,7 +553,32 @@ test('F7 F24 F30 chart labels keep the Small font size and fit the card in both 
       }
     }
   }
-})
+}
+
+async function expectVisibleColumn (column: Locator, edge: 'left' | 'right'): Promise<void> {
+  await expect(column).toBeInViewport()
+  const visible = await column.evaluate((cell, edge) => {
+    const frame = cell.closest('table')!.parentElement!
+    const frameBox = frame.getBoundingClientRect()
+    const left = Math.max(frameBox.left + frame.clientLeft, 0)
+    const right = Math.min(frameBox.left + frame.clientLeft + frame.clientWidth, document.documentElement.clientWidth)
+    const top = Math.max(frameBox.top + frame.clientTop, 0)
+    const bottom = Math.min(frameBox.top + frame.clientTop + frame.clientHeight, document.documentElement.clientHeight)
+    const content = document.createRange()
+    content.selectNodeContents(cell)
+    const text = content.getBoundingClientRect()
+    const box = cell.getBoundingClientRect()
+    // At 200% the consumer column can be wider than a phone; scrolling to its start
+    // must reveal the full heading and the left edge, just as the end reveals the right edge.
+    const fits = box.width <= right - left
+    return {
+      text: text.left >= left && text.right <= right && text.top >= top && text.bottom <= bottom,
+      clipped: Math.max(0, fits || edge === 'left' ? left - box.left : 0, fits || edge === 'right' ? box.right - right : 0, top - box.top, box.bottom - bottom)
+    }
+  }, edge)
+  expect(visible.text, 'the full heading lies inside the visible scroll frame').toBe(true)
+  expect(visible.clipped, 'clipped pixels at the outermost cell edge').toBeLessThanOrEqual(1)
+}
 
 test('F7 F9 graphs without recorder show the values since the page opened', async ({ page }) => {
   await loggedIn(page, 'live')

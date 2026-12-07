@@ -213,7 +213,7 @@ export async function settled (page: Page): Promise<void> {
  * Writes a value through the editor of a datapoint and waits for the confirmed read-back. Where the
  * device holds the value already, Save offers no write, and the shown value is the one asked for.
  */
-export async function writeValue (page: Page, unitPath: string, datapoint: number, value: string, shown: string, prefix = ''): Promise<void> {
+export async function writeValue (page: Page, unitPath: string, datapoint: number, value: string, shown: string, prefix: string): Promise<void> {
   await page.goto(`${prefix}${unitPath}`)
   await settled(page)
   const row = page.locator(`tr[data-datapoint="${datapoint}"]`)

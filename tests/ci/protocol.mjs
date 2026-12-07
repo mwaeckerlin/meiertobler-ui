@@ -48,6 +48,18 @@ export function browserRanges(inventory, durations, budget = 600, fallback = 300
   return ranges
 }
 
+export function browserMatrix(ranges) {
+  return Object.values(ranges).flat().map(({ name }) => ({ name }))
+}
+
+export function selectBrowserRange(ranges, entry) {
+  if (entry && Object.keys(entry).length === 1 && typeof entry.name === 'string') {
+    const selected = Object.values(ranges).flat().find((range) => range.name === entry.name)
+    if (selected) return selected
+  }
+  throw new Error('the browser range is not in the source plan')
+}
+
 export function validateBundle(manifest, expected, inspected) {
   for (const field of ['revision', 'source', 'arch']) if (manifest[field] !== expected[field]) throw new Error(`the image bundle has a different ${field}`)
   if (!architectures.includes(manifest.arch) || !/^[a-f0-9]{64}$/.test(manifest.archiveSha256 ?? '')) throw new Error('invalid bundle architecture or archive digest')

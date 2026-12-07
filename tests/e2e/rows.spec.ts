@@ -167,14 +167,18 @@ test('F3 F19 «Verlauf» beside the value names the last change in its tip and l
 })
 
 /** Label and value of every line of a form, grouped by the panel they stand on. */
-async function formColumns (page: Page, panels: string): Promise<Array<Array<{ labelLeft: number, labelRight: number, labelBottom: number, valueLeft: number, valueTop: number, controlLeft: number | null }>>> {
+async function formColumns (page: Page, panels: string) {
   return page.locator(panels).evaluateAll((all) => all.map((panel) => Array.from(panel.querySelectorAll('.form-row'))
     .filter((r) => r.getBoundingClientRect().width > 0)
     .map((r) => {
       const label = (r.querySelector(':scope > .form-label') as HTMLElement).getBoundingClientRect()
       const value = (r.querySelector(':scope > .form-value') as HTMLElement).getBoundingClientRect()
       const control = r.querySelector(':scope > .form-value > :is(input, select, label)')?.getBoundingClientRect()
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
       return {
+        name: r.querySelector('.name')?.textContent ?? '',
+        width: r.getBoundingClientRect().width / rem,
+        valueWidth: value.width / rem,
         labelLeft: Math.round(label.left),
         labelRight: Math.round(label.right),
         labelBottom: Math.round(label.bottom),
@@ -183,6 +187,17 @@ async function formColumns (page: Page, panels: string): Promise<Array<Array<{ l
         controlLeft: control ? Math.round(control.left) : null
       }
     })).filter((rows) => rows.length > 0))
+}
+
+function expectFormColumns (row: Awaited<ReturnType<typeof formColumns>>[number][number], where: string): void {
+  const name = `${where}: ${row.name}`
+  if (row.width < 35) {
+    expect(row.valueLeft, `${name}: the stacked control aligns with the label`).toBe(row.labelLeft)
+    expect(row.valueTop, `${name}: the control fits below the label`).toBeGreaterThanOrEqual(row.labelBottom - 1)
+  } else {
+    expect(row.valueLeft, `${name}: the control stands right of the label`).toBeGreaterThanOrEqual(row.labelRight)
+    expect(row.valueWidth, `${name}: the control column fits 20rem`).toBeGreaterThanOrEqual(19.99)
+  }
 }
 
 /** The font sizes of every shown text and control of the content, in rem. */
@@ -236,8 +251,7 @@ for (const width of [1280, 390]) {
       expect([...new Set(rows.map((r) => r.valueLeft))], `${where}: the values start at one edge`).toHaveLength(1)
       for (const r of rows) {
         if (r.controlLeft !== null) expect(r.controlLeft, `${where}: the control starts its column`).toBe(r.valueLeft)
-        if (width === 1280) expect(r.valueLeft, `${where}: the value stands right of its label`).toBeGreaterThanOrEqual(r.labelRight)
-        else expect([r.valueLeft, r.valueTop >= r.labelBottom - 1], `${where}: the value stands under its label`).toEqual([r.labelLeft, true])
+        expectFormColumns(r, where)
       }
     }
     // a long name wraps within its label: the help button stands beside the name, never on a line of its own
@@ -278,31 +292,21 @@ for (const width of [1280, 390]) {
   })
 }
 
-// on both sides of 35rem of a line, where the column of the control reaches 20rem: 624 px gives a line of exactly 35rem
+// The widths include rows on either side of the 35rem container breakpoint.
 test('F20 F23 a line of a form stands under its name wherever the column of its control would be narrower than 20rem, at 481, 560, 624, 640 and 800 px', async ({ page }) => {
   await loggedIn(page, 'postgres')
+  const layouts = new Set<string>()
   for (const width of [481, 560, 624, 640, 800]) {
     await page.setViewportSize({ width, height: 900 })
     await page.goto(`${base('postgres')}/settings?all`)
     await expect(page.locator('.operating-field[data-setting]').first()).toBeVisible()
     await expect(page.locator('#energy [data-field="assignment/hot_water_rise"] input')).toBeVisible()
-    const lines = await page.locator('.form-row').evaluateAll((rows) => {
-      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
-      return rows.filter((r) => r.getBoundingClientRect().width > 0).map((r) => {
-        const label = (r.querySelector(':scope > .form-label') as HTMLElement).getBoundingClientRect()
-        const value = (r.querySelector(':scope > .form-value') as HTMLElement).getBoundingClientRect()
-        return {
-          name: (r.querySelector('.name')?.textContent ?? '').trim(),
-          stacked: value.top >= label.bottom - 1 && Math.abs(value.left - label.left) < 1,
-          control: value.width / rem
-        }
-      })
-    })
+    const lines = (await formColumns(page, 'form.settings-form')).flat()
     expect(lines.length, `the lines of the form at ${width} px`).toBeGreaterThan(10)
-    const cramped = lines.filter((l) => !l.stacked && l.control < 20 - 0.01).map((l) => `${l.name}: ${l.control.toFixed(2)}rem`)
-    expect(cramped, `no control column beside its name is narrower than 20rem at ${width} px`).toEqual([])
-    // 481 and 560 px leave lines narrower than 35rem, 640 and 800 px wider ones
-    if (width <= 560) expect(lines.every((l) => l.stacked), `every line stacked at ${width} px`).toBe(true)
-    if (width >= 640) expect(lines.every((l) => !l.stacked), `every line side by side at ${width} px`).toBe(true)
+    for (const row of lines) {
+      expectFormColumns(row, `${width} px`)
+      layouts.add(row.width < 35 ? 'stacked' : 'side by side')
+    }
   }
+  expect([...layouts].sort(), 'the rendered rows exercise both layouts').toEqual(['side by side', 'stacked'])
 })

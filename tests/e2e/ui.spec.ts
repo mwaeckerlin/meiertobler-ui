@@ -64,7 +64,11 @@ const UNIT_PAGES = ['Regler', 'Heiz-/Kühlkreis 50', 'Heiz-/Kühlkreis 60', 'Hei
 const topLevel = (page: Page): Promise<string[]> => navigation(page).locator(':scope > ul > li').evaluateAll((items) => items.map((li) => (li.querySelector(':scope > a, :scope > button.group-toggle')?.textContent ?? '').trim()))
 
 test('F4 F27 the navigation shows the current page as the active tab, and a unit page in the group «Anlagenteile»', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
   await loggedIn(page, 'live')
+  const header = page.locator('header.top')
+  await expect(header.locator('.status[data-state="ok"]')).toBeVisible()
+  await expect(header).toHaveAttribute('data-layout', 'wide')
   const tabs = navigation(page)
   expect(await topLevel(page)).toEqual(TOP_LEVEL)
   const group = tabs.locator('li.group')
@@ -111,17 +115,18 @@ test('F4 F27 the navigation shows the current page as the active tab, and a unit
   await expect(group).toHaveAttribute('data-open', 'false')
   await toggle.click()
   await expect(group).toHaveAttribute('data-open', 'true')
-  await page.locator('h1').click()
+  // The heading spans the page. The menu covers its centre; its left edge stays outside the menu.
+  await page.getByRole('heading', { level: 1 }).click({ position: { x: 1, y: 1 } })
   await expect(group).toHaveAttribute('data-open', 'false')
   // the entries of the first level never stand on each other and stay inside the header
-  const header = await boxOf(page.locator('header.top'))
+  const headerBox = await boxOf(header)
   const tabBoxes = await tabs.locator(':scope > ul > li').evaluateAll((els) => els.map((e) => {
     const r = e.getBoundingClientRect()
     return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }
   }))
   for (const t of tabBoxes) {
-    expect(t.left).toBeGreaterThanOrEqual(header.x - 0.5)
-    expect(t.right).toBeLessThanOrEqual(header.x + header.width + 0.5)
+    expect(t.left).toBeGreaterThanOrEqual(headerBox.x - 0.5)
+    expect(t.right).toBeLessThanOrEqual(headerBox.x + headerBox.width + 0.5)
   }
   for (let i = 0; i < tabBoxes.length; i++) {
     for (let j = i + 1; j < tabBoxes.length; j++) {
@@ -146,11 +151,9 @@ test('F4 F27 on a phone the navigation is a menu that holds every destination, t
   await expect(button).toHaveText('Menü')
   await expect(button).toHaveAttribute('aria-expanded', 'false')
   await expect(tabs.locator('a').first()).toBeHidden()
-  // the status keeps its dot and the short word
-  await expect(page.locator('header.top .status .short')).toBeVisible()
-  await expect(page.locator('header.top .status .short')).toHaveText('Status')
-  await expect(page.locator('header.top .status .text')).toBeHidden()
-  // the header takes two lines, not a line per page
+  const status = page.locator('header.top').getByRole('button', { name: 'Zustand der Anlage: Keine Störung gemeldet' })
+  await expect(status.locator('.status-ok-symbol svg')).toBeVisible()
+  await expect(status.locator('.text')).toBeHidden()
   expect((await boxOf(page.locator('header.top'))).height, 'the header of a phone is compact').toBeLessThan(130)
   expect(await topLevel(page)).toEqual(TOP_LEVEL)
   const names = [...TOP_LEVEL.filter((name) => name !== 'Anlagenteile'), ...UNIT_PAGES]
@@ -283,16 +286,18 @@ const columnWidths = (page: Page): Promise<number[][]> => page.locator('table.da
 
 test('F3 the datapoint tables have one column layout, the same on every page and whatever their rows hold', async ({ page }) => {
   await loggedIn(page, 'live')
-  // the first read of 4801 of the circulation fails and has no value to stand in for: an error box in the row;
-  // the recorders of the other variants never read this datapoint
-  await fake('drop', 'POST', { count: 1, path: '/5/1/datapoints/4801' })
+  await fake('status', 'POST', { unit: '5/1', id: 4801, status: 503 })
   const layouts: Record<string, number[][]> = {}
   for (const path of unitPages) {
     await page.goto(`${base('live')}${path}`)
     await expect(page.locator('tr[data-datapoint]').first()).toBeVisible()
     const loading = await columnWidths(page)
     await settled(page)
-    if (path === '/unit/5/1') await expect(page.locator('tr[data-datapoint="4801"]').getByRole('alert')).toContainText('nicht erreichbar')
+    if (path === '/unit/5/1') {
+      const row = page.locator('tr[data-datapoint="4801"]')
+      await expect(row.getByRole('rowheader')).toBeVisible()
+      await expect(row.getByRole('alert')).toContainText(dictionary('de')['error.device_status'].replace('{status}', '503'))
+    }
     layouts[path] = await columnWidths(page)
     expect(layouts[path].length, `the tables of ${path}`).toBeGreaterThanOrEqual(1)
     expect(layouts[path], `the columns of ${path} while its rows load and when they have answered`).toEqual(loading)
@@ -425,8 +430,8 @@ test('F10 the tab «Fehler» lists the datapoints the device did not answer, wit
   // not supported: the point has no row at all on its page
   await expect(page.locator('tr[data-datapoint="3106"]')).toBeVisible()
   await expect(page.locator('tr[data-datapoint="3191"]')).toHaveCount(0)
-  // another answer the device does not give: the connection of one read drops
-  await fake('drop', 'POST', { count: 1, path: '/5/1/datapoints/4801' })
+  // The connection stays unavailable during retries and background reads until the recovery below.
+  await fake('drop', 'POST', { count: 1_000_000, path: '/5/1/datapoints/4801' })
   await page.goto(`${base('live')}/unit/5/1`)
   await settled(page)
   await page.goto(`${base('live')}/controller`)
@@ -440,8 +445,10 @@ test('F10 the tab «Fehler» lists the datapoints the device did not answer, wit
   await expect(page.locator('table.problems tr[data-unit="2/1"][data-datapoint="3191"]')).toHaveAttribute('data-code', 'device_not_available')
   await expect(page.locator('table.problems tr[data-unit="5/1"][data-datapoint="4801"]')).toContainText('Der SmartGuard ist nicht erreichbar')
   // a read that succeeds later takes the datapoint off the list
+  await fake('drop', 'POST', { count: 0 })
   await page.goto(`${base('live')}/unit/5/1`)
   await settled(page)
+  await expect(page.locator('tr[data-datapoint="4801"] .reading')).toHaveAttribute('data-state', 'ok')
   await page.goto(`${base('live')}/errors`)
   await expect(page.locator('table.problems tr[data-datapoint]').first()).toBeVisible()
   await expect(page.locator('table.problems tr[data-datapoint="4801"]')).toHaveCount(0)
@@ -494,7 +501,7 @@ test('F3 every datapoint with a help text has an (i) button that opens it in the
   await settled(page)
   await chooseLanguage(page, 'en')
   const button = page.locator('tr[data-datapoint="5201"] button.help')
-  await expect(button).toHaveAttribute('aria-label', `Help for "${english['dp:Raumtemperatur SOLL Heizen']}"`)
+  await expect(button).toHaveAccessibleName(english['ui.popover.help_for'].replace('{name}', english['dp:Raumtemperatur SOLL Heizen']))
   await button.focus()
   await page.keyboard.press('Enter')
   const text = page.locator('.popover:not([hidden]) .help-text')

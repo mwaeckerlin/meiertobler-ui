@@ -331,13 +331,14 @@ static HISTORY_RAW: [Column; 3] = [
     col("v", Float, Export, "Numeric value as stored by the recorder; the export applies no catalogue scaling. Null records an unavailable value. The stored row does not distinguish a missing sensor value from a failed or invalid read."),
 ];
 
-static HISTORY_AGGREGATE: [Column; 6] = [
+static HISTORY_AGGREGATE: [Column; 7] = [
     col("series", Text, Export, "Series key, as in history_raw."),
     col("bucket", Time, Export, "Start of the 15-minute bucket."),
     col("vmin", Float, Export, "Lowest value in the bucket, in the unit of the datapoint."),
     col("vavg", Float, Export, "Time-weighted average of the bucket, in the unit of the datapoint."),
     col("vmax", Float, Export, "Highest value in the bucket, in the unit of the datapoint."),
     col("n", Int, Export, "Number of stored non-null samples in this bucket. Zero can mean a held earlier value or no usable value; inspect vmin, vavg and vmax."),
+    col("coverage_runs", Json, Export, "Continuously covered parts of this quarter-hour. Each part gives start (inclusive) and end (exclusive) in Unix seconds, its min, time-weighted avg and max in the series unit. An empty array with a numeric bucket average means the full quarter was covered; with a null average it means no usable value. Null means this older aggregate has no recorded coverage detail."),
 ];
 
 static HISTORY_META: [Column; 2] = [
@@ -2179,6 +2180,7 @@ mod tests {
             schema.insert(name, columns.into_iter().collect());
         }
         schema.get_mut("change_log").unwrap().extend(CHANGE_LOG_ADDED_COLUMNS.iter().map(|c| (*c).to_owned()));
+        schema.get_mut("history_aggregate").unwrap().insert("coverage_runs".to_owned());
         let decided: BTreeMap<String, BTreeSet<String>> = TABLES.iter().map(|t| (t.name.to_owned(), t.columns.iter().map(|c| c.name.to_owned()).collect())).collect();
         for (table, columns) in &schema {
             let known = decided.get(table).unwrap_or_else(|| panic!("the table {table} has no decision in TABLES"));

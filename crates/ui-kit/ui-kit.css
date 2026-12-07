@@ -461,7 +461,7 @@ header.top:not([data-layout="wide"]) li.group > .group-links { padding-left: cal
 /* A phone can keep the menu, identity, normal status and named account in one
    row. The real texts still determine whether the header needs the second row. */
 @media (max-width: 48em) {
-  header.top[data-layout="compact"] { gap: var(--close); }
+  header.top[data-layout="compact"] { gap: var(--close); padding-inline: var(--short); }
   header.top[data-layout="compact"] .brand { gap: var(--close); font-size: 1rem; }
   header.top[data-layout="compact"] .brand .mark { width: var(--long); height: var(--long); }
   header.top[data-layout="compact"] :is(.menu-button, .account-button, .status) { gap: var(--close); min-height: 2.75rem; padding-inline: var(--short); }
@@ -476,16 +476,16 @@ header.top:not([data-layout="wide"]) li.group > .group-links { padding-left: cal
    by its symbol at the end, so a long user name never widens the header; the account menu names
    the user in full. A long command wraps between words inside its chip. */
 header.top[data-layout="tight"] {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  grid-template-areas: "menu brand brand" "status status account";
-  align-items: center;
-  row-gap: var(--short);
+  flex-wrap: wrap;
+  row-gap: 0;
+  padding-inline: var(--short);
 }
-header.top[data-layout="tight"] .menu-button { grid-area: menu; }
-header.top[data-layout="tight"] .brand { grid-area: brand; justify-self: end; }
-header.top[data-layout="tight"] .status-area { grid-area: status; flex-wrap: wrap; min-width: 0; margin-left: 0; }
-header.top[data-layout="tight"] .account { grid-area: account; justify-self: end; }
+header.top[data-layout="tight"] .brand { margin-inline-start: auto; gap: var(--close); font-size: 1rem; }
+header.top[data-layout="tight"] .brand .mark { width: var(--long); height: var(--long); }
+/* Start the status and account on their own row; the menu and brand can wrap independently at large text sizes. */
+header.top[data-layout="tight"]::before { content: ""; order: 1; flex-basis: 100%; height: var(--short); }
+header.top[data-layout="tight"] .status-area { order: 2; flex: 1 1 0; flex-wrap: wrap; min-width: 0; margin-left: 0; }
+header.top[data-layout="tight"] .account { order: 3; }
 header.top[data-layout="tight"] .command { white-space: normal; overflow-wrap: break-word; text-align: start; }
 /* the account by its symbol; its name stays the name of the button */
 header.top[data-layout="tight"] .account-button { justify-content: center; min-width: 2.75rem; min-height: 2.75rem; padding: 0; }
@@ -497,7 +497,8 @@ header.top[data-layout="tight"] .account-button > .label {
   clip-path: inset(50%);
   white-space: nowrap;
 }
-header.top[data-layout="tight"] .status { flex: 1 1 auto; min-width: 0; justify-content: start; white-space: normal; text-align: start; }
+header.top[data-layout="tight"] .status { flex: 1 1 auto; min-width: 0; justify-content: start; gap: var(--close); padding-inline: var(--short); white-space: normal; text-align: start; }
+header.top[data-layout="tight"] .status .text { min-width: 0; overflow-wrap: anywhere; }
 header.top[data-layout="tight"] .status-area:has(.command) .status[data-state="ok"] .text { display: none; }
 header.top[data-layout="tight"] .status-area:has(.command) .status[data-state="ok"] .short { display: inline; }
 
@@ -783,7 +784,6 @@ button.action[aria-expanded="true"] { color: var(--accent); }
 .chart-drawing { position: relative; min-width: 0; }
 .chart-drawing:focus-visible { outline: calc(2 * var(--hairline)) solid var(--accent); border-radius: var(--radius-control); }
 .chart-drawing .plot { cursor: crosshair; }
-.chart .plot .ref-label, .chart .plot .end-label .label { paint-order: stroke fill; stroke: var(--plot); stroke-width: 3; stroke-linejoin: round; }
 .chart-tooltip { box-sizing: border-box; position: absolute; inset-block-start: calc(2 * var(--gap)); inset-inline-start: var(--short); z-index: 4; inline-size: max-content; max-inline-size: calc(100% - 2 * var(--short)); padding: var(--short) var(--control-pad-x); background: var(--surface); color: var(--text); border: var(--hairline) solid var(--line-strong); border-radius: var(--radius-control); box-shadow: var(--elevation-panel); font-size: var(--size-small); pointer-events: none; }
 .chart-tooltip p { margin: 0 0 var(--short); font-variant-numeric: tabular-nums; }
 .chart-tooltip.at-end { inset-inline-start: auto; inset-inline-end: var(--short); }

@@ -114,6 +114,11 @@ test('F27 on a 390 px phone a healthy installation fits one header row with its 
   const layout = await widthOf(page, 390)
   expect(layout.layout).toBe('compact')
   expectDesigned(layout, '390 px · German · standard · normal operation')
+  // Desktop browsers with a permanent scrollbar reserve part of the same viewport width.
+  await page.evaluate(() => { document.documentElement.style.scrollbarGutter = 'stable' })
+  const withScrollbar = await widthOf(page, 390)
+  expect(withScrollbar.layout).toBe('compact')
+  expectDesigned(withScrollbar, '390 px with the scrollbar gutter')
   await expect(header.locator('.status-ok-symbol svg')).toBeVisible()
   await expect(header.locator('.menu-button > .label')).toBeVisible()
   await expect(header.locator('.account-button > .label')).toBeVisible()
@@ -121,6 +126,19 @@ test('F27 on a 390 px phone a healthy installation fits one header row with its 
   await status.click()
   await expect(page.locator('.popover:not([hidden]) .status-panel')).toBeVisible()
   await page.keyboard.press('Escape')
+  await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
+  const zoomed = await widthOf(page, 320)
+  for (const chip of zoomed.chips) expect(chip.overflow, chip.name).toBeLessThanOrEqual(1)
+  for (const [index, part] of zoomed.parts.entries()) {
+    expect(part.left, part.name).toBeGreaterThanOrEqual(zoomed.header.left - 0.5)
+    expect(part.right, part.name).toBeLessThanOrEqual(zoomed.header.right + 0.5)
+    for (const other of zoomed.parts.slice(index + 1)) {
+      expect(part.right <= other.left + 0.5 || other.right <= part.left + 0.5
+        || part.bottom <= other.top + 0.5 || other.bottom <= part.top + 0.5,
+      `320 px and double text size: ${part.name} and ${other.name} overlap`).toBe(true)
+    }
+  }
+  await page.evaluate(() => { document.documentElement.style.removeProperty('font-size') })
   await page.emulateMedia({ media: 'print' })
   await expect(header.locator('.brand')).toBeVisible()
   await expect(header.locator('nav, .status-area, .account, .menu-button').filter({ visible: true })).toHaveCount(0)

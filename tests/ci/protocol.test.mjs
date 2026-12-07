@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { browserRanges, sourceFingerprint, validateBundle, verifyArchive, verifyJobs, verifyReceipts, imageNames, architectures } from './protocol.mjs'
+import { browserMatrix, browserRanges, selectBrowserRange, sourceFingerprint, validateBundle, verifyArchive, verifyJobs, verifyReceipts, imageNames, architectures } from './protocol.mjs'
 
 const id = (value) => `sha256:${value.repeat(64)}`
 const fixture = () => {
@@ -35,6 +35,30 @@ test('F14 CI ranges preserve every browser case and reject impossible durations 
   assert.throws(() => browserRanges(cases, {}, 0), /budget/)
   const many = Array.from({ length: 130 }, (_, i) => ({ id: String(i), browser: true, project: i < 65 ? 'chromium' : 'firefox' }))
   assert.throws(() => browserRanges(many, {}, 300), /matrix limit/)
+})
+
+test('F14 GitHub matrix jobs select the ordered browser cases from the saved plan when GitHub rounds a duration', () => {
+  const chromium = ['first', 'middle', 'last'].map((id) => ({ id, browser: true, project: 'chromium' }))
+  const firefox = { id: 'other', browser: true, project: 'firefox' }
+  const ranges = browserRanges([chromium[0], firefox, ...chromium.slice(1)], { first: 194.2, middle: 194.2, last: 189.7, other: 10 })
+  const saved = ranges.chromium[0]
+  // In run 47722758852 the plan held 578.0999999999999 and GitHub passed 578.1.
+  assert.equal(saved.seconds, 578.0999999999999)
+  const oldMatrixEntry = { ...saved, seconds: 578.1 }
+  assert.notEqual(JSON.stringify(oldMatrixEntry), JSON.stringify(saved))
+
+  const matrix = JSON.parse(JSON.stringify(browserMatrix(ranges)))
+  assert.deepEqual(matrix, [{ name: 'chromium-1' }, { name: 'firefox-1' }])
+  for (const entry of matrix) {
+    const selected = selectBrowserRange(ranges, entry)
+    assert.equal(selected, entry.name === 'chromium-1' ? saved : ranges.firefox[0])
+  }
+  assert.deepEqual(saved.ids, ['first', 'middle', 'last'])
+  for (const entry of [null, {}, { name: 'unplanned' }, oldMatrixEntry, { name: saved.name, from: 'other' },
+    { name: saved.name, to: 'first' }, { name: saved.name, ids: ['last', 'middle', 'first'] },
+    { name: saved.name, ids: ['first', 'other', 'last'] }]) {
+    assert.throws(() => selectBrowserRange(ranges, entry), /browser range/)
+  }
 })
 
 test('F14 CI imports accept the recorded image IDs and refuse another architecture, source or image', () => {

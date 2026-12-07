@@ -65,6 +65,58 @@ async function systemPage (page: Page, variant: Parameters<typeof loggedIn>[1]):
 
 const NAME = /^meiertobler-export-\d{4}-\d{2}-\d{2}-\d{6}\.(json|zip)$/
 
+test('F34 Download stays under the pointer while the device identity and versions load', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await reset()
+  await loggedIn(page, 'mariadb')
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route(/\/api\/device\/(identity|versions)$/, async route => { await held; await route.continue() })
+  let starts = 0
+  let pointerDown = false
+  page.on('request', req => { if (req.method() === 'POST' && req.url().endsWith('/api/export/jobs')) starts++ })
+  try {
+    await openPage(page, 'System')
+    const button = section(page).getByRole('button', { name: de['system.export.download'] })
+    await expect(button).toBeDisabled()
+    await expect(button).toBeInViewport({ ratio: 1 })
+    const privacy = section(page).locator('[data-export="who"]')
+    await expect(privacy).toBeAttached()
+    const placement = await button.evaluate(control => {
+      const notice = control.closest('section.export')!.querySelector('[data-export="who"]')!
+      return {
+        noticeFollows: Boolean(control.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING),
+        controlBottom: control.getBoundingClientRect().bottom,
+        noticeTop: notice.getBoundingClientRect().top
+      }
+    })
+    expect(placement.noticeTop, 'the account privacy notice follows the download on a phone').toBeGreaterThanOrEqual(placement.controlBottom)
+    expect(placement.noticeFollows, 'assistive technology reads the form before the privacy notice').toBe(true)
+    await choose(page, 'log')
+    await expect(button).toBeEnabled()
+    await expect(page.locator('.system .document [role="status"]')).toHaveCount(2)
+    await button.scrollIntoViewIfNeeded()
+    const before = (await button.boundingBox())!
+    await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2)
+    await page.mouse.down()
+    pointerDown = true
+    release()
+    await expect(page.locator('.system .document dl')).toHaveCount(2)
+    const after = (await button.boundingBox())!
+    expect(Math.abs(after.y - before.y), 'the device details loaded between pressing and releasing Download').toBeLessThan(1)
+    expect(Math.abs(after.x - before.x)).toBeLessThan(1)
+    const [file] = await Promise.all([page.waitForEvent('download'), page.mouse.up()])
+    pointerDown = false
+    expect(await file.failure()).toBeNull()
+    expect(JSON.parse(readFileSync(await file.path(), 'utf8')).header.selection.areas).toEqual(['log'])
+    expect(starts).toBe(1)
+    await expect(page.locator('section.system > h1 + section.export')).toHaveCount(1)
+  } finally {
+    release()
+    if (pointerDown) await page.mouse.up()
+  }
+})
+
 test('F34 the choices of the page System: nothing chosen gives an instruction and no download, CSV belongs to the time series, the button follows the selection', async ({ page }) => {
   await systemPage(page, 'mariadb')
   const panel = section(page)
@@ -147,7 +199,7 @@ for (const variant of ['mariadb', 'postgres'] as const) {
     await loggedIn(page, variant)
     await fake('values', 'POST', { unit: '1007/1', id: 1114, value: 73 })
     // a device write gives the log a row; the recorder of the variant stores readings every 3 seconds
-    await writeValue(page, 'unit/1/1', 5201, '21', '21.0 °C')
+    await writeValue(page, '/unit/1/1', 5201, '21', '21.0 °C', base(variant))
     await expect.poll(async () => Number(await sql(variant, 'SELECT COUNT(*) FROM history_raw')), { timeout: 90_000 }).toBeGreaterThan(40)
     await expect.poll(async () => Number(await sql(variant, "SELECT COUNT(*) FROM history_raw WHERE series = '1007/1/1114' AND v = 73")), { timeout: 90_000 }).toBeGreaterThan(0)
     await openPage(page, 'System')
@@ -217,7 +269,10 @@ for (const variant of ['mariadb', 'postgres'] as const) {
     // the configuration: the effective operating settings with their sources, and no credential
     expect(exported.config.effective_operating.length).toBeGreaterThan(5)
     expect(exported.config.browser_preferences, 'the service keeps the view, so the browser passes only its language').toEqual({ source: 'browser', language: 'de', view: null })
-    expect(JSON.stringify(exported)).not.toContain('sealed_password"')
+    const { excluded, ...visibleHeader } = header
+    expect(excluded).toContainEqual(expect.objectContaining({ table: 'recorder_login', column: 'sealed_password' }))
+    const containsCredentialColumn = JSON.stringify({ ...exported, header: visibleHeader }).includes('sealed_password"')
+    expect(containsCredentialColumn, 'the excluded credential column is named only in the exclusion list').toBe(false)
   })
 }
 

@@ -1,28 +1,48 @@
 # Bugs
 
+## Fixed in 1.0.5
+
+### Values at the ends of two curves could overlap
+
+Firefox measured an endpoint value with its old text outline at 25 pixels high. Two equal readings could place their labels just 21 pixels apart. The chart now draws plain text and leaves at least 28 pixels between their baselines at the standard font size. The spacing scales with the font.
+
+### The download failed in a read-only container without a database
+
+An export needs a writable file while the service prepares the download. A database-free container with a read-only root filesystem had no writable data directory. It could show current readings but could not assemble their export. The image now declares `/data` as a volume. Docker supplies the writable directory even when no database or named data volume is configured.
+
+### Download moved during a click on the System page
+
+The device identity and version cards expanded as their readings arrived. In Firefox this moved Download below the pointer between pressing and releasing the mouse button. The service received no export request. The export now appears directly below the System heading, above both cards.
+
+### Earlier temperature readings disappeared after a change of recording interval
+
+A recording with five-minute samples followed by three-second samples showed only the recent temperature curve. The stored measurements were intact. The chart took the median interval across the whole period and classified the older five-minute steps as outages. Each older reading then started a new line segment. A segment containing a single point had no visible stroke.
+
+The chart keeps readings on both sides of an interval change, breaks the line at known interruptions and draws an isolated measurement as a dot.
+
 ## Fixed in 1.0.4
 
 ### Abbreviation explanations missing from energy totals and the export notice
 
 The totals inside and below the energy cost chart and its bar tooltips displayed CHF without its expansion. The System notice about exports without a database also displayed CSV and JSON as plain text. These texts now use the existing glossary through SVG titles and HTML abbreviation elements and retain their original wording and amounts.
 
-Regression: the existing chart typography case checks the CHF expansion in the drawn totals, the series totals below the chart and a bar tooltip. The existing export-without-database case checks the CSV and JSON expansions in the notice. Execution remains pending.
+Regression: the existing chart typography case checks the CHF expansion in the drawn totals, the series totals below the chart and a bar tooltip. The existing export-without-database case checks the CSV and JSON expansions in the notice.
 
 ### Energy comparison table split words and amounts on phones
 
 The actual 390-pixel dark view split consumer names, column headings, totals and percentages across short lines. Its 30rem table minimum allowed the global word-breaking rule to compress seven comparison columns. The table now takes its minimum width from its complete contents and uses the existing horizontal scroll area. All columns, amounts and right alignment remain available at the selected font size. Printed consumer rows align translated labels and right-aligned values in shared columns, so paper needs no horizontal scrolling. Incomplete-price notes stay below their amount. Status dots now belong to readings and the part-status cells; unassigned energy cells retain their text, dash and accessible label without a repeated status dot.
 
-Regression: the existing F7 F24 F30 font/theme/print-media case checks all seven columns and unchanged row contents, text-run line counts, reachable first and last columns, and labelled unknown cells at desktop and phone widths in both themes and normal/doubled base font. Print-media assertions retain the same row contents, match every value label to its column, and check complete row width, shared numeric alignment and the existing font size. A dedicated negative source variant restores only the original 30rem table minimum; status markers remain corrected, so failure reaches the text-wrapping assertion. Execution and native image review are pending.
+Regression: the existing F7 F24 F30 font/theme/print-media case checks all seven columns and unchanged row contents, text-run line counts, reachable first and last columns, and labelled unknown cells at desktop and phone widths in both themes and normal/doubled base font. Print-media assertions retain the same row contents, match every value label to its column, and check complete row width, shared numeric alignment and the existing font size. A dedicated negative source variant restores only the original 30rem table minimum; status markers remain corrected, so failure reaches the text-wrapping assertion.
 
 ### Full recording expanded monitoring labels
 
 The recorder inventory now contains every readable catalogue point. The generic missing-sensor loop also exposed each newly recorded point as a Prometheus label combination; the largest-installation regression measured 526 series against its unchanged limit below 500. The missing-sensor family now uses its established monitoring input inventory. Every previous flag and named family is retained, while complete recording and monitor/export snapshots remain unchanged. No extra device request is added.
 
-Regression: the unchanged `metrics::tests::cardinality` and the new complete flag-inventory/snapshot case. Negative proof disables only that label filter. Execution is pending.
+Regression: the unchanged `metrics::tests::cardinality` and the new complete flag-inventory/snapshot case. Negative proof disables only that label filter.
 
 ### Incomplete current-readings export
 
-The former current area contained only the recorder monitor inventory. The fresh capture now reads the complete discovered catalogue inventory before opening a database transaction. Raw answers, interpreted states and individual times are retained; the old monitor representation remains under `recorder_snapshot`. The full-inventory, raw-mode, failure, cancellation and credential-redaction regressions are written. Execution is pending.
+The former current area contained only the recorder monitor inventory. The fresh capture now reads the complete discovered catalogue inventory before opening a database transaction. Raw answers, interpreted states and individual times are retained; the old monitor representation remains under `recorder_snapshot`. The full-inventory, raw-mode, failure, cancellation and credential-redaction regressions are written.
 
 ### Chart controls overflowed narrow cards
 
@@ -30,13 +50,13 @@ The plot's 30rem SVG minimum width also applied to the small series colour marke
 
 The chart renderers now measure their card and base font. The plot follows its title, with compact series controls below it. The colour marker has its own dimensions. Long names wrap; selection lists scroll within their area. Full names and totals stand below a plot that uses the available card width. An open series selection shows the names once in its controls, with hover and keyboard focus identifying the related curve. Tooltip text wraps inside the card. Chart values, gaps, reference controls, projection markers, tables and stored choices are retained.
 
-Regression: the F7 F30 responsive-card case and F7 F24 F30 font/theme/print-media case in `tests/e2e/graphs.spec.ts`, plus the existing history-withheld resizing case in `tests/e2e/overview.spec.ts`. Execution and the native browser/paper review are pending.
+Regression: the F7 F30 responsive-card case and F7 F24 F30 font/theme/print-media case in `tests/e2e/graphs.spec.ts`, plus the existing history-withheld resizing case in `tests/e2e/overview.spec.ts`.
 
 ### Recording omitted readable datapoints
 
 The recorder selected only graph datapoints, omitting readable values such as Panasonic model 1007 datapoint 1114 «Heizen/Kühlen/Warmwasser (Betriebsmodus)». It now reads all catalogue datapoints of the controller and active parts, including settings. Model and instance matching and duplicate suppression remain in effect. Existing data is preserved, and newly included points acquire history from their first read. Mode codes retain their numeric values without an invented heating-state mapping.
 
-Regression: `recorded_series_follow_enabled_units` covers model-specific selection, formerly omitted points, a catalogue addition and duplicate units. Execution is pending.
+Regression: `recorded_series_follow_enabled_units` covers model-specific selection, formerly omitted points, a catalogue addition and duplicate units.
 
 ### Export download button
 
@@ -50,13 +70,13 @@ The F34 browser tests in `tests/e2e/export.spec.ts` cover a dropped start confir
 
 Energy costs grouped consumers as house and pool and offered a house-baseload split. Simultaneous circuit shares also used temperature differences without measured volume flow. The report now retains common energy as unassigned and lists circuits directly. Historical rows and settings remain readable. A circuit without an assigned share shows unknown consumption; known fixed fees remain visible with their own label.
 
-Regression: catalogue, API/database and browser cases preserve every total, reject temperature-only circuit shares, preserve historical configuration and distinguish unknown consumption from a genuine zero. Execution and native rendering are pending.
+Regression: catalogue, API/database and browser cases preserve every total, reject temperature-only circuit shares, preserve historical configuration and distinguish unknown consumption from a genuine zero.
 
 ### README write-confirmation capture
 
 The README capture tried to fill a datapoint's numeric editor while that editor was still closed. It now opens the row's Edit action before entering the proposed value, following the same path as an interface user.
 
-Regression: `npm run screenshots` must reach the actual write confirmation, capture it with its datapoint row, confirm the write and observe its successful read-back before continuing. Final execution is pending.
+Regression: `npm run screenshots` must reach the actual write confirmation, capture it with its datapoint row, confirm the write and observe its successful read-back before continuing.
 
 ### Energy projections and retained circuit history
 
@@ -66,7 +86,7 @@ Reports now identify assumed or missing tariffs, use the supported degree-hour f
 
 Sources: `crates/catalogue/src/energy.rs`, `assign` and `costs`; `crates/catalogue/src/projection.rs`, `observed` and `linear`; `crates/frontend/src/energy.rs`, `ReportView` and `report_stacks`.
 
-Regressions retain tariff, degree-hour, coverage and timing obligations. The changed catalogue cases `simultaneous_circuits_keep_their_combined_energy_unassigned_even_with_known_temperatures`, `exclusive_circuit_assignment_requires_every_relevant_state_to_be_current_and_documented`, `a_report_keeps_shared_energy_unassigned_at_its_actual_tariff` and `historical_consumer_rows_and_unallocated_fees_retain_every_amount_in_the_total` protect assignment and totals. Projection tests exclude wholly or partly historical pool fit intervals from a false zero forecast. Execution of these changes is pending.
+Regressions retain tariff, degree-hour, coverage and timing obligations. The changed catalogue cases `simultaneous_circuits_keep_their_combined_energy_unassigned_even_with_known_temperatures`, `exclusive_circuit_assignment_requires_every_relevant_state_to_be_current_and_documented`, `a_report_keeps_shared_energy_unassigned_at_its_actual_tariff` and `historical_consumer_rows_and_unallocated_fees_retain_every_amount_in_the_total` protect assignment and totals. Projection tests exclude wholly or partly historical pool fit intervals from a false zero forecast.
 
 ### Known circuits beside unassigned energy
 
@@ -74,7 +94,7 @@ An earlier report hid circuits without their own assigned energy. A later house/
 
 Historical consumer rows, saved settings, tariff controls, heater controls and total amounts remain available. Current calculations use no house/pool grouping, pool-circuit selection or separate house-baseload split. Physical manufacturer datapoints retain their names and values.
 
-Regression: the catalogue assignment, legacy, mixed-interval and fee cases, the real database/API case `the_energy_settings_list_real_circuits_and_shared_energy_remains_unassigned`, and the browser case «F24 circuit allocations, fixed fees and totals follow the recorded consumers». Execution and native rendering are pending.
+Regression: the catalogue assignment, legacy, mixed-interval and fee cases, the real database/API case `the_energy_settings_list_real_circuits_and_shared_energy_remains_unassigned`, and the browser case «F24 circuit allocations, fixed fees and totals follow the recorded consumers».
 
 ### Recording after sign-in
 

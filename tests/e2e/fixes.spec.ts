@@ -804,7 +804,7 @@ test('F23 F30 the cost card sums today from midnight and yesterday up to the sam
   const state = cost.locator('article.card')
   await expect(value).toHaveText('CHF 1.50', { timeout: 60_000 })
   await expect(state).toHaveAttribute('data-state', 'ok')
-  await expect(context).toContainText(/Gestern bis .+: CHF 0\.75\./)
+  await expect(context).toContainText(/Gestern bis .+: CHF\u00a00\.75\./)
   scenario = 'partial'
   await page.reload()
   await expect(value).toHaveText('CHF 1.50 unvollständig', { timeout: 60_000 })

@@ -284,7 +284,6 @@ pub fn ExportPanel(database: Signal<Option<bool>>) -> impl IntoView {
             <div class="export-intro">
                 <h2 id="export-title">{move || t("system.export.title")}</h2>
                 <p>{move || t("system.export.intro")}</p>
-                <p data-export="who">{move || t("system.export.who")}</p>
             </div>
             <div class="export-form">
                 <fieldset class="choices" aria-labelledby="export-title" disabled=move || monitor.busy.get()>
@@ -327,6 +326,7 @@ pub fn ExportPanel(database: Signal<Option<bool>>) -> impl IntoView {
                     reason.map(|reason| view! { <p class="message error" role="alert" data-export="failed">{tf("system.export.failed", &[("reason", reason)])}</p> })
                 }}
             </div>
+            <p class="export-privacy" data-export="who">{move || t("system.export.who")}</p>
         </section>
     }
 }

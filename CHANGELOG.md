@@ -1,3 +1,13 @@
+- 2026-12-07 **1.0.5**
+    - a read-only container can export current readings and browser settings without a database. The image provides a writable `/data` volume for preparing the download.
+    - the System page opens with the data export. On phones the choices and download button come before the privacy note. Download stays in place while the device identity and versions load below it.
+    - the phone header keeps the menu, device status and account within reach when a scrollbar takes up space. At large text sizes the menu and brand wrap above the status and account controls.
+    - charts leave room between the first time on the horizontal axis and the lowest value on the vertical axis. Values at the ends of the curves are spaced apart even when several series reach the same temperature.
+    - selecting a time on a chart lists every selected series. A missing observation has its own label, and a measured zero keeps its value and unit. The same readings are available from the keyboard.
+    - temperature and power charts keep older readings visible when the sampling interval changes. Gaps in the recording break the line and a single reading appears as a dot. The heat pump’s coefficient of performance also breaks where either power reading is missing or the electrical input is zero.
+    - new 15-minute averages retain the start, end, minimum, time-weighted average and maximum for each continuous stretch. These values appear in the JSON and CSV time-series exports under `history_aggregate.coverage_runs`. Existing averages keep their stored values.
+    - browser test jobs select their assigned cases by name from the saved release plan. Rounding a time estimate during transfer to GitHub's runners no longer prevents the tests from starting.
+
 - 2026-12-07 **1.0.4**
     - after a write to the controller, the result shows what the device read back and whether the change could be recorded. It distinguishes a missing history database from a failed log entry.
     - the energy comparison table keeps complete names and amounts at its content width inside the existing horizontal scroll area; all seven columns remain available on phones and at enlarged text sizes, printed consumer rows align all their values beside the same translated column labels, while unassigned energy cells retain their labels without repeated status dots

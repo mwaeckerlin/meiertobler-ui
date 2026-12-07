@@ -972,6 +972,7 @@
  "ui.chart.below": "Au-dessous de l’échelle :",
  "ui.chart.day": "Jour",
  "ui.chart.no_data": "Pas encore de valeurs.",
+ "ui.chart.no_reading": "Aucune mesure",
  "ui.chart.period_totals": "Total par série sur la période choisie",
  "ui.chart.select_series": "Choisissez une série sous « Séries de mesures » pour afficher la courbe.",
  "ui.chart.series": "Séries de mesures",

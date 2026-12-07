@@ -451,11 +451,11 @@ pub fn SystemPage() -> impl IntoView {
     view! {
         <section class="system">
             <h1>{move || t("system.title")}</h1>
+            <crate::export::ExportPanel database=Signal::derive(move || recorder.get().and_then(Result::ok).map(|r| r.active)) />
             <div class="grid">
                 <Document title="system.identity" url="/api/device/identity" />
                 <Document title="system.versions" url="/api/device/versions" />
             </div>
-            <crate::export::ExportPanel database=Signal::derive(move || recorder.get().and_then(Result::ok).map(|r| r.active)) />
             <RecorderPanel info=recorder />
             <SettingsLink />
             <section>

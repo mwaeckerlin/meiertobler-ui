@@ -972,6 +972,7 @@
  "ui.chart.below": "Unterhalb der Skala:",
  "ui.chart.day": "Tag",
  "ui.chart.no_data": "Noch keine Werte.",
+ "ui.chart.no_reading": "Kein Messwert",
  "ui.chart.period_totals": "Summe je Datenreihe im gewählten Zeitraum",
  "ui.chart.select_series": "Wähle unter «Datenreihen» eine Messreihe für das Diagramm.",
  "ui.chart.series": "Datenreihen",

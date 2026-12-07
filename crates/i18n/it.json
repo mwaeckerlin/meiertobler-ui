@@ -972,6 +972,7 @@
  "ui.chart.below": "Sotto la scala:",
  "ui.chart.day": "Giorno",
  "ui.chart.no_data": "Ancora nessun valore.",
+ "ui.chart.no_reading": "Nessuna misura",
  "ui.chart.period_totals": "Totale per serie nel periodo selezionato",
  "ui.chart.select_series": "Seleziona una serie in «Serie di misure» per visualizzare il grafico.",
  "ui.chart.series": "Serie di misure",

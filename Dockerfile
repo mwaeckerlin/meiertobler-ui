@@ -39,7 +39,7 @@ COPY --chown=coder:coder vendor vendor
 COPY --chown=coder:coder crates crates
 RUN mkdir -p crates/server/web && cp crates/frontend/static/* crates/ui-kit/ui-kit.css crates/server/web/
 RUN --mount=type=cache,target=/home/coder/.cargo/registry,uid=101,gid=1001 --mount=type=cache,target=/app/target,uid=101,gid=1001 find crates -type f -exec touch {} + && cargo check --locked -p frontend -p ui-kit --target wasm32-unknown-unknown
-RUN --mount=type=cache,target=/home/coder/.cargo/registry,uid=101,gid=1001 --mount=type=cache,target=/app/target,uid=101,gid=1001 find crates -type f -exec touch {} + && cargo test --locked --no-fail-fast -p catalogue -p i18n -p ui-kit -p smartguard-fake; first=$?; cargo test --locked --no-fail-fast -p meiertobler-ui --lib --bins --test proxy --test start --test metrics; second=$?; cargo test --locked -p meiertobler-ui --features test-support --test store --no-run; third=$?; test "$first" = 0 && test "$second" = 0 && test "$third" = 0
+RUN --mount=type=cache,target=/home/coder/.cargo/registry,uid=101,gid=1001 --mount=type=cache,target=/app/target,uid=101,gid=1001 find crates -type f -exec touch {} + && cargo test --locked --no-fail-fast -p catalogue -p i18n -p ui-kit -p frontend -p smartguard-fake; first=$?; cargo test --locked --no-fail-fast -p meiertobler-ui --lib --bins --test proxy --test start --test metrics; second=$?; cargo test --locked -p meiertobler-ui --features test-support --test store --no-run; third=$?; test "$first" = 0 && test "$second" = 0 && test "$third" = 0
 
 FROM build AS store-build
 RUN --mount=type=cache,target=/home/coder/.cargo/registry,uid=101,gid=1001 --mount=type=cache,target=/app/target,uid=101,gid=1001 find crates -type f -exec touch {} + && TARGET="$(rustc -vV | sed -n 's/host: //p')" && RUSTFLAGS="-C target-feature=+crt-static" cargo test --locked --no-run --target "$TARGET" -p meiertobler-ui --features test-support --test store --message-format=json > /app/store-build.json && cp "$(sed -n 's/.*"executable":"\([^"]*\/store-[^"]*\)".*/\1/p' /app/store-build.json | tail -n 1)" /app/store-tests
@@ -71,7 +71,8 @@ ENTRYPOINT ["/usr/bin/smartguard-fake"]
 FROM ${RUNTIME_BASE}
 ENV CONTAINERNAME="meiertobler-ui" RUST_LOG="info"
 EXPOSE 8080
-# the directory of the volume with the key for the stored login of the recorder (DATA_DIR)
+# Private export files and the key for the recorder login use this writable volume.
 COPY --from=build --chown=somebody:somebody /app/data /data
+VOLUME ["/data"]
 COPY --from=build /app/meiertobler-ui /usr/bin/meiertobler-ui
 ENTRYPOINT ["/usr/bin/meiertobler-ui"]

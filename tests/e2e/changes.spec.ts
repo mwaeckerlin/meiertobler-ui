@@ -1,13 +1,13 @@
 import { test, expect, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { base, csrf, fake, loggedIn, reset, saveSettings, settingField, settingsActions, username, writeValue } from './stack'
+import { base, csrf, fake, loggedIn, openPage, reset, saveSettings, settingField, settingsActions, username, writeValue } from './stack'
 import { helpBlocks, helpParts } from './help'
 
 test.beforeEach(async () => { await reset() })
 
 /** The page of the settings dialog, opened from the system page. */
 async function settingsDialog (page: Page): Promise<void> {
-  await page.getByRole('navigation').getByRole('link', { name: 'System' }).click()
+  await openPage(page, 'System')
   await page.getByRole('link', { name: 'Einstellungen öffnen' }).click()
   await expect(page.getByRole('heading', { level: 1, name: 'Einstellungen' })).toBeVisible()
 }
@@ -155,7 +155,8 @@ test('F20 F33 the settings page saves every changed setting with one Save, refus
   await saveSettings(page)
   await expect(idle.locator('[data-field="source"]')).toHaveText('Vorgabe')
   await expect(retention.locator('[data-field="source"]')).toHaveText('Vorgabe')
-  await page.getByRole('navigation').getByRole('link', { name: 'System' }).click()
+  await page.setViewportSize({ width: 900, height: 900 })
+  await openPage(page, 'System')
   await expect(page.locator('section.recorder')).toContainText('5 Sekunden')
 
   await settingsDialog(page)
@@ -260,7 +261,7 @@ test('F33 the settings form takes no input while a save runs', async ({ page }) 
 
 test('F20 with SETTINGS_DIALOG=false the dialog is hidden and the API refuses changes', async ({ page }) => {
   await loggedIn(page, 'mysql')
-  await page.getByRole('navigation').getByRole('link', { name: 'System' }).click()
+  await openPage(page, 'System')
   await expect(page.locator('section.settings-link [data-operating="off"]')).toContainText('SETTINGS_DIALOG=false')
   await expect(page.getByRole('link', { name: 'Einstellungen öffnen' })).toHaveCount(0)
   await page.goto(`${base('mysql')}/settings`)

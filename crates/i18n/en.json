@@ -972,6 +972,7 @@
  "ui.chart.below": "Below the scale:",
  "ui.chart.day": "Day",
  "ui.chart.no_data": "No values yet.",
+ "ui.chart.no_reading": "No reading",
  "ui.chart.period_totals": "Total per series for the selected period",
  "ui.chart.select_series": "Choose a series under Data series to draw the chart.",
  "ui.chart.series": "Data series",

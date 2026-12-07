@@ -87,7 +87,51 @@ async fn aggregate_view_includes_the_latest_samples() {
     let h = store.history(&["e".into()], start - 3 * DAY, start + 1100, start + 1100, Some(days(30)), 1000, &EVERY_ROUND).await.unwrap();
     assert_eq!(h.resolution, Resolution::Aggregate);
     let points: Vec<(i64, Option<f64>)> = h.series["e"].iter().map(|p| (p.t, p.v)).collect();
-    assert_eq!(points, vec![(start + BUCKET / 2, Some(1.0)), (start + BUCKET + BUCKET / 2, Some(5.0))]);
+    assert_eq!(points, vec![(start + 90, Some(1.0)), (start + 120, None), (start + 1050, Some(5.0))]);
+    store.clear().await.unwrap();
+}
+
+#[tokio::test]
+async fn chart_gaps_survive_thinning_retention_and_a_reconnect_without_reinterpreting_old_aggregates() {
+    let store = Store::connect(&url()).await.unwrap();
+    store.clear().await.unwrap();
+    drop(store);
+    let db = raw_database().await;
+    let start = 100 * DAY;
+    // Two replicas open a version-2 database with a genuine old aggregate, concurrently.
+    statement(&db, "ALTER TABLE history_aggregate DROP COLUMN coverage_runs").await;
+    statement(&db, "UPDATE history_meta SET amount = 2 WHERE name = 'schema_version'").await;
+    let sql = format!("INSERT INTO history_aggregate (series,bucket,vmin,vavg,vmax,n) VALUES ('controller/1115',{},1,3,5,2)", start - 2 * BUCKET);
+    statement(&db, &sql).await;
+    let database_url = url();
+    let (first, second) = tokio::join!(Store::connect(&database_url), Store::connect(&database_url));
+    let store = first.unwrap();
+    drop(second.unwrap());
+    let slow = Timing { interval: 300, keepalive: 300 };
+    let fast = Timing { interval: 3, keepalive: 3 };
+    let unit = "controller/1115";
+    for (offset, reading) in [(0, Some(2.0)), (300, Some(2.0)), (600, Some(2.0)), (603, Some(2.0)),
+                              (660, Some(8.0)), (663, None), (666, Some(12.0))] {
+        store.insert_changed(start + offset, &[(unit.into(), reading)], if offset < 600 { &slow } else { &fast }).await.unwrap();
+    }
+    let report = store.history(&[unit.into()], start, start + 670, start + 670, None, 5, &fast).await.unwrap();
+    assert_eq!(report.series[unit].iter().map(|p| p.v).collect::<Vec<_>>(), [Some(2.0), None, Some(8.0), None, Some(12.0)]);
+    let later = start + 10 * DAY;
+    store.maintain(later, Some(days(1)), None, fast).await.unwrap();
+    assert_eq!(store.counts().await.unwrap().0, 0);
+    drop(store);
+    let store = Store::connect(&url()).await.unwrap();
+    let report = store.history(&[unit.into()], start - 3 * DAY, start + BUCKET, later, Some(days(1)), 100, &fast).await.unwrap();
+    let points = &report.series[unit];
+    assert_eq!(points.iter().map(|p| (p.t - start, p.v)).collect::<Vec<_>>(),
+               [(-1350, Some(3.0)), (-900, None), (303, Some(2.0)), (606, None), (661, Some(8.0)), (663, None), (667, Some(12.0))]);
+    assert_eq!((points[0].min, points[0].max), (Some(1.0), Some(5.0)));
+    assert_eq!((points[4].min, points[4].max), (Some(8.0), Some(8.0)));
+    let coverage: Vec<Option<String>> = sqlx::query("SELECT coverage_runs FROM history_aggregate ORDER BY bucket")
+        .fetch_all(&db).await.unwrap().iter().map(|r| r.try_get(0).unwrap()).collect();
+    assert!(coverage[0].is_none(), "the old aggregate remains unchanged");
+    let details: Value = serde_json::from_str(coverage[1].as_deref().unwrap()).unwrap();
+    assert_eq!(details[1], json!({"start": start + 660, "end": start + 663, "min": 8.0, "avg": 8.0, "max": 8.0}));
     store.clear().await.unwrap();
 }
 
@@ -1464,6 +1508,7 @@ async fn a_database_of_version_1_0_0_opens_with_its_history() {
         "CREATE TABLE history_meta (name VARCHAR(64) NOT NULL PRIMARY KEY, amount BIGINT NOT NULL)",
         "INSERT INTO history_meta (name, amount) VALUES ('schema_version', 1), ('aggregated_until', 0)",
         "INSERT INTO history_raw (series, t, v) VALUES ('controller/1115', 1000, 4.5), ('controller/1115', 1060, 5.0)",
+        "INSERT INTO history_aggregate (series, bucket, vmin, vavg, vmax, n) VALUES ('controller/1115', 0, 3.0, 4.25, 6.0, 10)",
     ] {
         sqlx::query(statement).execute(&database).await.unwrap();
     }
@@ -1472,7 +1517,11 @@ async fn a_database_of_version_1_0_0_opens_with_its_history() {
     let values: Vec<Option<f64>> = history.series["controller/1115"].iter().map(|p| p.v).collect();
     assert_eq!(values, vec![Some(4.5), Some(5.0)], "the history of 1.0.0 stays");
     let version: i64 = sqlx::query("SELECT amount FROM history_meta WHERE name = 'schema_version'").fetch_one(&database).await.unwrap().get(0);
-    assert_eq!(version, 2);
+    assert_eq!(version, meiertobler_ui::recorder::SCHEMA_VERSION);
+    let old = sqlx::query("SELECT vmin, vavg, vmax, n, coverage_runs FROM history_aggregate WHERE bucket = 0")
+        .fetch_one(&database).await.unwrap();
+    assert_eq!((old.get::<f64, _>(0), old.get::<f64, _>(1), old.get::<f64, _>(2), old.get::<i64, _>(3)), (3.0, 4.25, 6.0, 10));
+    assert!(old.get::<Option<String>, _>(4).is_none(), "version 1 recorded no sub-quarter coverage");
     assert!(store.observe_setting(100, "1/1", 5201, &json!(20.0)).await.unwrap().is_none(), "the settings history of 1.0.1 works");
     store.save_settings(100, &dialog_save(&[("RECORDER_INTERVAL", Some("10s"), "60s", "10s")]), &Actor::device("recorder")).await.unwrap();
     assert_eq!(store.changes(&ChangeFilter::default(), 0).await.unwrap().1, 1, "the change log works");
@@ -1580,9 +1629,11 @@ async fn a_bucket_without_a_stored_sample_gets_the_value_held_into_it() {
     assert_eq!((buckets[2].0, buckets[2].1, buckets[2].3), (1800, Some(20.0), Some(22.0)));
     assert!((buckets[2].2.unwrap() - mixed).abs() < 1e-9, "the average weighs each value by its time: {buckets:?}");
     assert_eq!(buckets[3], (2700, Some(22.0), Some(22.0), Some(22.0)));
-    for (i, bucket) in buckets.iter().enumerate().skip(4) {
+    for (i, bucket) in buckets.iter().enumerate().skip(4).take(2) {
         assert_eq!(*bucket, (900 * i as i64, Some(22.0), Some(22.0), Some(22.0)), "the value held into the newest quarter hours");
     }
+    assert_eq!(buckets[6], ((5400 + 6030) / 2 - BUCKET / 2, Some(22.0), Some(22.0), Some(22.0)),
+               "the open quarter is shown in the middle of its recorded portion");
     let counts: Vec<(i64, i64)> = sqlx::query("SELECT bucket, n FROM history_aggregate WHERE series = 'h' ORDER BY bucket")
         .fetch_all(&raw_database().await)
         .await
@@ -2483,6 +2534,9 @@ async fn the_time_series_hold_every_stored_row_with_their_units_and_their_explan
     };
     assert_eq!(notes["history_raw.t"], "Time of the stored sample. Its validity depends on the recorder_timing periods and the next observation; a gap can end validity before the next stored sample.");
     assert_eq!(notes["history_aggregate.n"], "Number of stored non-null samples in this bucket. Zero can mean a held earlier value or no usable value; inspect vmin, vavg and vmax.");
+    let exported_aggregates = table_rows(&export, "series", "history_aggregate");
+    assert!(exported_aggregates.iter().any(|row| row["coverage_runs"].as_array().is_some_and(|runs| !runs.is_empty())),
+            "the JSON export contains the observed portions of a partial quarter");
     assert_eq!(notes["energy_quarter.covered"], "Seconds of the bucket covered by known input values: power for heat-pump consumers, switching state for electric heating elements.");
     state.store.as_ref().unwrap().clear().await.unwrap();
 }

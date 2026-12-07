@@ -3,7 +3,7 @@ import { createReadStream, mkdirSync, readFileSync, writeFileSync, readdirSync, 
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { architectures, imageNames, sha, readJson, sourceFingerprint, browserRanges, validateBundle, verifyArchive, verifyJobs, verifyReceipts } from './protocol.mjs'
+import { architectures, imageNames, sha, readJson, sourceFingerprint, browserMatrix, browserRanges, selectBrowserRange, validateBundle, verifyArchive, verifyJobs, verifyReceipts } from './protocol.mjs'
 
 const root = process.cwd()
 if (process.env.GITHUB_ACTIONS !== 'true' || fileURLToPath(import.meta.url) !== path.join(root, 'tests/ci/pipeline.mjs')) throw new Error('Use npm test locally; invoke test:ci from the isolated CI checkout.')
@@ -77,7 +77,7 @@ if (mode === 'plan') {
   const ranges = browserRanges(inventory, readJson(path.join(root, 'tests/ci/durations.json')).seconds)
   save(planFile, { ...rebuild, source: sourceFingerprint(root), inventory, ranges })
   emit('build', String(rebuild.build))
-  emit('browser', JSON.stringify(Object.values(ranges).flat()))
+  emit('browser', JSON.stringify(browserMatrix(ranges)))
 } else if (mode === 'prepare') {
   native()
   const plan = currentPlan()
@@ -108,7 +108,7 @@ if (mode === 'plan') {
 } else if (mode === 'run') {
   native()
   const plan = currentPlan(), task = process.env.CI_TASK
-  const range = process.env.CI_RANGE ? JSON.parse(process.env.CI_RANGE) : null
+  const range = task === 'browser' ? selectBrowserRange(plan.ranges, JSON.parse(process.env.CI_RANGE ?? 'null')) : null
   let args, expected
   if (task === 'cheap') {
     const names = ['docs', 'runner', 'ci', 'ci:metadata', 'ci:audit-tool', 'i18n', 'compose', 'audit:npm']
@@ -119,8 +119,6 @@ if (mode === 'plan') {
   } else if (task === 'contract') {
     args = ['--only', 'image:contract', '--only', 'store:']; expected = plan.inventory.filter((c) => c.id === 'image:contract' || c.id.startsWith('store:'))
   } else if (task === 'browser') {
-    const known = Object.values(plan.ranges).flat().find((r) => r.name === range?.name)
-    if (!known || JSON.stringify(known) !== JSON.stringify(range)) throw new Error('the browser range is not in the source plan')
     args = range.ids.flatMap((id) => ['--exact', id]); expected = plan.inventory.filter((c) => range.ids.includes(c.id))
   } else throw new Error(`unknown test task ${task}`)
   if (!expected.length) throw new Error('the CI test selection is empty')

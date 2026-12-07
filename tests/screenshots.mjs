@@ -76,9 +76,11 @@ function seedSql (now) {
     'CREATE TABLE IF NOT EXISTS history_raw (series VARCHAR(64) NOT NULL, t BIGINT NOT NULL, v DOUBLE PRECISION, PRIMARY KEY (series, t));',
     'CREATE TABLE IF NOT EXISTS history_aggregate (series VARCHAR(64) NOT NULL, bucket BIGINT NOT NULL, vmin DOUBLE PRECISION, vavg DOUBLE PRECISION, vmax DOUBLE PRECISION, n BIGINT NOT NULL, PRIMARY KEY (series, bucket));',
     'CREATE TABLE IF NOT EXISTS history_meta (name VARCHAR(64) NOT NULL PRIMARY KEY, amount BIGINT NOT NULL);',
+    'CREATE TABLE IF NOT EXISTS recorder_timing (since BIGINT NOT NULL PRIMARY KEY, interval_seconds BIGINT NOT NULL, keepalive_seconds BIGINT NOT NULL);',
     // version 1 has these three tables; the service adds the tables of version 2 when it starts
     "INSERT INTO history_meta (name, amount) VALUES ('schema_version', 1), ('aggregated_until', 0) ON CONFLICT (name) DO NOTHING;",
     'DELETE FROM history_raw; DELETE FROM history_aggregate;',
+    `INSERT INTO recorder_timing (since,interval_seconds,keepalive_seconds) VALUES (${times[0]},${STEP},${STEP}) ON CONFLICT (since) DO NOTHING;`,
     ...Array.from({ length: Math.ceil(values.length / 1000) }, (_, i) =>
       `INSERT INTO history_raw (series, t, v) VALUES ${values.slice(i * 1000, (i + 1) * 1000).join(',')};`),
     `INSERT INTO history_aggregate (series, bucket, vmin, vavg, vmax, n) SELECT series, t - MOD(t, ${BUCKET}), MIN(v), AVG(v), MAX(v), COUNT(v) FROM history_raw WHERE t < ${current} GROUP BY series, t - MOD(t, ${BUCKET});`,
@@ -195,12 +197,15 @@ async function energyScreenshots (page, app) {
   await page.screenshot({ path: energyImage, fullPage: true })
   console.log('wrote', path.relative(root, energyImage))
   await page.goto(`${app}/settings#energy`)
-  await expect(page.getByRole('heading', { level: 2, name: 'Energiekosten', exact: true })).toBeFocused()
+  const heading = page.getByRole('heading', { level: 2, name: 'Energiekosten', exact: true })
+  await expect(heading).toBeFocused()
   const period = page.locator('fieldset.energy-period[data-period="2026-01-01"]')
   await expect(period).toBeVisible()
   await expect(period.locator('[data-field="period/2026-01-01/component/1/name"] input')).toHaveValue('Energie')
   await expect(page.locator('form.settings-form .form-actions').getByRole('button', { name: 'Speichern', exact: true })).toBeVisible()
   await page.evaluate(() => document.fonts.ready)
+  await heading.evaluate(el => el.scrollIntoView({ block: 'start', behavior: 'instant' }))
+  await expect(period.locator('[data-field="period/2026-01-01/component/1/name"] input')).toBeInViewport()
   await shoot(page, 'energy-settings')
 }
 
@@ -268,11 +273,11 @@ try {
     await download.click()
     await expect(download).toBeDisabled()
     await expect(exportSection.getByRole('progressbar')).toBeVisible()
-    await shoot(page, 'export', exportSection)
+    await shoot(page, 'export')
     // A fast export can finish between two progress updates. Keep its initial progress in that case.
     const measured = exportSection.locator('progress[value]:not([value="0"]):visible')
     const showsCount = measured.waitFor().then(() => true, () => false)
-    if (await Promise.race([showsCount, received.then(() => false)])) await shoot(page, 'export', exportSection)
+    if (await Promise.race([showsCount, received.then(() => false)])) await shoot(page, 'export')
     const file = await received
     expect(await file.failure()).toBeNull()
     await page.goto(app)
@@ -339,6 +344,12 @@ try {
     await signIn(small, app, state.username, state.password)
     await overviewReady(small)
     await shoot(small, 'phone')
+    await small.goto(`${app}/system`)
+    const phoneDownload = small.locator('section.system > h1 + section.export [data-export="download"]')
+    await expect(phoneDownload).toBeDisabled()
+    await expect(small.locator('section.system .document dl')).toHaveCount(2)
+    await expect(phoneDownload).toBeInViewport({ ratio: 1 })
+    await shoot(small, 'system-phone')
     await phone.close()
 
     // Add the two energy views after every existing image, preserving the earlier capture states.

@@ -46,7 +46,7 @@ A fault banner appears while a fault is reported. Card values refresh at the rec
 
 The charts show temperatures, electrical and heating power, COP, compressor running hours and starts per day, flow temperature against outdoor temperature, and operating states. COP is approximate because the device reports power in whole kilowatts.
 
-- The plot comes first. Use the pointer or touch a point to read a measurement. With keyboard focus on a line chart, use the arrow keys to step through the readings or Home and End for the first and last. Open **Data series** to show or hide individual lines. Their readings remain in the table.
+- Point to a curve or touch it to see the time and each selected sensor's reading. “No reading” means that sensor supplied no value at that time. To step through a line chart with the keyboard, focus the plot and use the arrow keys. Home and End take you to the first and last readings. Open **Data series** to show or hide individual lines. Their readings remain in the table.
 - Constant recorded values use dashed reference lines. A value far outside the measured range is named below the chart. Show all limits draws those references.
 - Room temperature targets are initially hidden from the circuit chart. Switch them on in Data series.
 - Two hot water sensors can share a line when at least 95% of their paired readings differ by no more than the configured threshold. The default difference is 0.5 kelvin, equal to a 0.5°C temperature difference. Show separately draws both sensors; their individual values remain in the tooltip and table.
@@ -70,7 +70,9 @@ With a database, your arrangement follows your sign-in to other devices. Without
 | Compressor | Dark theme |
 | ![Compressor](doc/screenshots/compressor.png) | ![Dark theme](doc/screenshots/overview-dark.png) |
 
-With recording enabled, choose 24 hours, 7 days, 30 days or 1 year. The source text says whether the chart uses individual readings or 15-minute averages. Without recording, the charts contain only readings collected since the page opened.
+With recording enabled, choose 24 hours, 7 days, 30 days or 1 year. The chart identifies its source as individual readings or 15-minute averages. Without recording, the charts show readings collected since you opened the page.
+
+A change in the recording interval keeps the earlier readings visible. A break in the line marks a period without a valid reading. An isolated reading appears as a dot. New 15-minute averages preserve interruptions within each quarter hour. Older averages can show a missing quarter hour, but carry no detail about shorter interruptions.
 
 Open **Table** below any chart to read its measurements and timestamps. On the state timeline, the table gives the start and end of each operating state.
 
@@ -185,7 +187,7 @@ If the SmartGuard reports that this installation does not provide a datapoint (s
 
 ### System
 
-System shows the controller's identity, hardware and software versions, identified heat pump model, recording state, recording interval and the latest sampling, settings-check and aggregation times. A failed recording round includes its cause.
+At the top of **System** you can [download the installation data](#export-data). Below the export, the page shows the controller's identity, hardware and software versions, and detected heat pump model. The recording section gives the sampling interval and the times of the latest measurement, settings check and aggregation. If a recording round fails, its cause appears here.
 
 The component tables separate In use and Not in use. Their links open the component pages in both cases. Reload configuration refreshes the detected installation. Under All heat pump models, expand a model to reach its nine documented instances. These pages query the actual SmartGuard; a model listed in the document need not exist in the installation.
 
@@ -199,12 +201,14 @@ System shows the export phase and the number of completed readings or rows. Down
 
 ![System showing the progress of a data export](doc/screenshots/export.png)
 
+[Export controls on a phone](doc/screenshots/system-phone.png)
+
 The default download is one JSON file. Select **Time series** and **Include CSV files** to receive a ZIP archive with the same JSON file and five spreadsheet files, one per time-series table. The JSON header gives the export time, units and included tables. Each table lists its row count and time range.
 
 | Choice | Content |
 | --- | --- |
 | Current readings | Fresh reads of every readable catalogue point of the controller and discovered enabled parts. Includes raw JSON and response text with credentials redacted, interpreted values, per-request times and individual errors. The device identity and firmware/hardware/parameter version documents appear under `current.device`, each with its own times and error state. Labels, enablement and configuration failures are included in discovery. The separate `recorder_snapshot` keeps the earlier recorder round, age and stale flags. |
-| Time series | `history_raw`, `history_aggregate`, `energy_quarter`, `recorder_timing` and `history_meta`: every retained row, nothing thinned or interpolated, with the dictionary of the series and consumers |
+| Time series | All retained rows from `history_raw`, `history_aggregate`, `energy_quarter`, `recorder_timing` and `history_meta`, with a dictionary of series and consumers. New 15-minute averages include details of any interruptions. |
 | Log | Retained change events in `change_log`, including user, origin, sign-in method and previous, new and requested values; device-setting observation intervals in the separate `settings_history` table |
 | User configuration | Saved operating settings, effective values and their sources, all energy settings and tariff periods, and your own saved display level and overview layout. Includes the browser's current language and, when stored locally, its display level and overview layout. Supplied browser settings appear under `browser_preferences`; when none are supplied, this field reports `source: "not_provided"`. |
 
@@ -303,7 +307,7 @@ Sign in once with the SmartGuard account to enable recording. The service stores
 | `POSTGRES_USER` | `meiertobler` | PostgreSQL database account |
 | `POSTGRES_PASSWORD` | none | Password for that database account; set this or `POSTGRES_PASSWORD_FILE` |
 | `POSTGRES_PASSWORD_FILE` | none | Secret file containing that database account's password |
-| `DATA_DIR` | `/data` | Persistent, writable directory containing `recorder.key`, the key for the stored recorder password |
+| `DATA_DIR` | `/data` | Writable directory for preparing exports and storing the recorder's encryption key, `recorder.key`. The image declares `/data` as a volume. Mount a named volume there to keep the key when replacing the container. |
 | `BASE_PATH` | `/` | Path prefix the service answers below, for example `/meiertobler/`; a reverse proxy passes it on without stripping it |
 | `SESSION_COOKIE_SECURE` | `true` | Whether the session cookie carries `Secure`; `false` only where the interface is served over plain HTTP |
 | `PUBLIC_URL` | none | Origin the browser uses, for example `https://swarm-01`, without a path; required with OpenID Connect; `npm start` sets it to the published address, which the start log names |

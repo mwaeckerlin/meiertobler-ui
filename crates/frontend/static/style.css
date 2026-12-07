@@ -34,18 +34,21 @@ details.reason p { margin: var(--close) 0; }
 .export {
   display: grid;
   grid-template-columns: minmax(13rem, 1fr) minmax(0, 2fr);
+  grid-template-areas: "intro form" "privacy form";
+  grid-template-rows: max-content 1fr;
   align-items: start;
-  gap: var(--wide);
+  gap: var(--gap) var(--wide);
   padding: clamp(var(--gap), 2vw, var(--wide));
   border: var(--hairline) solid var(--line);
   border-radius: var(--radius);
   background: var(--surface);
   box-shadow: var(--elevation-rest);
 }
+.export-intro { grid-area: intro; }
 .export-intro h2 { margin: 0 0 var(--short); }
 .export-intro p, .export-form p { margin: 0; }
-.export-intro p + p { margin-top: var(--gap); color: var(--text-quiet); font-size: var(--size-small); }
-.export-form { display: grid; gap: var(--short); min-width: 0; container: export-form / inline-size; }
+.export-privacy { grid-area: privacy; margin: 0; color: var(--text-quiet); font-size: var(--size-small); }
+.export-form { grid-area: form; display: grid; gap: var(--short); min-width: 0; container: export-form / inline-size; }
 .export .choices {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--short);
@@ -74,7 +77,7 @@ details.reason p { margin: var(--close) 0; }
 .export-meter progress { grid-column: 1 / -1; width: 100%; height: .65rem; accent-color: var(--accent); }
 .export-retrieve { justify-self: start; max-width: 100%; overflow-wrap: anywhere; }
 @media (max-width: 46rem) {
-  .export { grid-template-columns: minmax(0, 1fr); gap: var(--gap); }
+  .export { grid-template: "intro" auto "form" auto "privacy" auto / minmax(0, 1fr); }
 }
 
 /* the login: the one block of its page, in a panel */

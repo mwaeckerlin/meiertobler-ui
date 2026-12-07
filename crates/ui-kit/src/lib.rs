@@ -56,6 +56,7 @@ pub const KEYS: &[&str] = &[
     "ui.chart.below",
     "ui.chart.day",
     "ui.chart.no_data",
+    "ui.chart.no_reading",
     "ui.chart.period_totals",
     "ui.chart.select_series",
     "ui.chart.series",

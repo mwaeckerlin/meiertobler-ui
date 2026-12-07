@@ -860,9 +860,11 @@ for (const width of [1280, 400]) {
     const charts = await page.locator('section.board figure.line-chart:has(svg)').evaluateAll((figures) => figures.map((figure) => {
       const svg = figure.querySelector('svg[data-drawing]')!.getBoundingClientRect()
       const plot = figure.querySelector('rect.plot-ground')!.getBoundingClientRect()
-      const labels = Array.from(figure.querySelectorAll('g.end-label')).map((g) => {
-        const r = g.getBoundingClientRect()
-        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, text: Array.from(g.querySelectorAll('text')).map((t) => (t.textContent ?? '').replace(/\s+/g, ' ').trim()).join(' ') }
+      // The leader lines of two equal readings meet at the same measured height.
+      // Text boxes must remain separate even when their leaders touch.
+      const labels = Array.from(figure.querySelectorAll('g.end-label text')).map((label) => {
+        const r = label.getBoundingClientRect()
+        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, text: (label.textContent ?? '').trim() }
       })
       return {
         title: figure.querySelector('h3')?.textContent ?? '?',
@@ -908,17 +910,24 @@ for (const width of [1280, 400]) {
 test('F30 long series names wrap in their controls and five endpoint values fit the full-width plot at 400 px', async ({ page }) => {
   await page.setViewportSize({ width: 400, height: 900 })
   // the recording draws 5222, 5201 and 5202 as lines: each follows the flow with an offset of its own, inside the scale of the chart
-  await page.route('**/api/history?*', async (route) => {
+  let fixtureServed = false
+  await page.route(url => url.pathname === '/api/history', async (route) => {
     const response = await route.fetch()
     const answer = await response.json()
-    const flow = answer.series?.['1/1/1001'] as Array<{ t: number, v: number | null }> | undefined
-    if (flow) {
-      for (const [key, offset] of [['1/1/5222', 2], ['1/1/5201', -3], ['1/1/5202', -6]] as const) answer.series[key] = flow.map((p) => ({ ...p, v: p.v === null ? null : p.v + offset }))
+    const params = new URL(route.request().url()).searchParams
+    if (params.get('series')?.split(',').includes('1/1/1001')) {
+      const from = Number(params.get('from'))
+      const flow = [30, 33, 31].map((v, i) => ({ t: from + (i + 1) * 1200, v }))
+      for (const [key, offset] of [['1/1/1001', 0], ['1/1/1002', -1], ['1/1/5222', 2], ['1/1/5201', -3], ['1/1/5202', -6]] as const) {
+        answer.series[key] = flow.map(p => ({ t: p.t, v: p.v + offset }))
+      }
+      fixtureServed = true
     }
     await route.fulfill({ response, json: answer })
   })
-  await loggedIn(page, 'live')
+  await loggedIn(page, 'postgres')
   await boardDrawn(page, STANDARD.length)
+  await expect.poll(() => fixtureServed).toBe(true)
   const chart = lineChart(page, 'Heiz-/Kühlkreis 50: Vorlauf, Rücklauf, Sollwerte und Grenzen')
   for (const id of [5201, 5202]) {
     await inSeries(chart, async (list) => { await list.locator(`label.series-row[data-series="1/1/${id}"] input[role="switch"]`).check({ timeout: 2000 }) })
@@ -935,22 +944,22 @@ test('F30 long series names wrap in their controls and five endpoint values fit 
         return { text: name.textContent ?? '', size: parseFloat(getComputedStyle(name).fontSize), height: box.height, inside: box.left >= row.left && box.right <= row.right }
       }),
       svg: { left: box.left, right: box.right, top: box.top, bottom: box.bottom },
-      labels: Array.from(figure.querySelectorAll('g.end-label')).map((g) => {
-        const r = g.getBoundingClientRect()
-        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, lines: Array.from(g.querySelectorAll('text')).map((t) => (t.textContent ?? '').replace(/\s+/g, ' ').trim()) }
+      labels: Array.from(figure.querySelectorAll('g.end-label text')).map((label) => {
+        const r = label.getBoundingClientRect()
+        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, text: (label.textContent ?? '').trim() }
       })
     }
   })
   expect(drawing.labels.length, 'a label per drawn line').toBeGreaterThanOrEqual(5)
   for (const label of drawing.labels) {
-    const what = `«${label.lines.join(' ')}»`
+    const what = `«${label.text}»`
     expect(label.right, `${what} inside the drawing`).toBeLessThanOrEqual(drawing.svg.right + 0.5)
     expect(label.top, `${what} inside the drawing`).toBeGreaterThanOrEqual(drawing.svg.top - 0.5)
     expect(label.bottom, `${what} inside the drawing`).toBeLessThanOrEqual(drawing.svg.bottom + 0.5)
   }
   for (let i = 0; i < drawing.labels.length; i++) {
     for (let j = i + 1; j < drawing.labels.length; j++) {
-      expect(apart(drawing.labels[i], drawing.labels[j]), `«${drawing.labels[i].lines.join(' ')}» and «${drawing.labels[j].lines.join(' ')}» overlap`).toBe(true)
+      expect(apart(drawing.labels[i], drawing.labels[j]), `«${drawing.labels[i].text}» and «${drawing.labels[j].text}» overlap`).toBe(true)
     }
   }
   expect(drawing.names.length).toBeGreaterThanOrEqual(5)
@@ -992,9 +1001,8 @@ function lockHistory (from: number, to: number, start: number | null, single = t
 /** Answers the history requests of 2053 from `answer` and records each span; every other history request goes to the service. */
 async function mockLockHistory (page: Page, answer: (from: number, to: number) => Record<string, unknown>): Promise<Array<{ from: number, to: number }>> {
   const requests: Array<{ from: number, to: number }> = []
-  await page.route('**/api/history?*', async (route) => {
+  await page.route(url => url.pathname === '/api/history' && url.searchParams.get('series') === 'controller/2053', async (route) => {
     const url = new URL(route.request().url())
-    if (url.searchParams.get('series') !== 'controller/2053') return route.fallback()
     const [from, to] = [Number(url.searchParams.get('from')), Number(url.searchParams.get('to'))]
     requests.push({ from, to })
     await route.fulfill({ json: answer(from, to) })
@@ -1003,15 +1011,20 @@ async function mockLockHistory (page: Page, answer: (from: number, to: number) =
 }
 
 const lockButton = (page: Page): Locator => page.locator('header.top .status-area button.command')
-const zurichTime = (seconds: number): string => new Intl.DateTimeFormat('de-CH', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Zurich' }).format(new Date(seconds * 1000))
+async function localClock (page: Page): Promise<(seconds: number) => string> {
+  const timeZone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)
+  const formatter = new Intl.DateTimeFormat('de-CH', { timeZone, hour: '2-digit', minute: '2-digit' })
+  return seconds => formatter.format(seconds * 1000)
+}
 
 test('F27 a lock that started more than two days ago names the time of its start, found in the averages of seven days and the single readings around it', async ({ page }) => {
-  // three days ago, at a whole minute
-  const start = Math.floor((Date.now() / 1000 - 3 * 86400) / 60) * 60
+  // Three days and two hours ago, so the clock time differs from a live reading today.
+  const start = Math.floor((Date.now() / 1000 - 3 * 86400 - 2 * 3600) / 60) * 60
   const requests = await mockLockHistory(page, (from, to) => lockHistory(from, to, start))
   await loggedIn(page, 'postgres')
   await fake('values', 'POST', { unit: 'controller', id: 2053, value: true })
-  await expect(lockButton(page)).toHaveText(`EVU-Sperre aufgezeichnet: ${zurichTime(start)}`, { timeout: 60_000 })
+  const time = await localClock(page)
+  await expect(lockButton(page)).toHaveText(`EVU-Sperre aufgezeichnet: ${time(start)}`, { timeout: 60_000 })
   // the first request spans seven days, the second at most two around the start
   expect(requests[0].to - requests[0].from, 'seven days of averages').toBe(7 * 86400)
   expect(requests[1].to - requests[1].from, 'single readings of at most two days').toBeLessThanOrEqual(2 * 86400)
@@ -1032,7 +1045,8 @@ test('F27 a lock that started in the newest quarter hour names its start once th
   await expect(lockButton(page)).toHaveText(/^EVU-Sperre bereits gemeldet: /, { timeout: 60_000 })
   await expect.poll(() => requests.length, { timeout: 30_000 }).toBeGreaterThanOrEqual(4)
   stored = true
-  await expect(lockButton(page)).toHaveText(`EVU-Sperre aufgezeichnet: ${zurichTime(start)}`, { timeout: 60_000 })
+  const time = await localClock(page)
+  await expect(lockButton(page)).toHaveText(`EVU-Sperre aufgezeichnet: ${time(start)}`, { timeout: 60_000 })
   // once found, nothing is looked up any more
   const count = requests.length
   await page.waitForTimeout(10_000)
@@ -1060,15 +1074,16 @@ test('F27 a lock recorded only in the running quarter hour, whose average lies a
   await loggedIn(page, 'postgres')
   await fake('values', 'POST', { unit: 'controller', id: 2053, value: true })
   const button = lockButton(page)
-  await expect(button).toHaveText(/^EVU-Sperre bereits gemeldet: \d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}$/, { timeout: 60_000 })
+  await expect(button).toHaveText(/^EVU-Sperre bereits gemeldet: \d{2}\.\d{2}\.\d{4},\s\d{2}:\d{2}$/, { timeout: 60_000 })
   await expect.poll(() => requests.length, { timeout: 30_000 }).toBeGreaterThanOrEqual(2)
   // the time is that of a reading of this page, between the start of the case and now: never the middle of the average
   const end = Math.floor(Date.now() / 1000)
   const minutes = new Set<string>()
-  for (let t = begin - 60; t <= end + 60; t += 30) minutes.add(zurichTime(t))
+  const time = await localClock(page)
+  for (let t = begin - 60; t <= end + 60; t += 30) minutes.add(time(t))
   const shown = ((await button.textContent()) ?? '').trim().slice(-5)
   expect(minutes.has(shown), `«${shown}» is a time between the start of the case and now`).toBe(true)
-  if (!minutes.has(zurichTime(middle))) expect(shown, 'not the middle of the average').not.toBe(zurichTime(middle))
+  if (!minutes.has(time(middle))) expect(shown, 'not the middle of the average').not.toBe(time(middle))
 })
 
 test('F30 an unchanged limit far outside the measured values is named below the drawing until «Alle Grenzen zeigen» draws it as a reference line', async ({ page }) => {
@@ -1138,7 +1153,14 @@ test('F30 the room setpoints are off until switched on, named below the circuit 
   // the table keeps every series, the room setpoints switched off included
   const names = await chart.locator('label.series-row .series-name').allTextContents()
   expect(names).toContain('Raumtemperatur SOLL Heizen')
-  await expect(chart.locator('details.table thead th')).toHaveText(['Zeit', ...names])
+  const table = chart.locator('details.table')
+  await table.locator('summary').click()
+  const headings = table.getByRole('columnheader')
+  await expect(headings).toHaveCount(names.length + 1)
+  await expect(headings.first()).toHaveText('Zeit')
+  await expect(headings.locator('.name')).toHaveText(names)
+  await expect(headings.locator('.abbr-definitions')).toHaveText(['Min. = Minimum', 'Max. = Maximum', 'Min. = Minimum'])
+  await table.locator('summary').click()
   await inSeries(chart, async (list) => { await list.locator('label.series-row[data-series="1/1/5201"] input[role="switch"]').check({ timeout: 2000 }) })
   await expect(heating).toHaveCount(1)
   await expect(chart.locator('path.series[data-series="1/1/5202"]')).toHaveCount(0)

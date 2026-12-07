@@ -16,7 +16,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use ui_kit::board::{Board, Card, Row, SeriesOption};
-use ui_kit::charts::{BarChart, Line, LineChart, Scatter, Segment, Stack, StackedBarChart, Timeline, TimelineRow, Together, pair, unchanged};
+use ui_kit::charts::{BarChart, Line, LineChart, Scatter, Segment, Stack, StackedBarChart, Timeline, TimelineRow, Together, pair, unchanged_with_source};
 use ui_kit::icons::{Icon, icon};
 use ui_kit::text::abbreviated;
 use ui_kit::view::{Level, Size, count_visit, layout, level, set_level, stored};
@@ -40,6 +40,8 @@ struct HistoryPoint {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 struct HistoryAnswer {
     resolution: String,
+    #[serde(default)]
+    explicit_gaps: bool,
     series: BTreeMap<String, Vec<HistoryPoint>>,
 }
 
@@ -432,6 +434,7 @@ struct Data {
     bounds: Bounds,
     /// The readings the recording holds without a value; they break every «unchanged».
     gaps: Gaps,
+    explicit_gaps: bool,
     from: f64,
     to: f64,
     report: Option<Report>,
@@ -449,6 +452,7 @@ impl Data {
             bounds: self.bounds.get(&k).copied(),
             default_off: false,
             gaps: self.gaps.get(&k).cloned().unwrap_or_default(),
+            explicit_gaps: self.explicit_gaps,
         }
     }
 
@@ -456,7 +460,74 @@ impl Data {
         let k = key(unit, id);
         let points = self.points.get(&k)?;
         let gaps: &[f64] = self.gaps.get(&k).map(Vec::as_slice).unwrap_or_default();
-        unchanged(points, self.bounds.get(&k).copied(), gaps, self.from, self.to).then(|| points.last().map(|p| p.1)).flatten()
+        unchanged_with_source(points, self.bounds.get(&k).copied(), gaps, self.from, self.to, self.explicit_gaps).then(|| points.last().map(|p| p.1)).flatten()
+    }
+}
+
+/// The ratio is undefined when either power reading is missing or the heat pump draws no electricity.
+fn cop_line(key: String, heating: &Line, electrical: &Line) -> Line {
+    let mut line = Line::new(key, t("chart.cop"), t("short.cop"), 3, Vec::new());
+    line.explicit_gaps = heating.explicit_gaps && electrical.explicit_gaps;
+    line.gaps.extend_from_slice(&heating.gaps);
+    line.gaps.extend_from_slice(&electrical.gaps);
+    line.gaps.extend(electrical.points.iter().filter(|(_, kw)| *kw <= 0.0).map(|p| p.0));
+    line.gaps.sort_unstable_by(f64::total_cmp);
+    let mut unpaired = Vec::new();
+    for &(time, heat) in &heating.points {
+        let right = electrical.points.partition_point(|p| p.0 < time);
+        let before = right.checked_sub(1).and_then(|i| electrical.points.get(i));
+        let nearest = before.into_iter().chain(electrical.points.get(right)).min_by(|a, b| (a.0 - time).abs().total_cmp(&(b.0 - time).abs()));
+        if let Some(&(at, electrical_kw)) = nearest.filter(|(at, kw)| *kw > 0.0 && (time - at).abs() <= 120.0) {
+            let next_gap = line.gaps.partition_point(|gap| *gap < time.min(at));
+            if line.gaps.get(next_gap).is_none_or(|gap| *gap > time.max(at)) {
+                line.points.push((time, heat / electrical_kw));
+                continue;
+            }
+        }
+        unpaired.push(time);
+    }
+    line.gaps.extend(unpaired);
+    line.gaps.sort_unstable_by(f64::total_cmp);
+    line.gaps.dedup();
+    line
+}
+
+/// Keep the first failed reading after each valid run, including while the browser has no database history.
+fn append_live((points, gaps): &mut (Points, Gaps), key: String, time: f64, value: Option<f64>) {
+    if let Some(v) = value {
+        points.entry(key).or_default().push((time, v));
+    } else if let Some(&(last, _)) = points.get(&key).and_then(|series| series.last()) {
+        let breaks = gaps.entry(key).or_default();
+        if breaks.last().is_none_or(|at| *at < last) { breaks.push(time); }
+    }
+}
+
+#[cfg(test)]
+mod power_tests {
+    use super::*;
+
+    #[test]
+    fn f30_cop_preserves_gaps_in_either_power_reading_and_when_the_unit_is_off() {
+        let mut heat = Line::new(String::new(), String::new(), String::new(), 1, vec![(0.0, 6.0), (30.0, 6.0), (60.0, 8.0), (90.0, 9.0), (600.0, 8.0)]);
+        let mut input = Line::new(String::new(), String::new(), String::new(), 2, vec![(0.0, 2.0), (40.0, 2.0), (60.0, 0.0), (90.0, 3.0)]);
+        heat.explicit_gaps = true;
+        input.explicit_gaps = true;
+        heat.gaps.push(35.0);
+        input.gaps.push(75.0);
+        let ratio = cop_line("cop".into(), &heat, &input);
+        assert_eq!(ratio.points, [(0.0, 3.0), (90.0, 3.0)]);
+        assert_eq!(ratio.gaps, [30.0, 35.0, 60.0, 75.0, 600.0]);
+        assert!(ratio.explicit_gaps);
+    }
+
+    #[test]
+    fn f30_live_gaps_survive_without_a_history_database() {
+        let mut samples = (Points::new(), Gaps::new());
+        for (time, value) in [(0.0, None), (3.0, Some(20.0)), (6.0, None), (9.0, None), (12.0, Some(21.0)), (15.0, None)] {
+            append_live(&mut samples, "flow".into(), time, value);
+        }
+        assert_eq!(samples.0["flow"], [(3.0, 20.0), (12.0, 21.0)]);
+        assert_eq!(samples.1["flow"], [6.0, 15.0]);
     }
 }
 
@@ -564,14 +635,13 @@ fn chart_cards(data: &Data, expert: bool) -> Vec<Card> {
     for u in &pumps {
         let electrical = data.line(*u, graphs::POWER_ELECTRICAL, "", 1);
         let heating = data.line(*u, graphs::POWER_HEATING, "", 2);
-        let cop: Vec<(f64, f64)> = pair(&heating.points, &electrical.points).into_iter().filter(|(_, _, e)| *e > 0.0).map(|(t, h, e)| (t, h / e)).collect();
+        let cop = cop_line(format!("{}/cop", u.key()), &heating, &electrical);
         let power_key = format!("chart:power:{}", u.key());
         let title = format!("{}{}", prefix(*u), t("chart.power"));
         chart(power_key.clone(), "power", title.clone(), Size::Medium, line_chart(title, t("unit.kw"), vec![electrical, heating], Some(t("chart.power_resolution")), power_key, Vec::new(), Vec::new()));
         let cop_key = format!("chart:cop:{}", u.key());
         let title = format!("{}{}", prefix(*u), t("chart.cop"));
-        let cop_line = Line::new(format!("{}/cop", u.key()), t("chart.cop"), t("short.cop"), 3, cop);
-        chart(cop_key.clone(), "power", title.clone(), Size::Medium, line_chart(title, String::new(), vec![cop_line], Some(t("chart.cop_note")), cop_key, Vec::new(), Vec::new()));
+        chart(cop_key.clone(), "power", title.clone(), Size::Medium, line_chart(title, String::new(), vec![cop], Some(t("chart.cop_note")), cop_key, Vec::new(), Vec::new()));
         let hours = daily_differences(&counter_series(&data.points, *u, Counter::CompressorHours));
         let cycles = daily_differences(&counter_series(&data.points, *u, Counter::CompressorCycles));
         let title = format!("{}{}", prefix(*u), t("chart.compressor_hours"));
@@ -973,7 +1043,7 @@ fn Alarm() -> impl IntoView {
 #[component]
 pub fn Overview() -> impl IntoView {
     let recorder = RwSignal::new(None::<Result<RecorderInfo, Failure>>);
-    let live = RwSignal::new(Points::new());
+    let live = RwSignal::new((Points::new(), Gaps::new()));
     let latest = RwSignal::new(Latest::new());
     let history = RwSignal::new(None::<Result<HistoryAnswer, Failure>>);
     let report = RwSignal::new(None::<Report>);
@@ -1072,10 +1142,9 @@ pub fn Overview() -> impl IntoView {
                         return;
                     }
                     let result = read(s.unit, s.id).await.map(|a| a.reading);
-                    if let Ok(reading) = &result {
-                        if let Some(v) = reading.number() {
-                            let _ = live.try_update(|m| m.entry(s.key()).or_default().push((round, v)));
-                        }
+                    if !info.active {
+                        let value = result.as_ref().ok().and_then(Reading::number);
+                        let _ = live.try_update(|samples| append_live(samples, s.key(), round, value));
                     }
                     let _ = latest.try_update(|m| {
                         m.insert(s.key(), result);
@@ -1146,9 +1215,10 @@ pub fn Overview() -> impl IntoView {
                 })
                 .collect();
             let source = if answer.resolution == "raw" { t("overview.source_raw") } else { t("overview.source_aggregate") };
-            Some((Some(Data { discovery, points, bounds, gaps, from: now - range.get(), to: now, report: report.get() }), source))
+            Some((Some(Data { discovery, points, bounds, gaps, explicit_gaps: answer.explicit_gaps, from: now - range.get(), to: now, report: report.get() }), source))
         } else {
-            Some((Some(Data { discovery, points: live.get(), bounds: Bounds::new(), gaps: Gaps::new(), from: opened, to: now, report: None }), t("overview.source_live")))
+            let (points, gaps) = live.get();
+            Some((Some(Data { discovery, points, bounds: Bounds::new(), gaps, explicit_gaps: false, from: opened, to: now, report: None }), t("overview.source_live")))
         }
     });
 
@@ -1180,7 +1250,7 @@ pub fn Overview() -> impl IntoView {
         let Some(Ok(discovery)) = units() else { return Vec::new() };
         let expert = level() == Level::Expert;
         let mut cards = value_cards(&discovery, latest, outdoor_bounds, cost, range);
-        let skeleton = Data { discovery, points: Points::new(), bounds: Bounds::new(), gaps: Gaps::new(), from: 0.0, to: 1.0, report: if has_report.get() { report.get_untracked() } else { None } };
+        let skeleton = Data { discovery, points: Points::new(), bounds: Bounds::new(), gaps: Gaps::new(), explicit_gaps: false, from: 0.0, to: 1.0, report: if has_report.get() { report.get_untracked() } else { None } };
         // the own charts are the only part of the layout the list of cards follows
         custom.track();
         cards.extend(untrack(|| chart_cards(&skeleton, expert)).into_iter().map(|card| {

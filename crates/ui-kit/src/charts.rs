@@ -17,8 +17,11 @@ const H: f64 = 260.0;
 const ML: f64 = 56.0;
 const MR: f64 = 16.0;
 /// The unit of the y axis stands above the plot, in a row of its own; the ticks start below it.
-const MT: f64 = 34.0;
+const MT: f64 = 42.0;
+const UNIT_BASELINE: f64 = 20.0;
 const MB: f64 = 30.0;
+/// Space above the horizontal axis reserved below the last endpoint label.
+const END_BOTTOM: f64 = 6.0;
 /// The heating curve names its axes in wrapping HTML above and below the drawing.
 const MB_SCATTER: f64 = MB;
 /// The width of a character of the labels at the size of their text (`--size-tick`, 0.875rem,
@@ -26,9 +29,9 @@ const MB_SCATTER: f64 = MB;
 const CHAR: f64 = 7.6;
 /// The height of a line of a label.
 const LINE: f64 = 15.0;
-/// The space between two labels at the line ends. A line of text reaches about 15 units above its
-/// baseline and 4 below it, 4 more than the `LINE` a label reserves per line.
-const LABEL_GAP: f64 = 6.0;
+/// One value occupies about 20 viewBox units at the standard font size.
+/// Space the baselines by 28 so equal readings remain easy to distinguish.
+const LABEL_GAP: f64 = 13.0;
 /// Point budget for a continuous line. Readouts and tables use the recorded samples.
 const MAX_POINTS: usize = 800;
 /// Most rows in the table view of a chart.
@@ -57,12 +60,14 @@ pub struct Line {
     pub default_off: bool,
     /// The times the recording holds no value of the series, such as a read that failed.
     pub gaps: Vec<f64>,
+    /// The recorder supplied every break before reducing the series to the display resolution.
+    pub explicit_gaps: bool,
 }
 
 impl Line {
     /// A line with its points and nothing else set.
     pub fn new(key: String, label: String, short: String, slot: usize, points: Vec<(f64, f64)>) -> Line {
-        Line { key, label, short, slot, points, bounds: None, default_off: false, gaps: Vec::new() }
+        Line { key, label, short, slot, points, bounds: None, default_off: false, gaps: Vec::new(), explicit_gaps: false }
     }
 
     fn last(&self) -> Option<f64> {
@@ -76,6 +81,11 @@ impl Line {
 /// quarter of the period, and the readings spanning at least half the period. One reading, or a
 /// gap, proves nothing.
 pub fn unchanged(points: &[(f64, f64)], bounds: Option<(f64, f64)>, gaps: &[f64], from: f64, to: f64) -> bool {
+    unchanged_with_source(points, bounds, gaps, from, to, false)
+}
+
+/// Use the recorder's known breaks when available. An older recording needs an estimate of its local sampling interval.
+pub fn unchanged_with_source(points: &[(f64, f64)], bounds: Option<(f64, f64)>, gaps: &[f64], from: f64, to: f64, explicit_gaps: bool) -> bool {
     let (Some(first), Some(last)) = (points.first(), points.last()) else { return false };
     let period = to - from;
     if points.len() < 2 || period <= 0.0 || last.0 - first.0 < period / 2.0 {
@@ -84,8 +94,7 @@ pub fn unchanged(points: &[(f64, f64)], bounds: Option<(f64, f64)>, gaps: &[f64]
     if gaps.iter().any(|t| *t >= from && *t <= to) {
         return false;
     }
-    let gap = (typical_gap(points) * 3.0).min(period / 4.0);
-    if points.windows(2).any(|w| w[1].0 - w[0].0 > gap) {
+    if points.windows(2).enumerate().any(|(i, w)| w[1].0 - w[0].0 > period / 4.0 || (!explicit_gaps && inferred_break(points, i))) {
         return false;
     }
     let equal = |v: f64| (v - first.1).abs() < 1e-9;
@@ -235,7 +244,9 @@ fn drawing_kind(w: f64) -> &'static str {
 /// Keeps an x-axis tick inside both edges of the plot; inner ticks remain centred.
 fn x_label_place(x: f64, label: &str, right: f64) -> (f64, &'static str) {
     let half = text_width(label, false) / 2.0;
-    if x - half < ML - 4.0 { (ML - 4.0, "start") }
+    // Leave room between the first time label and the lowest value on the vertical axis.
+    let left = ML + 4.0;
+    if x - half < left { (left, "start") }
     else if x + half > right { (right, "end") }
     else { (x, "middle") }
 }
@@ -310,14 +321,26 @@ fn time_ticks(from: f64, to: f64, most: f64) -> (Vec<f64>, f64) {
     (ticks, step)
 }
 
-/// The typical gap between samples; a gap three times longer breaks the line.
-fn typical_gap(points: &[(f64, f64)]) -> f64 {
-    let mut gaps: Vec<f64> = points.windows(2).map(|w| w[1].0 - w[0].0).filter(|g| *g > 0.0).collect();
-    if gaps.is_empty() {
-        return f64::INFINITY;
+/// Compare the interval to its neighbours on either side. A change in recording cadence is continuous on at least one side.
+fn inferred_break(points: &[(f64, f64)], left: usize) -> bool {
+    fn median_nearby(samples: &[(f64, f64)]) -> Option<f64> {
+        let mut steps = [0.0; 3];
+        let mut count = 0;
+        for pair in samples.windows(2) {
+            let delta = pair[1].0 - pair[0].0;
+            if delta > 0.0 {
+                steps[count] = delta;
+                count += 1;
+            }
+        }
+        if count == 0 { return None; }
+        steps[..count].sort_unstable_by(f64::total_cmp);
+        Some(steps[(count - 1) / 2])
     }
-    gaps.sort_by(|a, b| a.total_cmp(b));
-    gaps[gaps.len() / 2]
+    let right = left + 1;
+    let before = median_nearby(&points[left.saturating_sub(3)..=left]);
+    let after = median_nearby(&points[right..(right + 4).min(points.len())]);
+    before.into_iter().chain(after).reduce(f64::max).is_some_and(|step| points[right].0 - points[left].0 > 3.0 * step)
 }
 
 /// Pairs two series by time: equal times, or for live samples the nearest within two minutes.
@@ -387,15 +410,18 @@ impl Scale {
 
 /// Break the trace at missing readings before reducing its resolution. Keep both
 /// ends and the extrema of each bin, in the order the device measured them.
-fn path(points: &[(f64, f64)], gaps: &[f64], scale: &Scale) -> String {
-    let gap = typical_gap(points) * 3.0;
+fn path(points: &[(f64, f64)], gaps: &[f64], scale: &Scale, explicit_gaps: bool) -> String {
     let per = points.len().div_ceil(MAX_POINTS / 2).max(1);
     let mut d = String::new();
-    let continuous = |a: &(f64, f64), b: &(f64, f64)| {
-        let next_gap = gaps.partition_point(|time| *time <= a.0);
-        b.0 - a.0 <= gap && gaps.get(next_gap).is_none_or(|time| *time >= b.0)
-    };
-    for segment in points.chunk_by(continuous) {
+    let mut start = 0;
+    for end in 1..=points.len() {
+        if end < points.len() {
+            let gap = gaps.partition_point(|time| *time <= points[end - 1].0);
+            let recorded_break = gaps.get(gap).is_some_and(|time| *time < points[end].0);
+            if !recorded_break && (explicit_gaps || !inferred_break(points, end - 1)) { continue; }
+        }
+        let segment = &points[start..end];
+        start = end;
         let mut previous = None;
         let mut append = |p: &(f64, f64)| {
             if previous == Some(*p) { return; }
@@ -412,6 +438,8 @@ fn path(points: &[(f64, f64)], gaps: &[f64], scale: &Scale) -> String {
             append(last);
         }
         append(&segment[segment.len() - 1]);
+        // A zero-length stroked segment has a round cap at exactly the measured coordinates.
+        if segment.len() == 1 { d.push_str("l0,0 "); }
     }
     d
 }
@@ -419,6 +447,19 @@ fn path(points: &[(f64, f64)], gaps: &[f64], scale: &Scale) -> String {
 /// Only report a value at a time when this particular series has a reading.
 fn reading_at(line: &Line, time: f64) -> Option<f64> {
     line.points.binary_search_by(|point| point.0.total_cmp(&time)).ok().map(|i| line.points[i].1)
+}
+
+fn inspected_reading(line: &Line, time: f64, unit: &str) -> String {
+    reading_at(line, time).map(|value| with_unit(value, unit)).unwrap_or_else(|| t("ui.chart.no_reading"))
+}
+
+/// Include the observations of off-scale references when stepping through the displayed period.
+fn inspection_times(lines: &[&Line], from: f64, to: f64) -> Vec<f64> {
+    let mut times: Vec<_> = lines.iter().flat_map(|line| line.points.iter().map(|p| p.0))
+        .filter(|time| (from..=to).contains(time)).collect();
+    times.sort_by(f64::total_cmp);
+    times.dedup();
+    times
 }
 
 fn slot_class(slot: usize) -> String {
@@ -585,13 +626,12 @@ fn place_labels(mut labels: Vec<EndLabel>, top: f64, bottom: f64) -> Vec<EndLabe
 }
 
 /// The height of a line chart whose labels at the line ends have these numbers of lines: `H`, or
-/// more where the labels need more than the column right of the plot holds. The column runs from
-/// 4 units below the top of the drawing to 3 units below the plot (`place_labels` from 4 to
-/// `h - MB + 3`).
+/// more where their labels would run into the time axis. Keep the top inset and the
+/// clearance above the horizontal axis used by `place_labels`.
 fn drawing_height(lines: impl Iterator<Item = usize>) -> f64 {
     let (count, total) = lines.fold((0_usize, 0_usize), |(c, t), n| (c + 1, t + n));
     let needed = total as f64 * LINE + count.saturating_sub(1) as f64 * LABEL_GAP;
-    H.max(needed + MB + 1.0)
+    H.max(needed + 4.0 + MB + END_BOTTOM)
 }
 
 /// The lines of a text in `width` units: broken at a space, a word wider than `width` at a soft
@@ -791,7 +831,7 @@ pub fn LineChart(
         let chart_key = chart_key.clone();
         move |_| update_layout(|l| l.references.push(chart_key.clone()))
     };
-    let pointer_key = title.clone();
+    let pointer_key = chart_key.clone();
     let table_lines = lines.clone();
     let rows: Vec<f64> = {
         let mut ts: Vec<f64> = table_lines.iter().flat_map(|line| line.points.iter().rev().take(MAX_ROWS).map(|q| q.0)).collect();
@@ -801,7 +841,7 @@ pub fn LineChart(
     };
     // the period the user chose decides what counts as unchanged; without one, the readings' own span
     let (p0, p1) = range.unwrap_or_else(|| lines.iter().flat_map(|l| l.points.iter().map(|p| p.0)).fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), t| (a.min(t), b.max(t))));
-    let constant_keys: Vec<String> = lines.iter().filter(|l| unchanged(&l.points, l.bounds, &l.gaps, p0, p1)).map(|l| l.key.clone()).collect();
+    let constant_keys: Vec<String> = lines.iter().filter(|l| unchanged_with_source(&l.points, l.bounds, &l.gaps, p0, p1, l.explicit_gaps)).map(|l| l.key.clone()).collect();
     let list_constant = constant_keys.clone();
     let all_lines = StoredValue::new(lines.clone());
     let figure_unit = unit.clone();
@@ -871,7 +911,7 @@ pub fn LineChart(
         let labels = place_labels(
             texts.into_iter().filter(|(_, _, lines)| lines.iter().all(|(text, _)| text_width(text, false) + 8.0 <= scale.plot_right() - ML)).map(|(slot, v, lines)| EndLabel { slot, lines, anchor: scale.y(v), top: 0.0 }).collect(),
             4.0,
-            h - MB + 3.0,
+            h - MB - END_BOTTOM,
         );
         // Reference names use the left of the plot, leaving room for the endpoint values.
         // Their full names and values remain below the plot when that text would not fit.
@@ -898,14 +938,26 @@ pub fn LineChart(
             .chain(measured.iter().copied().filter(|l| folded.iter().any(|f| f.0 == l.key)))
             .cloned()
             .collect();
-        let all_times: Vec<f64> = {
-            let mut ts: Vec<f64> = hover_lines.iter().flat_map(|line| line.points.iter().map(|q| q.0)).collect();
-            ts.sort_by(|a, b| a.total_cmp(b));
-            ts.dedup();
-            ts
-        };
+        let all_times = inspection_times(&shown, x0, x1);
         let kept = POINTERS.with(|p| p.borrow().get(&pointer_key).copied());
-        let hover = RwSignal::new(kept.and_then(|fraction| scale.nearest_time(&all_times, fraction * w)));
+        let active = web_sys::window().and_then(|window| window.document()).and_then(|document| document.active_element())
+            .filter(|element| element.get_attribute("data-inspector").as_deref() == Some(&pointer_key));
+        let inspected = active.as_ref().and_then(|element| element.get_attribute("data-inspected-time"))
+            .and_then(|text| text.parse::<f64>().ok()).and_then(|time| scale.nearest_time(&all_times, scale.x(time)));
+        let hover = RwSignal::new(inspected.or_else(|| kept.and_then(|fraction| scale.nearest_time(&all_times, fraction * w))));
+        let slider = NodeRef::<leptos::html::Div>::new();
+        if active.is_some() {
+            // Replacing a focused drawing moves browser focus to the body. Preserve a user's
+            // position through a new recording or resize, unless they have focused another control.
+            request_animation_frame(move || {
+                let Some(element) = slider.try_get_untracked().flatten().filter(|element| element.is_connected()) else { return };
+                let Some(document) = element.owner_document() else { return };
+                if document.active_element().is_some_and(|current| current.tag_name() == "BODY") {
+                    let _ = element.focus();
+                    hover.set(inspected);
+                }
+            });
+        }
         let times = StoredValue::new(all_times);
         let selected = move || times.with_value(|times| {
             hover.get().and_then(|time| times.binary_search_by(|v| v.total_cmp(&time)).ok()).unwrap_or(times.len() - 1)
@@ -938,13 +990,16 @@ pub fn LineChart(
             hover.set(None);
         };
         let hover_lines = StoredValue::new(hover_lines);
+        // The readout covers every selected series, including references outside the plot.
+        // Keep markers restricted to readings that can actually be drawn at this timestamp.
+        let selected_lines = StoredValue::new(shown.iter().map(|&line| (line.clone(), is_constant(line))).collect::<Vec<_>>());
         let readout_unit = unit.clone();
         let readout = move || hover.get().map(|time| {
-            let entries = hover_lines.with_value(|lines| lines.iter().filter_map(|line| {
-                reading_at(line, time).map(|value| view! {
-                        <dt><SeriesKey colour=line.slot dashed=false /><span class="tooltip-text">{abbreviated(&line.label)}</span></dt>
-                        <dd>{with_unit(value, &readout_unit)}</dd>
-                    })
+            let entries = selected_lines.with_value(|lines| lines.iter().map(|(line, constant)| {
+                view! {
+                    <dt><SeriesKey colour=line.slot dashed=*constant /><span class="tooltip-text">{abbreviated(&line.label)}</span></dt>
+                    <dd>{inspected_reading(line, time, &readout_unit)}</dd>
+                }
             }).collect_view());
             view! { <div class="chart-tooltip" class:at-end={time < (x0 + x1) / 2.0} aria-hidden="true"><p>{date_time(time)}</p><dl>{entries}</dl></div> }
         });
@@ -999,13 +1054,13 @@ pub fn LineChart(
             let index = selected();
             let time = times.with_value(|times| times[index]);
             let mut values = vec![date_time(time)];
-            hover_lines.with_value(|lines| values.extend(lines.iter().filter_map(|line| {
-                reading_at(line, time).map(|v| format!("{} {}", plain(&line.label), with_unit(v, &spoken_unit)))
-            })));
+            selected_lines.with_value(|lines| values.extend(lines.iter().map(|(line, _)|
+                format!("{} {}", plain(&line.label), inspected_reading(line, time, &spoken_unit))
+            )));
             values.join(", ")
         };
         view! {
-            <div class="chart-drawing" role="slider" tabindex="0" aria-label=format!("{} · {}", drawing_title, t("ui.chart.time"))
+            <div class="chart-drawing" role="slider" tabindex="0" node_ref=slider data-inspector=pointer_key.clone() data-inspected-time=move || hover.get().map(|time| time.to_string()) aria-label=format!("{} · {}", drawing_title, t("ui.chart.time"))
                 aria-valuemin="1" aria-valuemax=times.with_value(Vec::len).to_string() aria-valuenow=move || (selected() + 1).to_string() aria-valuetext=spoken_value
                 on:keydown=inspect on:focus=move |_| { if hover.get_untracked().is_none() { hover.set(times.with_value(|v| v.last().copied())); } } on:blur=move |_| hover.set(None)>
             <svg
@@ -1040,7 +1095,7 @@ pub fn LineChart(
                         .collect_view()}
                     <line class="axis" x1={at(ML)} x2={at(plot_right)} y1={at(h - MB)} y2={at(h - MB)} />
                 </g>
-                {svg_text("tick unit", 4.0, 15.0, None, unit.clone())}
+                {svg_text("tick unit", 4.0, UNIT_BASELINE, None, unit.clone())}
                 {references
                     .iter()
                     .map(|l| {
@@ -1059,7 +1114,7 @@ pub fn LineChart(
                         keys.extend(together.iter().filter(|pair| pair.first == l.key && folded.iter().any(|entry| entry.0 == pair.second)).map(|pair| pair.second.clone()));
                         let highlight = keys.clone();
                         view! {
-                            <path class=slot_class(l.slot) class:dimmed=move || focused.get().is_some_and(|current| !keys.contains(&current)) class:highlighted=move || focused.get().is_some_and(|current| highlight.contains(&current)) data-series=l.key.clone() d=path(&l.points, &l.gaps, &scale) />
+                            <path class=slot_class(l.slot) class:dimmed=move || focused.get().is_some_and(|current| !keys.contains(&current)) class:highlighted=move || focused.get().is_some_and(|current| highlight.contains(&current)) data-series=l.key.clone() d=path(&l.points, &l.gaps, &scale, l.explicit_gaps) />
                             {end.map(|(x, y)| view! { <circle class=format!("dot end {}", slot_class(l.slot)) cx={at(x)} cy={at(y)} r="3" /> })}
                         }
                     })
@@ -1227,7 +1282,7 @@ fn bar_drawing(title: String, unit: String, bars: Vec<(String, f64)>, series: us
                         })
                         .collect_view()}
                 </g>
-                {svg_text("tick unit", 4.0, 15.0, None, unit.clone())}
+                {svg_text("tick unit", 4.0, UNIT_BASELINE, None, unit.clone())}
                 {bars
                     .iter()
                     .enumerate()
@@ -1726,7 +1781,7 @@ fn stacked_drawing(title: String, unit: String, labels: Vec<String>, stacks: Vec
                         })
                         .collect_view()}
                 </g>
-                {svg_text("tick unit", 4.0, 15.0, None, unit.clone())}
+                {svg_text("tick unit", 4.0, UNIT_BASELINE, None, unit.clone())}
                 {columns}
                 <line class="axis" data-zero="true" x1={at(ML)} x2={at(plot_right)} y1={at(zero)} y2={at(zero)} />
                 {cap}
@@ -1780,12 +1835,45 @@ mod tests {
     }
 
     #[test]
+    fn chart_inspection_includes_a_reference_sample_between_two_measured_times() {
+        let line = |points| super::Line::new("".into(), "".into(), "".into(), 1, points);
+        let measured = line(vec![(0.0, 0.0), (300.0, 5.0)]);
+        let reference = line(vec![(-30.0, 55.0), (30.0, 55.0), (270.0, 55.0), (300.0, 55.0), (330.0, 55.0)]);
+        assert_eq!(super::inspection_times(&[&measured, &reference], 0.0, 300.0), [0.0, 30.0, 270.0, 300.0]);
+        assert_eq!(super::reading_at(&measured, 30.0), None);
+        assert_eq!(super::reading_at(&reference, 30.0), Some(55.0));
+    }
+
+    #[test]
+    fn f30_changing_sample_intervals_keep_the_curve_and_gaps_keep_isolated_points() {
+        let mut times = vec![0.0];
+        for step in [300.0; 10].into_iter().chain([150.0, 75.0, 38.0, 19.0, 9.0, 5.0]).chain([3.0; 60]).chain([300.0; 5]) {
+            times.push(times.last().unwrap() + step);
+        }
+        let mut samples: Vec<_> = times.into_iter().enumerate().map(|(i, t)| (t, if i == 4 { 80.0 } else { 20.0 })).collect();
+        let end = samples.last().unwrap().0;
+        samples.extend([(end + 1800.0, 35.0), (end + 3600.0, 60.0), (end + 3603.0, 40.0), (end + 3606.0, 20.0), (end + 3609.0, 30.0)]);
+        let scale = super::Scale::new(640.0, 0.0, end + 3609.0, 0.0, 100.0);
+        let drawing = super::path(&samples, &[], &scale, false);
+        assert_eq!(drawing.matches('M').count(), 3, "both changes in sampling interval stay connected, the two outages break the curve");
+        assert!(drawing.contains(&format!("L{:.1},{:.1} ", scale.x(1200.0), scale.y(80.0))), "the older peak is drawn");
+        assert!(drawing.contains(&format!("M{:.1},{:.1} l0,0 ", scale.x(end + 1800.0), scale.y(35.0))), "the isolated sample leaves a visible round mark");
+        let explicit = super::path(&samples, &[450.0], &scale, true);
+        assert_eq!(explicit.matches('M').count(), 2, "an authoritative source determines the breaks even when returned samples are far apart");
+        let older = [(0.0, 10.0), (300.0, 31.0), (600.0, 22.0)];
+        let separated = super::path(&older, &[3.0, 303.0], &scale, true);
+        for (at, value) in older {
+            assert!(separated.contains(&format!("M{:.1},{:.1} l0,0 ", scale.x(at), scale.y(value))), "a recorded value stays visible even when the interval of its older source is unknown");
+        }
+    }
+
+    #[test]
     fn f30_a_dense_trace_keeps_the_measured_peak_the_last_sample_and_the_recording_gap() {
         let mut points: Vec<_> = (0..4000).filter(|i| *i != 2000).map(|i| (f64::from(i), 0.0)).collect();
         points[1234].1 = 80.0;
         points.last_mut().unwrap().1 = 25.0;
         let scale = super::Scale::new(640.0, 0.0, 3999.0, 0.0, 100.0);
-        let drawing = super::path(&points, &[2000.0], &scale);
+        let drawing = super::path(&points, &[2000.0], &scale, false);
         assert_eq!(drawing.matches('M').count(), 2);
         assert!(drawing.contains(&format!("L{:.1},{:.1} ", scale.x(1234.0), scale.y(80.0))));
         assert!(drawing.ends_with(&format!("L{:.1},{:.1} ", scale.x(3999.0), scale.y(25.0))));
@@ -1881,10 +1969,10 @@ mod tests {
         assert!(h > super::H, "{h}");
         let label = |anchor: f64, n: usize| super::EndLabel { slot: 1, lines: vec![("x".into(), false); n], anchor, top: 0.0 };
         // every line ends near the same height: the labels stack
-        let placed = super::place_labels(counts.iter().map(|n| label(120.0, *n)).collect(), 4.0, h - super::MB + 3.0);
+        let placed = super::place_labels(counts.iter().map(|n| label(120.0, *n)).collect(), 4.0, h - super::MB - super::END_BOTTOM);
         assert!(placed[0].top >= 4.0, "the first label starts inside the drawing: {}", placed[0].top);
         let last = placed.last().unwrap();
-        assert!(last.top + last.lines.len() as f64 * super::LINE <= h - super::MB + 3.0 + 1e-9);
+        assert!(last.top + last.lines.len() as f64 * super::LINE <= h - super::MB - super::END_BOTTOM + 1e-9);
         for pair in placed.windows(2) {
             assert!(pair[1].top >= pair[0].top + pair[0].lines.len() as f64 * super::LINE + super::LABEL_GAP - 1e-9, "the labels keep their gap");
         }
@@ -1900,5 +1988,8 @@ mod tests {
         let first_bottom = placed[0].top + 12.0 + super::LINE + 4.1;
         let second_top = placed[1].top + 12.0 - 15.0;
         assert!(second_top >= first_bottom, "{second_top} below {first_bottom}");
+        // Equal readings stack too. Keep a gap after the 20-unit Firefox text box.
+        let equal = super::place_labels(vec![label(85.0), label(85.0)], 4.0, 233.0);
+        assert!(equal[1].top - (equal[0].top + super::LINE) >= 27.0);
     }
 }
