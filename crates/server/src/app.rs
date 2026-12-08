@@ -1131,8 +1131,15 @@ async fn asset(State(state): State<Shared>, uri: axum::http::Uri) -> Response {
     };
     let mime = mime_guess::from_path(&name).first_or_octet_stream();
     let data: Vec<u8> = if name == "index.html" {
+        let labels = i18n::Lang::ALL.map(|lang| (lang.code(), json!({
+            "loading": i18n::text(lang, "app.starting"),
+            "failed": i18n::text(lang, "app.start_failed"),
+            "retry": i18n::text(lang, "ui.view.retry"),
+        })));
+        let labels = std::collections::BTreeMap::from(labels);
         String::from_utf8_lossy(&file.data)
             .replace(BASE_PLACEHOLDER, &format!("<base href=\"{}\">", state.settings.base_path))
+            .replace("__STARTUP_LANGUAGES__", &json!(labels).to_string().replace('<', "\\u003c"))
             .into_bytes()
     } else {
         file.data.into_owned()

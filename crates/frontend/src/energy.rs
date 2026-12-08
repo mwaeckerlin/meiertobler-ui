@@ -27,8 +27,12 @@ pub(crate) fn settings_href() -> String {
 
 const HEATER_SETTINGS_ID: &str = "energy-heaters";
 
+pub(super) fn heater_settings_href() -> String {
+    url(&format!("settings#{HEATER_SETTINGS_ID}"))
+}
+
 pub(crate) fn heater_settings_link() -> AnyView {
-    view! { <a href=url(&format!("settings#{HEATER_SETTINGS_ID}"))>{t("energy.heater_settings")}</a> }.into_any()
+    view! { <a href=heater_settings_href()>{t("energy.heater_settings")}</a> }.into_any()
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -228,7 +232,7 @@ pub fn failure_with_field(failure: &Failure) -> String {
 pub(crate) fn report_stacks(report: &Report) -> (Vec<Stack>, Vec<Stack>) {
     let cost = |row: &ReportRow, c: Consumer| row.consumers.get(c.code()).cloned().unwrap_or_default();
     let ordered: Vec<_> = report.consumers.iter().copied().filter(|c| *c != Consumer::Other).collect();
-    let energy_missing = |c: Consumer| report.circuit_allocation_missing(c) || report.heater_hours_without_power.contains_key(c.code());
+    let energy_missing = |c: Consumer| report.allocation_missing(c) || report.heater_hours_without_power.contains_key(c.code());
     let label = |c: Consumer| if energy_missing(c) {
         tf("energy.consumer_fees", &[("name", consumer_label(c.code()))])
     } else { consumer_label(c.code()) };
@@ -261,7 +265,7 @@ pub(crate) fn report_stacks(report: &Report) -> (Vec<Stack>, Vec<Stack>) {
             slot: slot(*c),
             values: report.rows.iter().map(|r| {
                 let v = cost(r, *c);
-                (known(r) && !report.row_circuit_allocation_missing(r, *c, false)).then_some(v.kwh)
+                (known(r) && !report.row_allocation_missing(r, *c, false)).then_some(v.kwh)
             }).collect(),
             projected: false,
         })
@@ -276,7 +280,7 @@ pub(crate) fn report_stacks(report: &Report) -> (Vec<Stack>, Vec<Stack>) {
             values: report.rows.iter().map(|r| {
                 let value = value(&cost(r, *c));
                 if money { report.row_cost(r, *c, true) } else {
-                    (projected(r) && !report.row_circuit_allocation_missing(r, *c, true)).then_some(value)
+                    (projected(r) && !report.row_allocation_missing(r, *c, true)).then_some(value)
                 }
             }).collect(),
             projected: true,
@@ -297,7 +301,7 @@ pub(crate) fn report_stacks(report: &Report) -> (Vec<Stack>, Vec<Stack>) {
         });
     }
     for (stacks, francs) in [(&mut money, true), (&mut energy, false)] {
-        if total_chart(report, francs) {
+        if total_chart(report, stacks, francs) {
             stacks.clear();
             for estimate in [false, true] {
                 let values: Vec<_> = report.rows.iter().map(|r| {
@@ -317,14 +321,16 @@ pub(crate) fn report_stacks(report: &Report) -> (Vec<Stack>, Vec<Stack>) {
     (money, energy)
 }
 
-/// Show the installation total when consumption exists but no individual series has an amount.
-fn total_chart(report: &Report, money: bool) -> bool {
-    let has_amount = |row: &ReportRow| if money { row.chf != 0.0 || row.projected_chf != 0.0 } else { row.kwh != 0.0 || row.projected_kwh != 0.0 };
-    report.rows.iter().any(has_amount) && !report.rows.iter().any(|row| {
-        money && (row.fees_unallocated_chf != 0.0 || row.projected_fees_unallocated_chf != 0.0)
-        || report.consumers.iter().filter(|c| **c != Consumer::Other).filter_map(|c| row.consumers.get(c.code())).any(|v| {
-            if money { v.chf != 0.0 || v.projected_chf != 0.0 }
-            else { v.kwh != 0.0 || v.projected_kwh != 0.0 }
+/// Use the installation series when a stack would omit part of any interval.
+fn total_chart(report: &Report, stacks: &[Stack], money: bool) -> bool {
+    report.rows.iter().enumerate().any(|(i, row)| {
+        [false, true].into_iter().any(|projected| {
+            let total = match (money, projected) {
+                (true, true) => row.projected_chf, (true, false) => row.chf,
+                (false, true) => row.projected_kwh, (false, false) => row.kwh,
+            };
+            let shown: f64 = stacks.iter().filter(|s| s.projected == projected).filter_map(|s| s.values[i]).sum();
+            (shown - total).abs() > 1e-8
         })
     })
 }
@@ -352,10 +358,7 @@ fn bounded_cell(field: &'static str, label: String, assigned: f64, bounds: [f64;
     view! {
         <td class="num" data-field=field data-label=label data-value=assigned.to_string() data-state="bounded"
             data-definite=assigned.to_string() data-min=low.to_string() data-max=high.to_string() data-partial=partial.then_some("true")>
-            <span class="energy-amount">{span}
-                {partial.then(|| view! {
-                " " <span class="partial" data-energy="partial_mark">{t("energy.partial_short")}</span>
-            })}</span>
+            <span class="energy-amount">{span}</span>
         </td>
     }.into_any()
 }
@@ -408,23 +411,15 @@ fn ReportView(report: Report, recalculating: bool) -> impl IntoView {
     });
     let projection_only = total.covered <= 0 && (total.projected_seconds > 0 || total.forecast_seconds > 0);
     let empty = total.covered <= 0 && !projection_only;
-    let heater_notice = (!report.heater_hours_without_power.is_empty()).then(|| {
-        let heaters = report.heater_hours_without_power.iter().map(|(code, hours)| {
-            view! { <li>{tf("energy.heater_hours", &[("name", consumer_label(code)), ("hours", number(*hours, 1))])}</li> }
-        }).collect_view();
-        view! { <div data-energy="heater"><ul>{heaters}</ul>{heater_settings_link()}</div> }
-    });
 
     let share = |part: f64, whole: f64| if whole.abs() > 1e-9 { percent(part, whole) } else { String::new() };
-    // a sum that leaves out a price nobody entered says so beside the amount
     let partial = total.partial;
+    let francs = |value: f64| if report.tariffs { number(value, 2) } else { "—".into() };
     let pump_note = (uncertain.kwh != 0.0 || uncertain.chf != 0.0 || uncertain.projected_kwh != 0.0 || uncertain.projected_chf != 0.0).then(|| {
-        let explain = |key, kwh, chf| tf(key, &[("energy", number(kwh, 2)), ("cost", number(chf, 2))]);
+        let explain = |key, kwh, chf| tf(key, &[("energy", number(kwh, 2)), ("cost", francs(chf))]);
         let observed = (uncertain.kwh != 0.0 || uncertain.chf != 0.0).then(|| explain("energy.pump_use_recorded", uncertain.kwh, uncertain.chf));
         let projected = (uncertain.projected_kwh != 0.0 || uncertain.projected_chf != 0.0).then(|| explain("energy.pump_use_projected", uncertain.projected_kwh, uncertain.projected_chf));
-        view! { <p class="note" data-energy="pump_use">{t("energy.pump_use")} " " {observed} " " {projected}
-            {partial.then(|| view! { " " <span class="partial">{t("energy.partial_short")}</span> })}
-        </p> }
+        view! { <p class="note" data-energy="pump_use">{t("energy.pump_use")} " " {observed} " " {projected}</p> }
     });
     let unpriced_heater = !report.heater_hours_without_power.is_empty();
     // The denominator is the recorded system total until only a projection can give a share.
@@ -440,20 +435,20 @@ fn ReportView(report: Report, recalculating: bool) -> impl IntoView {
         let uncertain = shared.map(|_| match field { "kwh" => uncertain.kwh, "kwh_projected" => uncertain.projected_kwh, "chf" => uncertain.chf, _ => uncertain.projected_chf });
         view! {
             <td class="num" data-field=field data-label=report_column_label(field) data-value=value.to_string() data-shared=shared.map(|v| v.to_string()) data-uncertain-use=uncertain.map(|v| v.to_string()) data-partial=incomplete.then_some("true")>
-                <span class="energy-amount">{number(value, decimals)}{incomplete.then(|| view! { " " <span class="partial" data-energy="partial_mark">{t("energy.partial_short")}</span> })}</span>
+                <span class="energy-amount">{if field.starts_with("chf") { francs(value) } else { number(value, decimals) }}</span>
             </td>
         }
     };
     let row_of = |c: Consumer| {
         let value = cost(&total, c);
         let heater_unrated = report.heater_hours_without_power.contains_key(c.code());
-        let missing = heater_unrated || report.circuit_allocation_missing(c);
-        let recorded_missing = report.row_circuit_allocation_missing(&total, c, false);
-        let projected_missing = report.row_circuit_allocation_missing(&total, c, true);
+        let missing = heater_unrated || report.allocation_missing(c);
+        let recorded_missing = report.row_allocation_missing(&total, c, false);
+        let projected_missing = report.row_allocation_missing(&total, c, true);
         let share_missing = missing || recorded_missing || projected_missing;
         let unknown_label = if heater_unrated { "energy.heater_rating_missing" } else { "energy.not_assigned" };
         let unknown = |field: &'static str, assigned: f64| view! {
-            <td class="num" data-field=field data-label=label_for(field) data-state=if heater_unrated { "unrated" } else { "unassigned" } data-assigned-value=assigned.to_string() title=t(if heater_unrated { unknown_label } else { "energy.circuit_unassigned" })>
+            <td class="num" data-field=field data-label=label_for(field) data-state=if heater_unrated { "unrated" } else { "unassigned" } data-assigned-value=assigned.to_string() title=t(if c.circuit().is_some() { "energy.circuit_unassigned" } else { unknown_label })>
                 <span class="energy-amount" aria-label=t(unknown_label)>{if field == "kwh" { t(unknown_label) } else { "—".into() }}</span>
             </td>
         }.into_any();
@@ -469,9 +464,10 @@ fn ReportView(report: Report, recalculating: bool) -> impl IntoView {
             if lower < upper {
                 return bounded_cell(field, label_for(field), base, [base + lower, base + upper], decimals, "", francs && partial)
             }
-            let absent = if francs { missing && base == 0.0 || (c.circuit().is_some() && report.row_cost(&total, c, projected).is_none()) }
+            let absent = if francs { missing && base == 0.0 || (c.individual_pump_use() && report.row_cost(&total, c, projected).is_none()) }
                 else { missing || if projected { projected_missing } else { recorded_missing } };
-            if absent && (!francs || base == 0.0) { unknown(field, base) } else { amount(field, base, decimals, francs && partial, None).into_any() }
+            let partial_use = c.individual_pump_use() && total.has_unknown_pump_use(projected);
+            if absent && (!francs || base == 0.0) { unknown(field, base) } else { amount(field, base, decimals, partial_use || francs && partial, None).into_any() }
         };
         let fees_only = missing && value.possible_kwh == 0.0 && value.projected_possible_kwh == 0.0 && (value.chf != 0.0 || value.projected_chf != 0.0);
         let part = |field: &'static str| {
@@ -556,7 +552,6 @@ fn ReportView(report: Report, recalculating: bool) -> impl IntoView {
         {tariff_details}
         {projection_only.then(|| view! { <small data-energy="all_projected">{t("energy.projection")}</small> })}
         {empty.then(|| view! { <p data-energy="empty">{t("energy.no_data")}</p> })}
-        {heater_notice}
         {recalculating.then(|| view! { <p role="status" data-energy="recalculating">{t("energy.recalculating")}</p> })}
         <details class="energy-breakdown"><summary>{t("energy.period_details")}</summary><div class="scroll">
             <table class="energy-source-amounts energy-grid" data-range=format!("{} {}", report.from, report.to)>
@@ -585,12 +580,10 @@ fn ReportView(report: Report, recalculating: bool) -> impl IntoView {
         {(total.shared_kwh > 0.0 || total.shared_projected_kwh > 0.0 || total.shared_chf != 0.0 || total.shared_projected_chf != 0.0).then(|| view! {
             <div class="message info" data-energy="circuit_bounds">
                 {(total.shared_kwh > 0.0 || total.shared_chf != 0.0).then(|| view! {
-                    <p>{tf("energy.circuit_joint_recorded", &[("value", number(total.shared_kwh, 1)), ("cost", number(total.shared_chf, 2))])}
-                        {partial.then(|| view! { " " <span class="partial">{t("energy.partial_short")}</span> })}</p>
+                    <p>{tf("energy.circuit_joint_recorded", &[("value", number(total.shared_kwh, 1)), ("cost", francs(total.shared_chf))])}</p>
                 })}
                 {(total.shared_projected_kwh > 0.0 || total.shared_projected_chf != 0.0).then(|| view! {
-                    <p>{tf("energy.circuit_joint_projected", &[("value", number(total.shared_projected_kwh, 1)), ("cost", number(total.shared_projected_chf, 2))])}
-                        {partial.then(|| view! { " " <span class="partial">{t("energy.partial_short")}</span> })}</p>
+                    <p>{tf("energy.circuit_joint_projected", &[("value", number(total.shared_projected_kwh, 1)), ("cost", francs(total.shared_projected_chf))])}</p>
                 })}
             </div>
         })}
@@ -602,6 +595,23 @@ fn ReportView(report: Report, recalculating: bool) -> impl IntoView {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DayEnd {
+    Today(i64),
+    At { end: i64, live: i64 },
+    Calendar,
+}
+
+impl DayEnd {
+    fn timestamp(self, refreshed_at: i64) -> Option<i64> {
+        match self {
+            Self::Today(selected_at) => Some(selected_at.max(refreshed_at)),
+            Self::At { end, .. } => Some(end),
+            Self::Calendar => None,
+        }
+    }
+}
+
 #[component]
 pub fn EnergyPage() -> impl IntoView {
     // the days of the report are those of Switzerland, whatever the time zone of the browser
@@ -609,15 +619,19 @@ pub fn EnergyPage() -> impl IntoView {
     let today = zurich::local_day(now());
     let span = RwSignal::new(Span::Month);
     let anchor = RwSignal::new(today);
-    // the day of today shows the 24 hours up to now, and an earlier stretch of 24 hours after
-    // «Früher»: their end; `None` while the day shows a calendar day from 00:00 to 24:00
-    let until = RwSignal::new(Some(now()));
+    let until = RwSignal::new(DayEnd::Today(now()));
+    let refresh = crate::page_refresh();
+    let refreshed_at = Memo::new(move |_| {
+        refresh.track();
+        now()
+    });
     let range = RwSignal::new((today - 6, today));
     let answer = RwSignal::new(None::<Result<ReportAnswer, Failure>>);
     // each request gets a number; an answer that is not the newest one is dropped
     let generation = RwSignal::new(0u64);
     Effect::new(move |_| {
-        let path = match (span.get(), until.get()) {
+        refresh.track();
+        let path = match (span.get(), until.get().timestamp(refreshed_at.get())) {
             (Span::Day, Some(end)) => format!("/api/energy/report?until={end}"),
             (span, _) => {
                 let (from, to) = bounds(span, anchor.get(), range.get());
@@ -659,29 +673,30 @@ pub fn EnergyPage() -> impl IntoView {
     // a day chosen in the date field: today is the 24 hours up to now, any other day, also one to
     // come, its calendar day
     let choose_day = move |day: i64| {
-        let now = now();
-        if day == zurich::local_day(now) {
-            anchor.set(day);
-            until.set(Some(now));
-        } else {
-            until.set(None);
-            anchor.set(day);
-        }
+        anchor.set(day);
+        until.set(if day == zurich::local_day(now()) { DayEnd::Today(now()) } else { DayEnd::Calendar });
     };
     // «Früher» and «Später» of the day move by 24 hours; 24 hours that would end after now give way
     // to the calendar day after the day they end on
-    let step_day = move |by: i64| match until.get_untracked() {
-        Some(end) if end + by * zurich::DAY <= now() => {
-            let next = end + by * zurich::DAY;
+    let step_day = move |by: i64| {
+        let window = until.get_untracked();
+        let Some(end) = window.timestamp(refreshed_at.get_untracked()) else {
+            return choose_day(anchor.get_untracked() + by);
+        };
+        let live = match window { DayEnd::At { live, .. } => live, _ => end };
+        let next = end + by * zurich::DAY;
+        if next > live {
+            choose_day(zurich::local_day(end) + by);
+        } else {
             anchor.set(zurich::local_day(next));
-            until.set(Some(next));
+            until.set(if next == live { DayEnd::Today(next) } else { DayEnd::At { end: next, live } });
         }
-        Some(end) => choose_day(zurich::local_day(end) + by),
-        None => choose_day(anchor.get_untracked() + by),
     };
     let picker = move || match span.get() {
         Span::Day => {
-            let shown = Signal::derive(move || until.get().map_or_else(|| anchor.get(), zurich::local_day));
+            let shown = Signal::derive(move || {
+                until.get().timestamp(refreshed_at.get()).map_or_else(|| anchor.get(), zurich::local_day)
+            });
             date_field("day", "energy.date", shown, Callback::new(choose_day)).into_any()
         }
         Span::Month => view! {
@@ -725,23 +740,30 @@ pub fn EnergyPage() -> impl IntoView {
         }
         .into_any(),
     };
-    let stepper = move || {
-        (span.get() != Span::Range).then(|| {
-            view! {
-                <button type="button" on:click=move |_| match span.get_untracked() {
-                    Span::Day => step_day(-1),
-                    span => anchor.update(|a| *a = shift(span, *a, -1)),
-                }>
-                    {t("energy.previous")}
-                </button>
-                <button type="button" on:click=move |_| match span.get_untracked() {
-                    Span::Day => step_day(1),
-                    span => anchor.update(|a| *a = shift(span, *a, 1)),
-                }>
-                    {t("energy.next")}
-                </button>
-            }
-        })
+    let move_range = move |days: i64| range.update(|(from, to)| { *from += days; *to += days; });
+    let step = move |direction| match span.get_untracked() {
+        Span::Day => step_day(direction),
+        Span::Range => {
+            let (from, to) = range.get_untracked();
+            move_range(direction * ((to - from).abs() + 1));
+        }
+        period => anchor.update(|a| *a = shift(period, *a, direction)),
+    };
+    let reset = move || {
+        let today = zurich::local_day(now());
+        if span.get_untracked() == Span::Range {
+            let (from, to) = range.get_untracked();
+            move_range(today - from.max(to));
+        }
+        choose_day(today);
+    };
+    let end_day = move || match (span.get(), until.get().timestamp(refreshed_at.get())) {
+        (Span::Day, Some(end)) => zurich::local_day(end),
+        (period, _) => bounds(period, anchor.get(), range.get()).1,
+    };
+    let select = move |period| {
+        if period == Span::Day { choose_day(anchor.get_untracked()); }
+        span.set(period);
     };
 
     let body = move || match answer.get() {
@@ -759,34 +781,11 @@ pub fn EnergyPage() -> impl IntoView {
 
     view! {
         <section class="energy-page">
-            <h1>{move || t("energy.title")}</h1>
-            <div class="toolbar energy-toolbar">
-                <fieldset class="range">
-                    <legend>{move || t("energy.span")}</legend>
-                    {SPANS
-                        .into_iter()
-                        .map(|(value, label)| {
-                            view! {
-                                <button
-                                    type="button"
-                                    aria-pressed=move || (span.get() == value).to_string()
-                                    on:click=move |_| {
-                                        // the day of today is the 24 hours up to now, any other day its calendar day
-                                        if value == Span::Day {
-                                            let now = now();
-                                            until.set((anchor.get_untracked() == zurich::local_day(now)).then_some(now));
-                                        }
-                                        span.set(value)
-                                    }
-                                >
-                                    {move || t(label)}
-                                </button>
-                            }
-                        })
-                        .collect_view()}
-                </fieldset>
-                <div class="energy-picker">{picker}{stepper}</div>
+            <div class="page-head">
+                <h1>{move || t("energy.title")}</h1>
+                {crate::period::period_control(&SPANS, span, select, end_day, step, reset, || false)}
             </div>
+            <div class="energy-picker">{picker}</div>
             {body}
         </section>
     }

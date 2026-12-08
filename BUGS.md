@@ -1,5 +1,15 @@
 # Bugs
 
+## Fixed in 1.0.15
+
+### A chart moved the drop target while a card was being dragged
+
+On a narrow dashboard, charts grew as their readings arrived. The card followed the pointer, but a different row could move under it before release. The dashboard now holds the row heights during the drag. Moving the grip to the edge scrolls the page. The insertion marker shows where the card will land.
+
+### The chart editor lost the circuit number and showed an empty selection
+
+The installation name «Heizen/Kühlen» appeared without the number 60, so searching for 60 found nothing. The editor now includes the circuit number in its search. Opening a built-in status chart also used to show zero selected series while the chart displayed several. The editor starts with the series displayed by that chart.
+
 ## Fixed in 1.0.10
 
 ### The heat pump appeared to be heating the hot water while the tank heater was on

@@ -6,7 +6,7 @@ use super::{Store, StoreError};
 use crate::energy::{
     self, Assignment, Consumer, Context, EnergyRow, EnergySettings, FeeAllocation, Plan, Report, Samples, Step, zurich,
 };
-use catalogue::graphs::{CIRCUIT_STATE, OUTDOOR, Series, Timing, Timings};
+use catalogue::graphs::{CIRCUIT_STATE, OUTDOOR, POWER_ELECTRICAL, Series, Timing, Timings};
 use catalogue::projection::FIT_DAYS;
 use catalogue::{FIXED_UNITS, Unit, UnitKind};
 use serde::{Deserialize, Serialize};
@@ -18,9 +18,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 /// The part of the change log entries for the energy settings.
 pub const ENERGY_UNIT: &str = "energy";
 
-/// Version 6 also retains possible circuits for shared intervals and accounts for the tank heater
-/// during temperature-based hot-water estimates.
-pub const ENERGY_CALCULATION: i64 = 6;
+/// Version 7 attributes shared heating and cooling to the eligible circuits and archives
+/// their observed cooling rates for use after the corresponding raw data expires.
+pub const ENERGY_CALCULATION: i64 = 7;
 
 /// The buckets are computed and written one day at a time.
 const CHUNK: i64 = 86400;
@@ -32,19 +32,20 @@ fn circuit_keys(id: u32) -> Vec<String> {
     FIXED_UNITS.into_iter().filter(|u| u.kind() == UnitKind::Circuit).map(|u| Series::new(u, id).key()).collect()
 }
 
-pub(super) const SCHEMA: [&str; 3] = [
+pub(super) const SCHEMA: [&str; 4] = [
     "CREATE TABLE IF NOT EXISTS energy_quarter (bucket BIGINT NOT NULL, consumer VARCHAR(32) NOT NULL, amount DOUBLE PRECISION NOT NULL, covered BIGINT NOT NULL, PRIMARY KEY (bucket, consumer))",
     // the row `options` holds the allocation of the fees and the assignment, a row `period:<date>` each tariff period
     "CREATE TABLE IF NOT EXISTS energy_settings (name VARCHAR(64) NOT NULL PRIMARY KEY, document TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS energy_model_topology (id INTEGER NOT NULL PRIMARY KEY, signature VARCHAR(96) NOT NULL, since_time BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS energy_pause (t BIGINT NOT NULL PRIMARY KEY, a DOUBLE PRECISION, b DOUBLE PRECISION, c DOUBLE PRECISION)",
 ];
 
 /// The energy settings in effect and the state of the calculation, beside the store.
 #[derive(Default)]
 pub struct EnergyState {
     settings: std::sync::Mutex<EnergySettings>,
-    /// Latest discovery: confirmed enabled and unresolved circuit configurations.
-    circuits: std::sync::Mutex<Vec<Unit>>,
+    /// Latest discovery of enabled heat pumps and potentially active circuits.
+    units: std::sync::Mutex<Vec<Unit>>,
     /// The recalculations that run after a change of the assignment.
     pub recalculating: AtomicUsize,
     /// Held while buckets are computed and written, so the hourly run and a recalculation never interleave.
@@ -66,26 +67,26 @@ mod topology_tests {
         let state = EnergyState::default();
         let fit = |generation| FitData { generation, until: 0, assignment: Assignment::default(), from: 0, rows: Arc::new(Vec::new()), outdoor: Arc::new(BTreeMap::new()) };
         *state.fit.lock().unwrap() = Some(fit(0));
-        state.note_circuits(&[Unit::sub(1, 1)]);
+        state.note_units(&[Unit::sub(1, 1)]);
         assert_eq!(state.generation.load(Ordering::SeqCst), 1);
         assert!(state.fit.lock().unwrap().is_none());
         *state.fit.lock().unwrap() = Some(fit(1));
-        state.note_circuits(&[Unit::sub(1, 1), Unit::sub(1, 1)]);
+        state.note_units(&[Unit::sub(1, 1), Unit::sub(1, 1)]);
         assert_eq!(state.generation.load(Ordering::SeqCst), 1);
         assert!(state.fit.lock().unwrap().is_some());
-        state.note_circuits(&[Unit::sub(1, 1), Unit::sub(1, 2)]);
+        state.note_units(&[Unit::sub(1, 1), Unit::sub(1, 2)]);
         assert_eq!(state.generation.load(Ordering::SeqCst), 2);
         assert!(state.fit.lock().unwrap().is_none());
     }
 }
 
 impl EnergyState {
-    fn note_circuits(&self, circuits: &[Unit]) {
-        let mut next = circuits.to_vec();
+    fn note_units(&self, units: &[Unit]) {
+        let mut next = units.to_vec();
         next.sort_unstable();
         next.dedup();
         let changed = {
-            let mut current = self.circuits.lock().expect("energy circuits lock");
+            let mut current = self.units.lock().expect("energy units lock");
             if *current == next { false } else { *current = next; true }
         };
         if changed {
@@ -170,8 +171,8 @@ impl Store {
     }
 
     /// Supplies the recorder's topology without another database or device query.
-    pub fn note_energy_circuits(&self, circuits: &[Unit]) {
-        self.energy.note_circuits(circuits);
+    pub fn note_energy_units(&self, units: &[Unit]) {
+        self.energy.note_units(units);
     }
 
     /// Held from reading the energy settings in effect until the new ones are stored and in effect,
@@ -220,8 +221,17 @@ impl Store {
 
     /// Replaces the buckets of `[from, to)` with `rows` and, with `advance`, moves the time up to
     /// which buckets are stored to `to`, in one transaction.
-    async fn replace_energy(&self, from: i64, to: i64, rows: &[EnergyRow], advance: bool) -> Result<(), StoreError> {
+    async fn replace_energy(&self, from: i64, to: i64, rows: &[EnergyRow], pauses: &[energy::PauseRate], advance: bool) -> Result<(), StoreError> {
         let mut tx = self.pool.begin().await?;
+        for &(end, rates) in pauses {
+            statement!(self, "DELETE FROM energy_pause WHERE t = ?").bind(end).execute(&mut *tx).await?;
+            statement!(self, "INSERT INTO energy_pause (t, a, b, c) VALUES (?, ?, ?, ?)")
+                .bind(end).bind(rates[0]).bind(rates[1]).bind(rates[2]).execute(&mut *tx).await?;
+        }
+        let previous = self.meta(&mut *tx, "energy_pause_until").await?;
+        if previous.is_none_or(|t| t < to) {
+            self.set_meta(&mut *tx, "energy_pause_until", to, previous.is_some()).await?;
+        }
         statement!(self, "DELETE FROM energy_quarter WHERE bucket >= ? AND bucket < ?").bind(from).bind(to).execute(&mut *tx).await?;
         for row in rows {
             statement!(self, "INSERT INTO energy_quarter (bucket, consumer, amount, covered) VALUES (?, ?, ?, ?)")
@@ -363,14 +373,86 @@ impl Store {
     }
 
     async fn compute_energy(&self, plan: &Plan, from: i64, to: i64) -> Result<Vec<EnergyRow>, StoreError> {
-        let samples = self.energy_samples(&energy::candidate_series(), from - plan.margin(), to + plan.margin()).await?;
-        Ok(energy::compute(&samples, plan, from, to))
+        Ok(self.energy_and_pauses(plan, from, to).await?.0)
+    }
+
+    /// A pause ending at or before the first retained running reading may have begun before
+    /// retention. Later pauses can be classified afresh under the new hot-water threshold.
+    async fn invalidate_retained_pauses(&self) -> Result<(), StoreError> {
+        let keys: Vec<_> = energy::candidate_series().into_iter()
+            .filter(|key| Series::parse(key).is_some_and(|s| s.id == POWER_ELECTRICAL)).collect();
+        let placeholders = vec!["?"; keys.len()].join(", ");
+        let mut tx = self.pool.begin().await?;
+        let mut query = statement!(self, format!("SELECT MIN(t) FROM history_raw WHERE series IN ({placeholders}) AND v > 0"));
+        for key in keys { query = query.bind(key); }
+        let first_run: Option<i64> = query.fetch_one(&mut *tx).await?.try_get(0)?;
+        if let Some(first_run) = first_run {
+            statement!(self, "DELETE FROM energy_pause WHERE t > ?").bind(first_run).execute(&mut *tx).await?;
+            if self.meta(&mut *tx, "energy_pause_until").await?.is_some_and(|t| t > first_run) {
+                self.set_meta(&mut *tx, "energy_pause_until", first_run, true).await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn energy_and_pauses(&self, plan: &Plan, from: i64, to: i64) -> Result<(Vec<EnergyRow>, Vec<energy::PauseRate>), StoreError> {
+        let keys = energy::candidate_series();
+        let start = from - plan.margin();
+        let samples = self.energy_samples(&keys, start, to + plan.margin()).await?;
+        if !samples.keys().any(|key| Series::parse(key).is_some_and(|s| s.id == POWER_ELECTRICAL)) {
+            return Ok((energy::compute(&samples, plan, from, to), Vec::new()));
+        }
+        let Some(first) = self.first_sample().await? else { return Ok((Vec::new(), Vec::new())) };
+        let archived_until = {
+            let mut conn = self.pool.acquire().await?;
+            self.meta(&mut *conn, "energy_pause_until").await?.unwrap_or(first)
+        };
+        let boundary = start.min(archived_until);
+        let mut history = BTreeMap::new();
+        // One scarce third-circuit observation can precede many two-circuit observations.
+        for pair in ["a + b", "a + c", "b + c", "a + b + c"] {
+            let query = format!("SELECT t, a, b, c FROM energy_pause WHERE t < ? AND ({pair}) > 0 ORDER BY t DESC LIMIT 20");
+            for row in statement!(self, query).bind(boundary).fetch_all(&self.pool).await? {
+                history.insert(row.try_get::<i64, _>(0)?, [row.try_get(1)?, row.try_get(2)?, row.try_get(3)?]);
+            }
+        }
+        for row in statement!(self, "SELECT t, a, b, c FROM energy_pause WHERE t >= ? AND t < ? ORDER BY t")
+            .bind(boundary).bind(to).fetch_all(&self.pool).await? {
+            history.insert(row.try_get::<i64, _>(0)?, [row.try_get(1)?, row.try_get(2)?, row.try_get(3)?]);
+        }
+        // Include the warm running sample before a possible pause straddling the boundary.
+        let power_keys: Vec<_> = keys.iter().filter(|key| Series::parse(key).is_some_and(|s| s.id == POWER_ELECTRICAL)).collect();
+        let placeholders = vec!["?"; power_keys.len()].join(", ");
+        let query = format!("SELECT MAX(t) FROM history_raw WHERE series IN ({placeholders}) AND t < ? AND v > 0");
+        let mut query = statement!(self, query);
+        for key in power_keys { query = query.bind(key.clone()); }
+        let previous_run: Option<i64> = query.bind(boundary).fetch_one(&self.pool).await?.try_get(0)?;
+        let raw_start = previous_run.unwrap_or(boundary).saturating_sub(plan.margin()).max(first);
+        let earlier = if raw_start < start {
+            let mut calibration = self.energy_samples(&keys, raw_start, start).await?;
+            for (key, values) in &samples {
+                calibration.entry(key.clone()).or_default().extend_from_slice(values);
+            }
+            energy::compute_with_pauses(&calibration, plan, from, from, &[]).1
+        } else { Vec::new() };
+        history.extend(earlier.iter().copied());
+        let archived: Vec<_> = history.into_iter().collect();
+        let (rows, observed) = energy::compute_with_pauses(&samples, plan, from, to, &archived);
+        let mut finished: BTreeMap<_, _> = earlier.into_iter().collect();
+        finished.extend(observed);
+        Ok((rows, finished.into_iter().filter(|(t, _)| *t >= boundary && *t < to).collect()))
     }
 
     fn plan_with(&self, assignment: &Assignment, timings: catalogue::graphs::Timings, now: i64, enabled: &[Unit]) -> Plan {
         let mut plan = Plan::new(assignment, timings, now);
-        plan.circuits = self.energy.circuits.lock().expect("energy circuits lock").clone();
-        plan.circuits.extend_from_slice(enabled);
+        for &unit in self.energy.units.lock().expect("energy units lock").iter().chain(enabled) {
+            match unit.kind() {
+                UnitKind::Circuit => plan.circuits.push(unit),
+                UnitKind::HeatPump => plan.pumps.push(unit),
+                _ => {}
+            }
+        }
         plan
     }
 
@@ -427,9 +509,9 @@ impl Store {
         let mut from = start;
         while from < current {
             let to = (from + CHUNK).min(current);
-            let rows = self.compute_energy(plan, from, to).await?;
-            if !rows.is_empty() {
-                self.replace_energy(from, to, &rows, true).await?;
+            let (rows, pauses) = self.energy_and_pauses(plan, from, to).await?;
+            if !rows.is_empty() || !pauses.is_empty() {
+                self.replace_energy(from, to, &rows, &pauses, true).await?;
                 from = to;
                 continue;
             }
@@ -442,7 +524,7 @@ impl Store {
         }
         // the watermark reaches `current`; an empty history starts the stored buckets there
         if start < current || until.is_none() {
-            self.replace_energy(current, current, &[], true).await?;
+            self.replace_energy(current, current, &[], &[], true).await?;
         }
         Ok(())
     }
@@ -462,6 +544,7 @@ impl Store {
             Some(stored) if stored < first_bucket => ceil_bucket(first + plan.margin()),
             _ => first_bucket,
         };
+        self.invalidate_retained_pauses().await?;
         let covered = |rows: &[EnergyRow]| {
             let mut seconds: BTreeMap<(i64, Consumer), i64> = BTreeMap::new();
             for row in rows {
@@ -475,14 +558,14 @@ impl Store {
         let mut from = start;
         while from < until {
             let to = (from + CHUNK).min(until);
-            let fresh = self.compute_energy(&plan, from, to).await?;
+            let (fresh, pauses) = self.energy_and_pauses(&plan, from, to).await?;
             let stored = self.energy_rows(from, to).await?;
             let (before, after) = (covered(&stored), covered(&fresh));
             let keep: BTreeSet<i64> =
                 before.iter().filter(|(key, seconds)| after.get(*key).copied().unwrap_or(0) < **seconds).map(|((bucket, _), _)| *bucket).collect();
             let rows: Vec<EnergyRow> =
                 fresh.into_iter().filter(|r| !keep.contains(&r.bucket)).chain(stored.into_iter().filter(|r| keep.contains(&r.bucket))).collect();
-            self.replace_energy(from, to, &rows, false).await?;
+            self.replace_energy(from, to, &rows, &pauses, false).await?;
             from = to;
         }
         Ok(())
@@ -524,11 +607,12 @@ impl Store {
         Ok(energy::report_projected(&rows, &settings, from_day, to_day, step, now, &context))
     }
 
-    /// `energy_report` of the time from `start` to `end` per hour, such as the 24 hours up to now. A
+    /// `energy_report` over an exact interval, grouped by the requested step. A
     /// start or an end inside a quarter hour takes that quarter hour from the raw samples as far as
     /// the stretch reaches; where the raw samples of a stored one are gone, nothing of it counts as
     /// measured and its time is projected.
-    pub async fn energy_report_window(&self, start: i64, end: i64, now: i64, timing: Timing, enabled: &[Unit]) -> Result<Report, StoreError> {
+    pub async fn energy_report_window(&self, interval: std::ops::Range<i64>, step: Step, now: i64, timing: Timing, enabled: &[Unit]) -> Result<Report, StoreError> {
+        let (start, end) = (interval.start, interval.end);
         let settings = self.energy_settings();
         let (start_bucket, end_bucket) = (start - start.rem_euclid(energy::QUARTER), end - end.rem_euclid(energy::QUARTER));
         let (rows, context) = self.energy_inputs(&settings, start_bucket, end, now, timing, enabled).await?;
@@ -548,7 +632,7 @@ impl Store {
             edges.push(energy::edge(end_bucket, stored(end_bucket), &whole, part));
         }
         let rows = energy::clip(rows, edges, end);
-        Ok(energy::report_window(&rows, &settings, start, end, now, &context))
+        Ok(energy::report_interval(&rows, &settings, interval, step, now, &context))
     }
 
     /// The buckets of `[from, end)` up to now and the context of their projection, as
@@ -597,13 +681,16 @@ impl Store {
                 (rows.clone(), rows, outdoor)
             }
         };
-        Ok((rows, Context { fit, outdoor, circuits: self.report_circuits(enabled).await?, ..Default::default() }))
+        let circuits = self.report_circuits(enabled).await?;
+        Ok((energy::allocate_archived(rows, &circuits), Context { fit: energy::allocate_archived(fit, &circuits), outdoor, circuits, ..Default::default() }))
     }
 
     /// Removes the buckets and the settings; only the tests call it, through `clear`.
     pub(super) async fn clear_energy(&self) -> Result<(), StoreError> {
         for statement in [
             "DELETE FROM energy_quarter",
+            "DELETE FROM energy_pause",
+            "DELETE FROM history_meta WHERE name = 'energy_pause_until'",
             "DELETE FROM energy_settings",
             "DELETE FROM energy_model_topology",
             "DELETE FROM history_meta WHERE name = 'energy_until'",

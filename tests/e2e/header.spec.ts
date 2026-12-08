@@ -4,6 +4,24 @@ import { contrastFindings } from './audit'
 
 test.beforeEach(async () => { await reset() })
 
+test('F27 the account popup uses menu entries and closes by toggle, outside press or Escape', async ({ page }) => {
+  await loggedIn(page, 'live')
+  const header = page.locator('header.top')
+  const toggle = header.locator('.account-button')
+  const panel = header.locator('.account-panel')
+  for (const dismiss of ['toggle', 'outside', 'escape']) {
+    await toggle.click()
+    await expect(panel).toBeVisible()
+    await expect(panel.getByRole('link', { name: 'Alle Einstellungen' })).toHaveClass(/menu-item/)
+    await expect(panel.getByRole('button', { name: 'Abmelden' })).toHaveClass(/menu-item/)
+    await expect(header.locator('.account .popover').getByRole('button', { name: 'Schliessen' })).toHaveCount(0)
+    if (dismiss === 'toggle') await toggle.click()
+    else if (dismiss === 'outside') await page.locator('main h1').click()
+    else await page.keyboard.press('Escape')
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  }
+})
+
 test('F30 overview title, recording source and period controls stay readable with larger text (postgres)', async ({ page }) => {
   await loggedIn(page, 'postgres')
   const head = page.locator('.overview .page-head')
@@ -24,7 +42,7 @@ test('F30 overview title, recording source and period controls stay readable wit
         const title = head.querySelector('h1')!
         const source = head.querySelector('.source')!
         const period = head.querySelector('fieldset.range')!.getBoundingClientRect()
-        const arrange = head.querySelector('button.customize')!.getBoundingClientRect()
+        const add = head.querySelector('[data-board-action="add"]')!.getBoundingClientRect()
         const overlap = (a: DOMRect, b: DOMRect) =>
           Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
           Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1
@@ -38,7 +56,7 @@ test('F30 overview title, recording source and period controls stay readable wit
         for (const el of [title, source]) {
           for (const box of textBoxes(el)) {
             if (overlap(box, period)) conflicts.push(el.tagName + '/period')
-            if (overlap(box, arrange)) conflicts.push(el.tagName + '/arrange')
+            if (overlap(box, add)) conflicts.push(el.tagName + '/add')
           }
         }
         for (const button of buttons) {
@@ -49,8 +67,8 @@ test('F30 overview title, recording source and period controls stay readable wit
             }
           }
         }
-        if (overlap(period, arrange)) conflicts.push('period/arrange')
-        return { conflicts, compact: title.getBoundingClientRect().bottom > period.top && arrange.top < period.bottom }
+        if (overlap(period, add)) conflicts.push('period/add')
+        return { conflicts, compact: title.getBoundingClientRect().bottom > period.top && add.top < period.bottom }
       }, spaced)
       findings.push(...result.conflicts.map(pair => `${width}px, ${zoom}%${spaced ? ', increased letter spacing' : ''}, ${pair}`))
       if (width === 1440 && zoom === 100) expect(result.compact, 'the wide overview keeps its controls in one band').toBe(true)

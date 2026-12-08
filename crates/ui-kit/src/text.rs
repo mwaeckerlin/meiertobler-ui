@@ -47,10 +47,13 @@ pub fn install(languages: Vec<Language>, translate: Translate, storage_key: &'st
         languages.iter().find(|l| l.code == code).map(|l| l.code)
     };
     let remembered = storage().and_then(|s| s.get_item(storage_key).ok().flatten()).and_then(|c| offered(&c));
-    let browser = || web_sys::window()?.navigator().languages().iter().filter_map(|v| v.as_string()).find_map(|c| offered(&c));
+    let browser = || {
+        let navigator = web_sys::window()?.navigator();
+        navigator.languages().iter().filter_map(|value| value.as_string()).chain(navigator.language()).find_map(|code| offered(&code))
+    };
     let initial = remembered.or_else(browser).or_else(|| languages.first().map(|l| l.code)).unwrap_or("en");
     SETUP.with(|s| *s.borrow_mut() = Setup { languages: languages.clone(), translate, storage_key });
-    set_language(initial);
+    apply_language(initial);
 }
 
 /// The languages the application offers, in the order of the language choice.
@@ -79,6 +82,10 @@ pub fn set_language(code: &str) {
     if let Some(s) = storage() {
         let _ = s.set_item(key, code);
     }
+    apply_language(code);
+}
+
+fn apply_language(code: &str) {
     if let Some(root) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element()) {
         let _ = root.set_attribute("lang", code);
     }
@@ -210,16 +217,26 @@ fn definitions(pieces: &[Piece]) -> Vec<(&str, String)> {
     terms
 }
 
-/// Shows the original label and the meaning of its abbreviations on screen and in print.
+/// Shows the original label and its abbreviation definitions.
 pub fn table_label(text: &str) -> AnyView {
+    label_with_definitions(text, false)
+}
+
+/// Datapoint rows reveal the definitions when the reader taps or focuses the name.
+pub fn datapoint_label(text: &str) -> AnyView {
+    label_with_definitions(text, true)
+}
+
+fn label_with_definitions(text: &str, focusable: bool) -> AnyView {
     let pieces = GLOSSARY.with(|g| abbreviations(text, g.borrow().as_slice()));
     let label = text.to_lowercase();
     let notes = definitions(&pieces).into_iter()
         .filter(|(_, meaning)| !label.contains(&meaning.to_lowercase()))
         .map(|(word, meaning)| format!("{word} = {meaning}"))
         .collect::<Vec<_>>();
+    let focus = (focusable && !notes.is_empty()).then_some("0");
     view! {
-        <span class="name">{render_pieces(pieces)}</span>
+        <span class="name" tabindex=focus>{render_pieces(pieces)}</span>
         {(!notes.is_empty()).then(|| view! { <small class="abbr-definitions">{notes.join(" · ")}</small> })}
     }.into_any()
 }

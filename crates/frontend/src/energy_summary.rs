@@ -1,6 +1,6 @@
 //! Consumption and costs over the entire selected period, with each shared amount counted once.
 
-use crate::energy::consumer_label;
+use crate::energy::{consumer_label, heater_settings_href};
 use crate::energy_history::history_link;
 use crate::format::number;
 use crate::state::t;
@@ -58,16 +58,23 @@ fn unresolved(report: &Report, consumer: Consumer, amount: &ConsumerCost) -> (bo
     (energy, money)
 }
 
-fn cells(value: Period, whole: Period, partial: [bool; 2], why: &'static str) -> impl IntoView {
+fn column(field: &str, label: &str, partial_prices: bool) -> String {
+    t(if field == "chf" && partial_prices { "energy.known_cost" } else { label })
+}
+
+fn cells(value: Period, whole: Period, partial: [bool; 2], partial_prices: bool, why: &'static str) -> impl IntoView {
     FIELDS.into_iter().map(|(field, label)| {
         let reading = value.value(field, whole);
         let incomplete = reading.is_some() && if field.starts_with("kwh") { partial[0] } else { partial[1] };
         view! {
-            <td class="num" data-field=field data-label=t(label) data-value=reading.map(|v| v.to_string())
+            <td class="num" data-field=field data-label=column(field, label, partial_prices) data-value=reading.map(|v| v.to_string())
                 data-state=reading.is_none().then_some("unassigned") data-partial=incomplete.then_some("true")>
                 <span class="energy-amount">
-                    {reading.map_or_else(|| view! { <span title=t(why) aria-label=t(why)>"—"</span> }.into_any(), |v| quantity(v, field).into_any())}
-                    {incomplete.then(|| view! { " " <span class="partial" data-energy="partial_mark">{t("energy.partial_short")}</span> })}
+                    {match reading {
+                        None => view! { <span title=t(why) aria-label=t(why)>"—"</span> }.into_any(),
+                        Some(v) if incomplete => view! { <abbr title=t("energy.partial_amount")>{quantity(v, field)}</abbr> }.into_any(),
+                        Some(v) => quantity(v, field).into_any(),
+                    }}
                 </span>
             </td>
         }
@@ -81,48 +88,35 @@ pub(super) fn summary(report: &Report) -> AnyView {
         kwh: covered.then_some(total.kwh + total.projected_kwh),
         chf: (report.tariffs && (covered || total.chf != 0.0 || total.projected_chf != 0.0)).then_some(total.chf + total.projected_chf),
     };
-    let mut group = Period { kwh: Some(total.shared_kwh + total.shared_projected_kwh), chf: report.tariffs.then_some(total.shared_chf + total.shared_projected_chf) };
-    let mut show_group = false;
+    let partial_prices = report.tariffs && total.partial;
+    let uncertain_use = total.has_unknown_pump_use(false) || total.has_unknown_pump_use(true);
     let rows = report.consumers.iter().copied().filter(|c| !matches!(c, Consumer::Other | Consumer::Pool | Consumer::Heating | Consumer::Cooling)).map(|c| {
         let v = total.consumers.get(c.code()).cloned().unwrap_or_default();
-        let (mut energy_open, mut money_open) = (false, false);
-        if c.circuit().is_some() {
-            (energy_open, money_open) = unresolved(report, c, &v);
-            show_group |= energy_open || money_open;
-            group.kwh = group.kwh.map(|n| n + v.kwh + v.projected_kwh);
-            group.chf = group.chf.map(|n| n + v.chf + v.projected_chf);
-        }
+        let (energy_open, money_open) = if c.circuit().is_some() { unresolved(report, c, &v) } else { (false, false) };
         let unrated = report.heater_hours_without_power.contains_key(c.code());
+        let partial_use = c.individual_pump_use() && uncertain_use;
+        let missing = partial_use && v.modelled_kwh.is_none() && report.allocation_missing(c);
         let amount = Period {
-            kwh: (covered && !energy_open && !unrated).then_some(v.kwh + v.projected_kwh + v.modelled_kwh.unwrap_or_default()),
-            chf: (report.tariffs && !money_open && !unrated && (covered || v.chf != 0.0 || v.projected_chf != 0.0)).then_some(v.chf + v.projected_chf + v.modelled_chf.unwrap_or_default()),
+            kwh: (covered && !missing && !energy_open && !unrated).then_some(v.kwh + v.projected_kwh + v.modelled_kwh.unwrap_or_default()),
+            chf: (report.tariffs && !money_open && !unrated && (covered && !missing || v.chf != 0.0 || v.projected_chf != 0.0 || v.modelled_chf.is_some())).then_some(v.chf + v.projected_chf + v.modelled_chf.unwrap_or_default()),
         };
         let name = consumer_label(c.code());
         let label = if let Some(unit) = c.circuit() {
             history_link(name, unit, total.start, total.start + total.seconds).into_any()
+        } else if unrated {
+            view! { <a href=heater_settings_href() title=t("energy.heater_settings")>{name}</a> }.into_any()
         } else { name.into_any() };
         view! {
             <tr data-consumer=c.code()>
-                <th scope="row">{label}
-                    {(v.modelled_kwh.is_some() && amount.kwh.is_some()).then(|| view! { <small class="energy-model-label">{t("energy.row_model")}</small> })}
-                </th>
-                {cells(amount, whole, [false, total.partial], if unrated { "energy.heater_rating_missing" } else { "energy.period_unavailable" })}
+                <th scope="row">{label}</th>
+                {cells(amount, whole, [partial_use, partial_use || total.partial], partial_prices, if unrated { "energy.heater_rating_missing" } else { "energy.period_unavailable" })}
             </tr>
         }
     }).collect_view();
-    let shared = show_group.then(|| view! {
-        <div class="energy-group" data-energy="shared_heat">
-            <strong>{t("energy.period_circuits")}</strong>
-            {FIELDS.into_iter().map(|(field, label)| {
-                let v = group.value(field, whole);
-                view! { <span class="group-amount" data-field=field data-value=v.map(|n| n.to_string()) aria-label=t(label)>{v.map(|n| quantity(n, field)).unwrap_or_else(|| "—".into())}</span> }
-            }).collect_view()}
-        </div>
-    });
     let fee = total.fees_unallocated_chf + total.projected_fees_unallocated_chf;
     let fees = (total.fees_unallocated_chf != 0.0 || total.projected_fees_unallocated_chf != 0.0).then(|| view! {
         <tr data-consumer="fees"><th scope="row">{t("energy.fees_unallocated")}</th>
-            {cells(Period { kwh: None, chf: Some(fee) }, whole, [false;2], "energy.period_unavailable")}
+            {cells(Period { kwh: None, chf: Some(fee) }, whole, [false;2], partial_prices, "energy.period_unavailable")}
         </tr>
     });
     let unrated = !report.heater_hours_without_power.is_empty();
@@ -132,14 +126,13 @@ pub(super) fn summary(report: &Report) -> AnyView {
                 <div class="energy-scope">{t("energy.scope_note")}
                     <crate::widgets::Help text_key="help.energy.period_costs".to_owned() name=Signal::derive(|| t("energy.period_cost")) />
                 </div>
-                {shared}
             </caption>
             <thead><tr><th scope="col">{t("energy.consumer")}</th>{FIELDS.into_iter().map(|(field,label)| view!{
-                <th class="num" scope="col" aria-label=t(label)>{if field.ends_with("_share") {t("energy.period_share")} else {t(label)}}</th>
+                <th class="num" scope="col">{column(field, label, partial_prices)}</th>
             }).collect_view()}</tr></thead>
             <tbody>{rows}{fees}</tbody>
-            <tfoot><tr data-consumer="total"><th scope="row">{t("energy.total")}</th>
-                {cells(whole,whole,[unrated,total.partial || unrated],"energy.period_unavailable")}
+            <tfoot><tr data-consumer="total"><th scope="row">{t(if unrated { "energy.known_total" } else { "energy.total" })}</th>
+                {cells(whole,whole,[unrated,total.partial || unrated],partial_prices,"energy.period_unavailable")}
             </tr></tfoot>
         </table></div>
     }.into_any()

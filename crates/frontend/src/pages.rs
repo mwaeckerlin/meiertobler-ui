@@ -54,7 +54,10 @@ pub fn Login() -> impl IntoView {
     };
     view! {
         <main class="login" id="main">
-            <h1>{move || t("app.title")}</h1>
+            <div class="login-heading">
+                <h1>{move || t("app.title")}</h1>
+                <ui_kit::header::LanguageChoice name="language-login" compact=true />
+            </div>
             {move || login_reason().map(|code| view! { <p class="message warning" role="alert" data-reason=code.clone()>{reason_text(&code)}</p> })}
             <Show
                 when=move || !oidc()
@@ -96,7 +99,6 @@ pub fn Login() -> impl IntoView {
             </form>
             </Show>
             {move || failure.get().map(|f| view! { <ErrorBox failure=f /> })}
-            <ui_kit::header::LanguageChoice name="language-login" />
         </main>
     }
 }
@@ -115,7 +117,7 @@ fn group_of(dp: &Datapoint) -> &'static str {
 #[component]
 pub fn UnitView(unit: Unit) -> impl IntoView {
     let catalogue = Catalogue::embedded();
-    let refresh = RwSignal::new(0u32);
+    let refresh = crate::page_refresh();
     let config = RwSignal::new(None::<Result<UnitConfig, Failure>>);
     // a link of a help text leads here with `#dp-<id>`: that row comes into view, marked
     let hash = leptos_router::hooks::use_location().hash;
@@ -215,14 +217,10 @@ pub fn UnitView(unit: Unit) -> impl IntoView {
     };
     view! {
         <section class="unit" data-unit=unit.key()>
-            <h1>{move || ui_kit::text::abbreviated(&unit_name(unit))}</h1>
-            {move || {
-                let technical = crate::format::technical_unit_name(unit);
-                (!unit_name(unit).contains(&technical)).then(|| view! { <small class="unit-designation">{technical}</small> })
-            }}
+            <crate::circuit_preferences::UnitHeading unit=unit />
+            {move || crate::format::unit_designation(unit, &unit_name(unit)).map(|kind| view! { <small class="unit-designation">{kind}</small> })}
             {status}
             {(unit.kind() == catalogue::UnitKind::Circuit).then(|| view! { <crate::energy_history::CircuitHistory unit=unit /> })}
-            <button type="button" class="refresh" on:click=move |_| refresh.update(|n| *n += 1)>{move || t("unit.refresh")}</button>
             {tables}
         </section>
     }
@@ -426,14 +424,13 @@ pub fn SystemPage() -> impl IntoView {
                 };
                 // a row stacked on a phone names its cells with `data-label` (style.css); an empty label names none
                 let name = unit_name(unit);
-                let technical = crate::format::technical_unit_name(unit);
-                let show_type = !name.contains(&technical);
-                let original = (label.trim() != name && !label.trim().is_empty()).then_some(label);
+                let designation = crate::format::unit_designation(unit, &name);
+                let original = (!label.trim().is_empty() && label.trim() != name && name != crate::format::default_unit_name(unit)).then_some(label);
                 let label_name = original.as_ref().map(|_| t("table.label"));
                 Some(view! {
                     <tr data-unit=state.key.clone() data-enabled=state.enabled().to_string()>
                         <th scope="row"><a href=unit_href(unit)>{ui_kit::text::table_label(&name)}</a>
-                            {show_type.then(|| view! { <small class="unit-designation">{technical}</small> })}</th>
+                            {designation.map(|kind| view! { <small class="unit-designation">{kind}</small> })}</th>
                         <td data-label=t("table.address")>{unit.key()}</td>
                         <td data-label=label_name>{original.map(|label| ui_kit::text::abbreviated(&label))}</td>
                         <td data-state=state_name>{enabled_text}</td>
@@ -503,7 +500,8 @@ pub fn SystemPage() -> impl IntoView {
             </div>
             <section>
                 <h2>{move || t("system.units")}</h2>
-                <button type="button" class="refresh" on:click=move |_| load_units(true)>{move || t("system.units_reload")}</button>
+                <button type="button" class="refresh" disabled=crate::state::units_loading
+                    on:click=move |_| load_units(true)>{move || t("system.units_reload")}</button>
                 {move || read_time("/api/units")}
                 {unit_list}
             </section>

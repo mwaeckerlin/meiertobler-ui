@@ -84,11 +84,9 @@ pub struct Status {
 /// fallback when neither one-row layout fits.
 pub const LAYOUTS: [&str; 3] = ["wide", "compact", "tight"];
 
-/// The choice of the language: one native select with the label «Sprache», showing the current
-/// language and offering every language by its full name in its own language. `labelled_by`
-/// names the id of a heading that labels it instead, so a page with the heading «Sprache» does
-/// not repeat the word beside the control. Without `on_change` a change applies at once through
-/// `set_language`; it keeps the page, the session, the level and every unsaved draft.
+/// A native select with language names in their own language. The compact variant uses the
+/// language icon and a translated accessible name. A surrounding heading can label the field
+/// through `labelled_by`. Without `on_change`, a selection applies through `set_language`.
 ///
 /// Draft mode, for a page that saves the language with its other settings: `value` is the code
 /// the control shows (the page's draft), and `on_change` receives the chosen code instead of
@@ -96,36 +94,42 @@ pub const LAYOUTS: [&str; 3] = ["wide", "compact", "tight"];
 #[component]
 pub fn LanguageChoice(
     name: &'static str,
+    #[prop(optional)] compact: bool,
     #[prop(optional)] labelled_by: Option<&'static str>,
     #[prop(optional, into)] value: Option<Signal<String>>,
     #[prop(optional)] on_change: Option<Callback<String>>,
 ) -> impl IntoView {
     let id = format!("{name}-select");
-    let label = labelled_by.is_none().then(|| view! { <label for=id.clone()>{move || t("ui.nav.language")}</label> });
+    let label = (labelled_by.is_none() && !compact).then(|| view! { <label for=id.clone()>{move || t("ui.nav.language")}</label> });
     let shown = move || value.map_or_else(language, |v| v.get());
     view! {
         <div class="language-choice">
             {label}
-            <select
-                id=id.clone()
-                name=name
-                aria-labelledby=labelled_by
-                prop:value=shown
-                on:change=move |ev| {
-                    let chosen = event_target_value(&ev);
-                    if let Some(found) = languages().into_iter().find(|l| l.code == chosen) {
-                        match on_change {
-                            Some(change) => change.run(found.code.to_owned()),
-                            None => set_language(found.code),
+            <span class="language-field">
+                {icon(Icon::Languages)}
+                <select
+                    id=id.clone()
+                    name=name
+                    aria-labelledby=labelled_by
+                    aria-label=move || (compact && labelled_by.is_none()).then(|| t("ui.nav.language"))
+                    prop:value=shown
+                    on:change=move |ev| {
+                        let chosen = event_target_value(&ev);
+                        if let Some(found) = languages().into_iter().find(|l| l.code == chosen) {
+                            match on_change {
+                                Some(change) => change.run(found.code.to_owned()),
+                                None => set_language(found.code),
+                            }
                         }
                     }
-                }
-            >
-                {languages()
-                    .into_iter()
-                    .map(|Language { code, name: native, .. }| view! { <option value=code lang=code selected=move || shown() == code>{native}</option> })
-                    .collect_view()}
-            </select>
+                >
+                    {languages()
+                        .into_iter()
+                        .map(|Language { code, name: native, .. }| view! { <option value=code lang=code selected=move || shown() == code>{native}</option> })
+                        .collect_view()}
+                </select>
+                {icon(Icon::Chevron)}
+            </span>
         </div>
     }
 }
@@ -169,6 +173,8 @@ pub fn Header(
     /// The link to every setting, reachable from every level.
     settings: Signal<NavLink>,
     on_logout: Callback<()>,
+    /// Optional page actions immediately before the installation status.
+    #[prop(optional)] children: Option<Children>,
 ) -> impl IntoView {
     // the menu of a narrow window, the open group, the status panel and the account menu
     let menu = RwSignal::new(false);
@@ -239,7 +245,7 @@ pub fn Header(
     // next paint; a change of the width in the frame after it, so the observer never sees its own
     // change of the layout within one round.
     Effect::new(move |_| {
-        let (Some(h), Some(l)) = (header.get(), list.get()) else { return };
+        let (Some(h), Some(l), Some(s)) = (header.get(), list.get(), status_area.get()) else { return };
         unwatch();
         let on_pages = Closure::<dyn FnMut()>::new(move || fit());
         let on_width = Closure::<dyn FnMut()>::new(move || request_animation_frame(fit));
@@ -256,6 +262,9 @@ pub fn Header(
         options.set_attributes(true);
         options.set_attribute_filter(&js_sys::Array::of2(&"aria-current".into(), &"data-current".into()));
         let _ = pages.observe_with_options(&l, &options);
+        let actions = web_sys::MutationObserverInit::new();
+        actions.set_child_list(true);
+        let _ = pages.observe_with_options(&s, &actions);
         width.observe(&h);
         WATCH.with(|w| *w.borrow_mut() = Some(Watch { pages, width, _callbacks: (on_pages, on_width) }));
     });
@@ -372,6 +381,7 @@ pub fn Header(
                 <ul node_ref=list>{entries}</ul>
             </nav>
             <div class="status-area" node_ref=status_area>
+                {children.map(|actions| actions())}
                 <button
                     type="button"
                     class="status"
@@ -439,18 +449,17 @@ pub fn Header(
                     {icon(Icon::Account)}
                     <span class="label">{user_text}</span>
                 </button>
-                <Popover anchor=account_button open=account_open.into() on_dismiss=close_account label=account_label closable=Signal::derive(|| true)>
+                <Popover anchor=account_button open=account_open.into() on_dismiss=close_account label=account_label closable=Signal::derive(|| true) hide_close_button=true>
                     <div class="account-panel">
                         <p class="account-name">{icon(Icon::Account)}<span>{user_text}</span></p>
-                        <LanguageChoice name="language-menu" />
+                        <LanguageChoice name="language-menu" compact=true />
                         <LevelChoice compact=true name="level-menu" />
-                        <p>
-                            <a href=move || settings.get().href on:click=move |_| account_open.set(false)>
-                                {move || symbol(settings.get().icon)}
-                                <span class="label">{move || settings.get().label}</span>
+                        <div class="menu-actions">
+                            <a class="menu-item" href=move || settings.get().href on:click=move |_| account_open.set(false)>
+                                {move || settings.get().label}
                             </a>
-                        </p>
-                        <button type="button" class="logout" on:click=move |_| on_logout.run(())>{move || t("ui.nav.logout")}</button>
+                            <button type="button" class="menu-item logout" on:click=move |_| on_logout.run(())>{move || t("ui.nav.logout")}</button>
+                        </div>
                     </div>
                 </Popover>
             </div>

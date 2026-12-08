@@ -9,19 +9,35 @@ export async function postgresSql (statement: string): Promise<string> {
   return result.output.trim()
 }
 
+async function chartScope (chart: Locator): Promise<Locator> {
+  const tile = chart.locator('xpath=ancestor-or-self::*[@data-card][1]')
+  return await tile.count() ? tile : chart
+}
+
 export async function openChartMenu (chart: Locator): Promise<void> {
-  const trigger = chart.locator('button[data-chart-menu]')
+  const scope = await chartScope(chart)
+  const trigger = scope.locator('button[data-chart-menu]')
   if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click()
-  const back = chart.locator('[data-chart-series]')
+  const back = scope.locator('[data-chart-series]')
   if (await back.isVisible()) await back.click()
-  await expect(chart.locator('.chart-config')).toBeVisible()
+  await expect(scope.locator('.chart-config')).toBeVisible()
+}
+
+/** Open the actions belonging to a particular dashboard card. */
+export async function cardMenu (tile: Locator): Promise<Locator> {
+  const button = tile.locator('.card-heading [data-chart-menu]')
+  if (await button.getAttribute('aria-expanded') !== 'true') await button.click()
+  const panel = tile.locator('.popover:not([hidden])')
+  await expect(panel).toBeVisible()
+  return panel
 }
 
 export async function openChartTable (chart: Locator): Promise<void> {
-  if (await chart.locator('.chart-options .table table').isVisible()) return
-  await openChartMenu(chart)
-  await chart.locator('button[data-chart-table]').click()
-  await expect(chart.locator('.chart-options .table table')).toBeVisible()
+  const scope = await chartScope(chart)
+  if (await scope.locator('.chart-options .table table').isVisible()) return
+  await openChartMenu(scope)
+  await scope.locator('button[data-chart-table]').click()
+  await expect(scope.locator('.chart-options .table table')).toBeVisible()
 }
 
 type Stack = { ports: Record<string, number>, username: string, password: string, pin: string, metricsToken: string }

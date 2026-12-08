@@ -1594,10 +1594,11 @@ fn upgrade_energy(state: &Arc<AppState>) {
     });
 }
 
-fn unresolved_energy_topology(state: &Arc<AppState>) {
+fn unresolved_energy_topology(state: &Arc<AppState>, last_enabled: &[Unit]) {
     if let Some(store) = &state.store {
-        let possible: Vec<Unit> = catalogue::FIXED_UNITS.into_iter().filter(|unit| unit.kind() == catalogue::UnitKind::Circuit).collect();
-        store.note_energy_circuits(&possible);
+        let possible: Vec<Unit> = catalogue::FIXED_UNITS.into_iter().filter(|unit| unit.kind() == catalogue::UnitKind::Circuit)
+            .chain(last_enabled.iter().copied().filter(|unit| unit.kind() == catalogue::UnitKind::HeatPump)).collect();
+        store.note_energy_units(&possible);
     }
 }
 
@@ -1629,7 +1630,7 @@ pub async fn run(state: Arc<AppState>) {
     let mut energy_upgrade_started = false;
     // the timing in effect, and before it the one of the samples of an older version, is recorded
     // before the first maintenance reads a sample
-    unresolved_energy_topology(&state);
+    unresolved_energy_topology(&state, &enabled);
     if let Some(store) = &state.store {
         if let Err(error) = store.record_timing(unix_now(), &state.operating().timing()).await {
             tracing::error!(%error, "the timing of the recorder cannot be stored");
@@ -1678,10 +1679,14 @@ pub async fn run(state: Arc<AppState>) {
                 Ok(discovery) => {
                     enabled = discovery.enabled();
                     if let Some(store) = &state.store {
-                        let circuits: Vec<Unit> = discovery.units.iter()
-                            .filter(|unit| unit.kind == catalogue::UnitKind::Circuit && unit.config.as_ref().is_none_or(|config| config.enabled))
+                        let units: Vec<Unit> = discovery.units.iter()
+                            .filter(|unit| match unit.kind {
+                                catalogue::UnitKind::Circuit => unit.config.as_ref().is_none_or(|config| config.enabled),
+                                catalogue::UnitKind::HeatPump => unit.config.as_ref().is_some_and(|config| config.enabled),
+                                _ => false,
+                            })
                             .filter_map(|unit| Unit::parse(&unit.key)).collect();
-                        store.note_energy_circuits(&circuits);
+                        store.note_energy_units(&units);
                     }
                     // Metrics add any required observations to the complete recording selection.
                     let series = if state.settings.metrics.is_some() {
@@ -1697,7 +1702,7 @@ pub async fn run(state: Arc<AppState>) {
                     state.monitor.round_failed(&error);
                     state.note_recorder_refusal(&credentials, &error);
                     state.recorder_status.lock().expect("status lock").last_error = Some(RecorderError::Device { error });
-                    unresolved_energy_topology(&state);
+                    unresolved_energy_topology(&state, &enabled);
                     start_maintenance(&state, &mut maintained, &mut maintenance);
                     continue;
                 }

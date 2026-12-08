@@ -246,7 +246,7 @@ const fn col(name: &'static str, kind: Kind, decision: Decision, note: &'static 
 pub enum DataKind {
     /// A reading of the device, as the recorder stored it.
     Measured,
-    /// Time-weighted minimum, average and maximum computed from measured values.
+    /// Values computed from measurements over an interval.
     Aggregated,
     /// Energy that the service estimates from the recorded power; nothing was metered.
     Estimated,
@@ -342,8 +342,8 @@ static HISTORY_AGGREGATE: [Column; 7] = [
 ];
 
 static HISTORY_META: [Column; 2] = [
-    col("name", Text, Export, "aggregated_until and energy_until: time up to which aggregates and energy are stored; energy_calculation: version of the energy calculation; schema_version: version of the database schema."),
-    col("amount", Int, Export, "The value of the counter; a time in seconds since 1970-01-01 UTC for aggregated_until and energy_until."),
+    col("name", Text, Export, "aggregated_until, energy_until and energy_pause_until track the progress of measurement aggregation, energy calculation and compressor pause analysis. energy_calculation and schema_version identify the calculation and database schema versions."),
+    col("amount", Int, Export, "Unix time in seconds for the three progress counters, or the version number."),
 ];
 
 static SETTINGS_HISTORY: [Column; 5] = [
@@ -399,6 +399,13 @@ static ENERGY_QUARTER: [Column; 4] = [
     col("covered", Int, Export, "Seconds of the bucket covered by known input values: power for heat-pump consumers, switching state for electric heating elements."),
 ];
 
+static ENERGY_PAUSE: [Column; 4] = [
+    col("t", Time, Export, "End of the compressor pause, when heating resumed."),
+    col("a", Float, Export, "Cooling rate of the supply water in circuit 1/1, in kelvins per hour."),
+    col("b", Float, Export, "Cooling rate of the supply water in circuit 1/2, in kelvins per hour."),
+    col("c", Float, Export, "Cooling rate of the supply water in circuit 1/3, in kelvins per hour."),
+];
+
 static ENERGY_SETTINGS: [Column; 2] = [
     col("name", Text, Export, "options: allocation of the fixed fees and assignment of the consumption; period:<date>: one tariff period from that date on."),
     col("document", Json, Export, "The stored document: price components, tariff template, windows, fees and manual edits."),
@@ -417,7 +424,7 @@ static USER_VIEW: [Column; 4] = [
     col("changed_at", Time, Export, "Time of the last save."),
 ];
 
-pub static TABLES: [Table; 12] = [
+pub static TABLES: [Table; 13] = [
     Table {
         name: "history_raw",
         kind: DataKind::Measured,
@@ -525,6 +532,18 @@ pub static TABLES: [Table; 12] = [
         retention: Retention::Always,
         own_rows: None,
         columns: &ENERGY_QUARTER,
+    },
+    Table {
+        name: "energy_pause",
+        kind: DataKind::Aggregated,
+        note: "Supply-water cooling rates during completed compressor pauses of at least ten minutes with usable readings from at least two heating circuits. Zero means no net cooling across the sample pairs. Null means no usable rate for that circuit.",
+        area: Some(Area::Series),
+        key: &["t"],
+        earliest: Some("t"),
+        latest: Some("t"),
+        retention: Retention::Always,
+        own_rows: None,
+        columns: &ENERGY_PAUSE,
     },
     Table {
         name: "energy_model_topology",
@@ -2212,7 +2231,7 @@ mod tests {
     fn the_four_areas_hold_the_tables_the_user_story_names() {
         let of = |area: Area| TABLES.iter().filter(|t| t.area == Some(area)).map(|t| t.name).collect::<Vec<_>>();
         assert_eq!(of(Area::Current), Vec::<&str>::new(), "the fresh current readings have no database table of their own");
-        assert_eq!(of(Area::Series), vec!["history_raw", "history_aggregate", "history_meta", "recorder_timing", "energy_quarter", "energy_model_topology"]);
+        assert_eq!(of(Area::Series), vec!["history_raw", "history_aggregate", "history_meta", "recorder_timing", "energy_quarter", "energy_pause", "energy_model_topology"]);
         assert_eq!(of(Area::Log), vec!["settings_history", "change_log"]);
         assert_eq!(of(Area::Config), vec!["operating_settings", "energy_settings", "user_view"]);
         let none: Vec<&str> = TABLES.iter().filter(|t| t.area.is_none()).map(|t| t.name).collect();

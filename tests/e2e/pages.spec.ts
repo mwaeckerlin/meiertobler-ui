@@ -13,7 +13,7 @@ const pages = [
   { path: '/unit/4/1', unit: '4/1', heading: 'Kühlpuffer' },
   { path: '/unit/5/1', unit: '5/1', heading: 'Zirkulation' },
   { path: '/unit/1007/1', unit: '1007/1', heading: 'Panasonic' },
-  { path: '/unit/1002/1', unit: '1002/1', heading: 'Wärmepumpe 1 (OERTLI SI-GEO SQ kompakt)' }
+  { path: '/unit/1002/1', unit: '1002/1', heading: 'OERTLI SI-GEO SQ kompakt' }
 ]
 
 test('F3 every unit page reads every datapoint of the catalogue', async ({ page }) => {
@@ -39,6 +39,7 @@ test('F3 values are shown with unit, range and every device quirk as a state', a
   await expect(page.locator('tr[data-datapoint="2053"] .reading')).toHaveText('Deaktiviert')
   await expect(page.locator('tr[data-datapoint="2053"] .reading')).toHaveAttribute('data-state', 'ok')
   await expect(page.locator('tr[data-datapoint="1101"] .reading')).toHaveText('1007')
+  await expect(page.locator('tr[data-datapoint="1101"] .range')).toBeEmpty()
   // the minus sign is the one of the language, as the browser writes it
   const minus = await page.evaluate(() => (-1).toLocaleString('de-CH')[0])
   await expect(page.locator('tr[data-datapoint="1115"] .range')).toHaveText(`${minus}50.0 °C … 125.0 °C`)
@@ -49,6 +50,16 @@ test('F3 values are shown with unit, range and every device quirk as a state', a
   await page.goto(`${base('live')}/unit/1007/1`)
   await settled(page)
   await expect(page.locator('tr[data-datapoint="1049"] .reading')).toContainText('kW')
+  for (const [id, label, register] of [
+    [1049, 'Stromverbrauch', 'Elektrische Leistung Wärmepumpe'],
+    [1050, 'Heizleistung', 'Heizleistung Wärmepumpe'],
+  ] as const) {
+    const row = page.locator('tr[data-datapoint="' + id + '"]')
+    await expect(row.locator('th > .name')).toHaveText(label)
+    await row.locator('button.help').click()
+    await expect(page.getByText('Registername · ' + register, { exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+  }
   await expect(page.locator('tr[data-datapoint="1114"] .reading')).toHaveText('2')
 })
 
@@ -59,7 +70,9 @@ test('F4 the system page shows identity, versions and the configuration of every
   await expect(page.locator('[data-field="globalDeviceId"]')).toHaveText('4242')
   await expect(page.locator('[data-field="firmware"]')).toHaveText('1.15.4')
   await expect(page.locator('[data-heat-pump="1007"]')).toContainText('1007 (Panasonic Aquarea)')
-  await expect(page.locator('table.units.enabled tr[data-unit="1007/1"]')).toContainText('Panasonic')
+  const pump = page.locator('table.units.enabled tr[data-unit="1007/1"]')
+  await expect(pump.getByRole('link')).toHaveText('Panasonic')
+  await expect(pump.locator('.unit-designation')).toHaveText('Wärmepumpe 1 · Panasonic Aquarea')
   await expect(page.locator('table.units.enabled tr[data-unit="controller"]')).toBeVisible()
   await expect(page.locator('table.units.disabled tr[data-unit="1/3"]')).toBeVisible()
   await expect(page.locator('table.units.disabled tr[data-unit="4/1"]')).toBeVisible()
@@ -85,5 +98,6 @@ test('F4 the system page shows identity, versions and the configuration of every
   await page.goto(`${base('live')}/system`)
   await page.locator('details.model[data-model="1002"] summary').click()
   await page.locator('details.model[data-model="1002"]').getByRole('link', { name: 'Instanz 2' }).click()
-  await expect(page.getByRole('heading', { level: 1, name: 'Wärmepumpe 2 (OERTLI SI-GEO SQ kompakt)' })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'OERTLI SI-GEO SQ kompakt', exact: true })).toBeVisible()
+  await expect(page.locator('section.unit > .unit-designation')).toHaveText('Wärmepumpe 2')
 })

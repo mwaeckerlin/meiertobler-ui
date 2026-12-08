@@ -202,7 +202,7 @@ test('F21 the page works at 400 px and in both themes', async ({ page }) => {
 })
 
 /** The card of a circuit on the overview. */
-const circuitCard = (page: Page, unit: string): Locator => card(page, `circuit:${unit}`).locator('article.card.circuit')
+const circuitCard = (page: Page, unit: string): Locator => card(page, `circuit:${unit}`).locator('.card.circuit')
 
 const CIRCUIT_ROWS = ['Vorlauftemperatur', 'Raumtemperatur SOLL Heizen', 'Betriebsstatus']
 const EXPERT_ROWS = [...CIRCUIT_ROWS, 'Raumtemperatur SOLL Heizen Verschiebung', 'Betriebsmodusstatus']
@@ -210,16 +210,16 @@ const EXPERT_ROWS = [...CIRCUIT_ROWS, 'Raumtemperatur SOLL Heizen Verschiebung',
 /** The values of the rows of a circuit card, each without its plain line. */
 const circuitValues = async (page: Page, unit: string): Promise<string[]> => (await cardRows(card(page, `circuit:${unit}`))).map((r) => r.value)
 
-test('F22 F28 the overview shows the state of every circuit in use, with its help and its links', async ({ page }) => {
+test('F22 F28 the overview shows the state of every circuit in use, and links to its readings and settings', async ({ page }) => {
   await loggedIn(page, 'live')
   await expect(page.locator('section.board .slot[data-card^="circuit:"]')).toHaveCount(2)
   const circuit = circuitCard(page, '1/1')
-  await expect(circuit.locator('h3 a')).toHaveText('50 FBH Haus')
+  await expect(card(page, 'circuit:1/1').getByRole('heading')).toHaveText('50 FBH Haus')
   await expect(circuit.locator('dt')).toHaveText(CIRCUIT_ROWS)
   const flow = expect.stringMatching(/^\d+\.\d °C$/)
   await expect.poll(() => circuitValues(page, '1/1'), { timeout: 30_000 }).toEqual([flow, '17.5 °C', 'Bereitschaft'])
   await expect(circuit).toHaveAttribute('data-state', 'ok')
-  await expect(circuitCard(page, '1/2').locator('h3 a')).toHaveText('60 Radiatoren')
+  await expect(card(page, 'circuit:1/2').getByRole('heading')).toHaveText('60 Radiatoren')
   await expect(card(page, 'circuit:1/3')).toHaveCount(0)
   await chooseLevel(page, 'expert')
   await expect(circuit.locator('dt')).toHaveText(EXPERT_ROWS)
@@ -232,17 +232,9 @@ test('F22 F28 the overview shows the state of every circuit in use, with its hel
   await fake('panel', 'POST', { unit: '1/1', id: 5203, value: 1.5 })
   await expect.poll(async () => (await circuitValues(page, '1/1')).slice(2), { timeout: 30_000 }).toEqual(['Heizen', '+1.5 K', 'Abwesend'])
 
-  // the help stays open while the values of the card change
-  await circuit.locator('button.help').click()
-  const help = page.locator('.popover:not([hidden]) .help-text')
-  await expect(help).toContainText('Bereitschaft')
-  await expect(help).toContainText('Schwimmbad')
-  await expect(help).toContainText('Der Status unterscheidet diese Ursachen nicht.')
+  await expect(page.locator('.board .card-heading button.help')).toHaveCount(0)
   await fake('values', 'POST', { unit: '1/1', id: 5005, value: 3 })
   await expect.poll(async () => (await circuitValues(page, '1/1')).at(-1), { timeout: 30_000 }).toBe('Frostschutz')
-  await expect(help).toBeVisible()
-  await page.keyboard.press('Escape')
-  await expect(page.locator('.popover:not([hidden])')).toHaveCount(0)
 
   // a datapoint the device refuses has no row; a failed read names its reason
   const radiators = circuitCard(page, '1/2')
@@ -265,8 +257,8 @@ test('F22 F28 the overview shows the state of every circuit in use, with its hel
   await expect(page.getByRole('heading', { level: 1, name: 'Raumtemperatur' })).toBeVisible()
   await expect(page.locator('#shift-1-1')).toHaveAttribute('data-revealed', 'true')
   await page.goto(base('live'))
-  await circuitCard(page, '1/1').getByRole('link', { name: '50 FBH Haus' }).click()
-  await expect(page).toHaveURL(/\/unit\/1\/1$/)
+  await card(page, 'circuit:1/1').locator('.metric-pair[data-series="1/1/1001"] a').click()
+  await expect(page).toHaveURL(/\/unit\/1\/1#dp-1001$/)
   // the operating mode is changed there: «Bearbeiten» opens its choice
   await openEditor(page.locator('tr[data-datapoint="5004"]'))
   await expect(page.locator('tr[data-datapoint="5004"] select')).toBeVisible()

@@ -1,143 +1,298 @@
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
-use web_sys::{Element, PointerEvent};
+use web_sys::{Element, HtmlElement, PointerEvent};
 
 type Destination = (String, String, bool);
+type ActiveDrag = StoredValue<Option<Drag>, LocalStorage>;
 
-fn card_at(hit: &Element, source: &Element, x: i32, y: i32) -> Option<Element> {
-    if let Some(chart) = hit.closest(".board .slot[data-card]").ok()? {
-        return Some(chart);
+#[derive(Copy, Clone, PartialEq)]
+enum Scope { Board, Series }
+
+impl Scope {
+    fn selector(self) -> &'static str {
+        match self { Self::Board => ".slot[data-card]", Self::Series => "li[data-chosen-series]" }
     }
-    // A pointer released in the gutter between two cards belongs to the neighbouring card.
-    let grid = hit.closest(".plot-grid, .board-cards").ok()??;
-    let charts = grid.query_selector_all(".slot[data-card]").ok()?;
-    let (x, y) = (f64::from(x), f64::from(y));
-    let radius = source.query_selector("[data-chart-grip]").ok()??.get_bounding_client_rect().width();
-    (0..charts.length()).filter_map(|i| {
-        let chart = charts.get(i)?.dyn_into::<Element>().ok()?;
-        if &chart == source { return None; }
-        let rect = chart.get_bounding_client_rect();
-        let dx = (rect.left() - x).max(x - rect.right()).max(0.0);
-        let dy = (rect.top() - y).max(y - rect.bottom()).max(0.0);
-        let distance = dx.hypot(dy);
-        (distance <= radius).then_some((distance, chart))
-    }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, el)| el)
-}
-
-fn unmark() {
-    for attr in ["data-drop-target", "data-dragging"] {
-        if let Ok(Some(el)) = document().query_selector(&format!(".board [{attr}]")) {
-            let _ = el.remove_attribute(attr);
-        }
+    fn key(self) -> &'static str {
+        match self { Self::Board => "data-card", Self::Series => "data-chosen-series" }
+    }
+    fn from_handle(handle: &Element) -> Option<(Self, HtmlElement, HtmlElement)> {
+        let item = handle.closest(".slot[data-card], li[data-chosen-series]").ok()??.dyn_into::<HtmlElement>().ok()?;
+        let scope = if item.has_attribute("data-chosen-series") { Self::Series } else { Self::Board };
+        let grid = item.parent_element()?.dyn_into::<HtmlElement>().ok()?;
+        Some((scope, item, grid))
     }
 }
 
-fn mark_at(key: &str, x: i32, y: i32) -> Option<()> {
-    let source = document().query_selector(".board .slot[data-dragging]").ok()??;
-    let target = document().element_from_point(x as f32, y as f32).and_then(|hit| card_at(&hit, &source, x, y));
-    if let Ok(Some(previous)) = document().query_selector(".board [data-drop-target]")
-        && Some(&previous) != target.as_ref() {
-        let _ = previous.remove_attribute("data-drop-target");
+struct Drag {
+    slot: HtmlElement,
+    grid: HtmlElement,
+    scope: Scope,
+    scroll_area: Option<HtmlElement>,
+    grid_width: i32,
+    pointer: i32,
+    point: (i32, i32),
+    grab: (f64, f64),
+    translation: (f64, f64),
+    scroll: (f64, f64),
+    target: Option<Element>,
+    frame: Option<AnimationFrameRequestHandle>,
+}
+
+fn window_scroll() -> (f64, f64) {
+    (window().scroll_x().unwrap_or_default(), window().scroll_y().unwrap_or_default())
+}
+
+impl Drag {
+    fn position(&self) -> (f64, f64) {
+        self.scroll_area.as_ref().map_or_else(window_scroll,
+            |area| (f64::from(area.scroll_left()), f64::from(area.scroll_top())))
     }
-    let target = target?;
-    let dest = target.get_attribute("data-card")?;
-    if key == dest { return None; }
-    let rect = target.get_bounding_client_rect();
-    // Dropping on a neighbour swaps the two cards, including on the near edge.
-    let source_rect = source.get_bounding_client_rect();
-    let after = if source.next_element_sibling().as_ref() == Some(&target) { true }
-        else if source.previous_element_sibling().as_ref() == Some(&target) { false }
-        else if source_rect.right() > rect.left() && source_rect.left() < rect.right() {
-            f64::from(y) >= rect.top() + rect.height() / 2.0
-        } else {
-            f64::from(x) >= rect.left() + rect.width() / 2.0
+
+    fn inside(&self, point: (i32, i32)) -> bool {
+        let contains = |element: &HtmlElement| {
+            let rect = element.get_bounding_client_rect();
+            let (x, y) = (f64::from(point.0), f64::from(point.1));
+            x >= rect.left() && x < rect.right() && y >= rect.top() && y < rect.bottom()
         };
-    let _ = target.set_attribute("data-drop-target", if after { "after" } else { "before" });
-    Some(())
-}
+        contains(&self.grid) && self.scroll_area.as_ref().is_none_or(contains)
+    }
 
-fn marked_destination(key: String) -> Option<Destination> {
-    let target = document().query_selector(".board .slot[data-card][data-drop-target]").ok()??;
-    let after = target.get_attribute("data-drop-target")? == "after";
-    Some((key, target.get_attribute("data-card")?, after))
-}
-
-/// Continue scrolling while a held handle is near the top or bottom of the window.
-fn scroll_while_dragging(key: String, position: StoredValue<Option<(i32, i32)>>) {
-    request_animation_frame(move || {
-        let Some(Some((x, y))) = position.try_get_value() else { return };
-        let window = window();
-        let height = document().document_element().map(|root| root.client_height()).unwrap_or(0);
-        let edge = (height / 8).min(64);
-        let step = if y < edge { y - edge } else if y > height - edge { y - height + edge } else { 0 };
-        if step != 0 {
-            window.scroll_by_with_x_and_y(0.0, (step as f64 / 3.0).clamp(-24.0, 24.0));
-            mark_at(&key, x, y);
+    fn hold_board_rows(&mut self) {
+        if self.scope == Scope::Board && self.grid_width != self.grid.client_width() {
+            let style = self.grid.style();
+            let _ = style.remove_property("--board-drag-rows");
+            if let Some(computed) = window().get_computed_style(&self.grid).ok().flatten()
+                && let Ok(rows) = computed.get_property_value("grid-template-rows") {
+                let _ = style.set_property("--board-drag-rows", &rows);
+            }
+            self.grid_width = self.grid.client_width();
         }
-        scroll_while_dragging(key, position);
+    }
+
+    /// Keep the same point of the actual card under the pointer, including after a scroll or reflow.
+    fn follow(&mut self) {
+        let rect = self.slot.get_bounding_client_rect();
+        if rect.width() <= 0.0 || rect.height() <= 0.0 { return; }
+        let (x, y) = self.point;
+        let next = (
+            self.translation.0 + 100.0 * (f64::from(x) - self.grab.0 - rect.left()) / rect.width(),
+            self.translation.1 + 100.0 * (f64::from(y) - self.grab.1 - rect.top()) / rect.height(),
+        );
+        if (next.0 - self.translation.0).abs() < 0.002 && (next.1 - self.translation.1).abs() < 0.002 { return; }
+        self.translation = next;
+        let style = self.slot.style();
+        let _ = style.set_property("--board-drag-x", &format!("{}%", next.0));
+        let _ = style.set_property("--board-drag-y", &format!("{}%", next.1));
+    }
+
+    fn card_at_pointer(&self) -> Option<(Element, bool)> {
+        if !self.inside(self.point) { return None; }
+        let (x, y) = self.point;
+        let hit = document().element_from_point(x as f32, y as f32)?;
+        if !self.grid.contains(Some(&hit)) { return None; }
+        if let Some(slot) = hit.closest(self.scope.selector()).ok()? {
+            return (!self.slot.is_same_node(Some(&slot))).then_some((slot, false));
+        }
+        // In the gutter, use the nearest card within one handle-width.
+        let radius = self.slot.query_selector("[data-chart-grip]").ok()??.get_bounding_client_rect().width();
+        let slots = self.grid.query_selector_all(self.scope.selector()).ok()?;
+        let (x, y) = (f64::from(x), f64::from(y));
+        let mut closest: Option<(f64, Element)> = None;
+        let mut row_end: Option<(f64, Element)> = None;
+        for index in 0..slots.length() {
+            let Some(slot) = slots.get(index).and_then(|node| node.dyn_into::<Element>().ok()) else { continue };
+            let rect = slot.get_bounding_client_rect();
+            let source = self.slot.is_same_node(Some(&slot));
+            let (tx, ty) = if source { self.translation } else { (0.0, 0.0) };
+            let left = rect.left() - rect.width() * tx / 100.0;
+            let top = rect.top() - rect.height() * ty / 100.0;
+            let right = left + rect.width();
+            let bottom = top + rect.height();
+            // The dragged item is transparent to hit testing. Its place stays a no-op.
+            if source && x >= left && x < right && y >= top && y < bottom { return None; }
+            if y >= top && y < bottom && row_end.as_ref().is_none_or(|(last, _)| right > *last) {
+                row_end = Some((right, slot.clone()));
+            }
+            if source { continue; }
+            let dx = (left - x).max(x - right).max(0.0);
+            let dy = (top - y).max(y - bottom).max(0.0);
+            let distance = dx.hypot(dy);
+            if distance <= radius && closest.as_ref().is_none_or(|(best, _)| distance < *best) {
+                closest = Some((distance, slot));
+            }
+        }
+        // An incomplete row extends through the unused columns up to the grid boundary.
+        if self.scope == Scope::Board && let Some((right, last)) = row_end && x >= right {
+            return (!self.slot.is_same_node(Some(&last))).then_some((last, true));
+        }
+        closest.map(|(_, slot)| (slot, false))
+    }
+
+    fn clear_target(&mut self) {
+        if let Some(target) = self.target.take() {
+            let _ = target.remove_attribute("data-drop-target");
+            let _ = target.remove_attribute("data-drop-axis");
+        }
+    }
+
+    fn mark_target(&mut self) {
+        let hit = self.card_at_pointer();
+        let target = hit.as_ref().map(|(slot, _)| slot.clone());
+        if self.target != target { self.clear_target(); }
+        let Some((target, trailing)) = hit else { return };
+        let rect = target.get_bounding_client_rect();
+        let source = self.slot.get_bounding_client_rect();
+        let left = source.left() - source.width() * self.translation.0 / 100.0;
+        let stacked = self.scope == Scope::Series || !trailing && left < rect.right() && left + source.width() > rect.left();
+        let after = if trailing || self.slot.next_element_sibling().as_ref() == Some(&target) { true }
+            else if self.slot.previous_element_sibling().as_ref() == Some(&target) { false }
+            else if stacked { f64::from(self.point.1) >= rect.top() + rect.height() / 2.0 }
+            else { f64::from(self.point.0) >= rect.left() + rect.width() / 2.0 };
+        let _ = target.set_attribute("data-drop-target", if after { "after" } else { "before" });
+        let _ = target.set_attribute("data-drop-axis", if stacked { "block" } else { "inline" });
+        self.target = Some(target);
+    }
+
+    fn destination(&self, key: String) -> Option<Destination> {
+        let target = self.target.as_ref()?;
+        if !self.grid.contains(Some(target)) { return None; }
+        Some((key, target.get_attribute(self.scope.key())?, target.get_attribute("data-drop-target")? == "after"))
+    }
+
+    fn clear(&mut self) {
+        if let Some(frame) = self.frame.take() { frame.cancel(); }
+        self.clear_target();
+        let _ = self.slot.remove_attribute("data-dragging");
+        let style = self.slot.style();
+        let _ = style.remove_property("--board-drag-x");
+        let _ = style.remove_property("--board-drag-y");
+        let _ = self.grid.style().remove_property("--board-drag-rows");
+    }
+}
+
+/// Continue scrolling while the pointer is held near a viewport edge.
+fn next_frame(active: ActiveDrag) {
+    let frame = request_animation_frame_with_handle(move || {
+        let running = active.try_update_value(|drag| {
+            let Some(drag) = drag else { return false };
+            drag.hold_board_rows();
+            let y = drag.point.1;
+            let height = document().document_element().map(|el| el.client_height()).unwrap_or_default();
+            let (top, bottom) = drag.scroll_area.as_ref().map_or((0, height), |area| {
+                let rect = area.get_bounding_client_rect();
+                ((rect.top() as i32).max(0), (rect.bottom() as i32).min(height))
+            });
+            let edge = ((bottom - top) / 8).clamp(0, 64);
+            let step = if y < top + edge { y - top - edge } else if y > bottom - edge { y - bottom + edge } else { 0 };
+            if step != 0 {
+                let amount = (f64::from(step) / 3.0).clamp(-24.0, 24.0);
+                if let Some(area) = &drag.scroll_area { area.scroll_by_with_x_and_y(0.0, amount); }
+                else { window().scroll_by_with_x_and_y(0.0, amount); }
+            }
+            drag.follow();
+            let scroll = drag.position();
+            if drag.scroll != scroll { drag.scroll = scroll; drag.mark_target(); }
+            true
+        });
+        if running == Some(true) { next_frame(active); }
     });
+    if let Ok(frame) = frame {
+        active.try_update_value(|drag| { if let Some(drag) = drag { drag.frame = Some(frame); } });
+    }
 }
 
 #[component]
-pub(crate) fn ChartGrip(key: String, label: String, on_move: Callback<Destination>) -> impl IntoView {
+pub(crate) fn ChartGrip(key: String, #[prop(into)] label: Signal<String>, on_move: Callback<Destination>) -> impl IntoView {
     let handle = NodeRef::<leptos::html::Button>::new();
-    let position = StoredValue::new(None::<(i32, i32)>);
-    let pointer = StoredValue::new(None::<i32>);
-    let key = StoredValue::new(key);
-    let clear = move || { position.set_value(None); pointer.set_value(None); unmark(); };
-    on_cleanup(move || { if pointer.try_get_value().flatten().is_some() { unmark(); } });
+    let active: ActiveDrag = StoredValue::new_local(None);
+    let reorder = move |destination| {
+        let in_list = handle.get_untracked().is_some_and(|b| b.closest("li[data-chosen-series]").ok().flatten().is_some());
+        on_move.run(destination);
+        if in_list { request_animation_frame(move || {
+            if let Some(button) = handle.get_untracked() && button.is_connected() { let _ = button.focus(); }
+        }); }
+    };
+    let clear = move || {
+        if let Some(Some(mut drag)) = active.try_update_value(Option::take) {
+            drag.clear();
+            if let Some(button) = handle.get_untracked()
+                && button.has_pointer_capture(drag.pointer) { let _ = button.release_pointer_capture(drag.pointer); }
+        }
+    };
+    let escape = window_event_listener(leptos::ev::keydown, move |event| {
+        if event.key() == "Escape" && active.with_value(Option::is_some) { clear(); event.prevent_default(); }
+    });
+    let blur = window_event_listener(leptos::ev::blur, move |_| clear());
+    on_cleanup(move || { escape.remove(); blur.remove(); clear(); });
+
     let down = move |ev: PointerEvent| {
         if !ev.is_primary() || ev.button() != 0 { return; }
         let Some(button) = handle.get_untracked() else { return };
-        if button.set_pointer_capture(ev.pointer_id()).is_err() { return; }
+        let Some((scope, slot, grid)) = Scope::from_handle(&button) else { return };
+        if grid.query_selector("[data-dragging]").ok().flatten().is_some() || button.set_pointer_capture(ev.pointer_id()).is_err() { return; }
         ev.prevent_default();
-        if let Ok(Some(item)) = button.closest(".slot[data-card]") { let _ = item.set_attribute("data-dragging", ""); }
-        pointer.set_value(Some(ev.pointer_id()));
-        position.set_value(Some((ev.client_x(), ev.client_y())));
-        scroll_while_dragging(key.get_value(), position);
-    };
-    let motion = move |ev: PointerEvent| {
-        if pointer.get_value() == Some(ev.pointer_id()) {
-            position.set_value(Some((ev.client_x(), ev.client_y())));
-            mark_at(&key.get_value(), ev.client_x(), ev.client_y());
-        }
-    };
-    let up = move |ev: PointerEvent| {
-        if pointer.get_value() != Some(ev.pointer_id()) { return; }
+        let rect = slot.get_bounding_client_rect();
         let point = (ev.client_x(), ev.client_y());
-        // A reading can reflow the board under a stationary pointer. Drop at the
-        // visible insertion marker unless the release carries a new position.
-        if position.get_value() != Some(point) {
-            mark_at(&key.get_value(), point.0, point.1);
+        let _ = slot.set_attribute("data-dragging", "");
+        let scroll_area = (scope == Scope::Series).then(|| {
+            grid.parent_element().and_then(|element| element.dyn_into::<HtmlElement>().ok())
+                .filter(|area| area.scroll_height() > area.client_height())
+                .or_else(|| grid.closest("dialog").ok().flatten().and_then(|element| element.dyn_into::<HtmlElement>().ok()))
+        }).flatten();
+        let mut drag = Drag {
+            slot, grid, scope, scroll_area, grid_width: -1, pointer: ev.pointer_id(), point,
+            grab: (f64::from(point.0) - rect.left(), f64::from(point.1) - rect.top()),
+            translation: (0.0, 0.0), scroll: window_scroll(), target: None, frame: None,
+        };
+        drag.scroll = drag.position();
+        drag.hold_board_rows();
+        active.set_value(Some(drag));
+        next_frame(active);
+    };
+    let motion = move |ev: PointerEvent| active.update_value(|drag| {
+        if let Some(drag) = drag && drag.pointer == ev.pointer_id() {
+            drag.point = (ev.client_x(), ev.client_y());
+            drag.follow();
+            drag.mark_target();
         }
-        let destination = marked_destination(key.get_value());
+    });
+    let key = StoredValue::new(key);
+    let up = move |ev: PointerEvent| {
+        let Some(destination) = active.try_update_value(|drag| {
+            let drag = drag.as_mut().filter(|d| d.pointer == ev.pointer_id())?;
+            let point = (ev.client_x(), ev.client_y());
+            if !drag.inside(point) { return Some(None); }
+            if point != drag.point || drag.target.is_none() { drag.point = point; drag.follow(); drag.mark_target(); }
+            Some(drag.destination(key.get_value()))
+        }).flatten() else { return };
         clear();
-        if let Some(destination) = destination { on_move.run(destination); }
+        if let Some(destination) = destination { reorder(destination); }
+    };
+    let cancel = move |ev: PointerEvent| {
+        if active.with_value(|drag| drag.as_ref().is_some_and(|d| d.pointer == ev.pointer_id())) { clear(); }
     };
     let keyboard = move |ev: leptos::ev::KeyboardEvent| {
         let direction = match ev.key().as_str() {
             "ArrowLeft" | "ArrowUp" => -1,
             "ArrowRight" | "ArrowDown" => 1,
-            "Escape" => { clear(); return; }
             _ => return,
         };
+        if active.with_value(Option::is_some) { return; }
+        let Some((scope, _, grid)) = handle.get_untracked().and_then(|button| Scope::from_handle(&button)) else { return };
         ev.prevent_default();
         let key = key.get_value();
-        let Ok(items) = document().query_selector_all(".board .slot:has([data-chart-grip])") else { return };
-        let keys: Vec<_> = (0..items.length()).filter_map(|i| {
-            let item = items.get(i)?.dyn_into::<Element>().ok()?;
-            item.get_attribute("data-card")
-        }).collect();
+        let Ok(items) = grid.query_selector_all(scope.selector()) else { return };
+        let keys: Vec<_> = (0..items.length()).filter_map(|i| items.get(i)?.dyn_into::<Element>().ok()?.get_attribute(scope.key())).collect();
         if let Some(i) = keys.iter().position(|k| k == &key)
             && let Some(other) = i.checked_add_signed(direction).and_then(|i| keys.get(i)) {
-            on_move.run((key, other.clone(), direction > 0));
+            reorder((key, other.clone(), direction > 0));
         }
     };
     view! {
-        <button type="button" node_ref=handle class="chart-grip" data-chart-grip="" aria-label=label
+        <button type="button" node_ref=handle class="board-grip chart-grip" data-chart-grip="" aria-label=label
             aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight"
-            on:pointerdown=down on:pointermove=motion on:pointerup=up on:pointercancel=move |_| clear()
-            on:lostpointercapture=move |_| { if pointer.get_value().is_some() { clear(); } } on:keydown=keyboard>
+            on:pointerdown=down on:pointermove=motion on:pointerup=up on:pointercancel=cancel
+            on:lostpointercapture=cancel on:keydown=keyboard>
             <svg viewBox="0 0 16 20" fill="currentColor" aria-hidden="true">
                 {[4, 10, 16].into_iter().flat_map(|y| [5, 11].map(|x| view! { <circle cx=x cy=y r="1.5" /> })).collect_view()}
             </svg>

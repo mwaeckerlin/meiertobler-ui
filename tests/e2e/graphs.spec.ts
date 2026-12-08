@@ -1,11 +1,11 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
-import { base, card, cardRows, chooseLanguage, csrf, fake, loggedIn, openChartMenu, openChartTable, openPage, postgresSql as sql, overviewReady, reset, type Variant } from './stack'
+import { base, card, cardRows, chooseLanguage, chooseLevel, csrf, fake, loggedIn, openChartMenu, openChartTable, openPage, postgresSql as sql, overviewReady, reset, type Variant } from './stack'
 // @ts-expect-error the stack module is plain JavaScript
 import { compose, stackState, waitFor } from '../stack.mjs'
 
 test.beforeEach(async () => { await reset() })
 
-const chart = (page: Page, title: string) => page.locator('figure.chart').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
+const chart = (page: Page, title: string) => page.locator('.slot[data-plot], figure.chart:not(.slot *)').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
 
 /**
  * A line with at least two points has an `L` command in its path. A line of equal values is
@@ -110,11 +110,13 @@ async function readableCharts (page: Page, minimum = 3): Promise<void> {
       const box = svg.getBoundingClientRect()
       const title = svg.getAttribute('aria-label')
       const errors = box.left < frame.left || box.right > frame.right ? [`${title}: drawing outside card`] : []
-      const titleButton = svg.closest('figure')?.querySelector<HTMLElement>('[data-board-action="rename"]')
+      const titleButton = svg.closest('.slot')?.querySelector<HTMLElement>('.card-heading [data-board-action="rename"]')
       if (titleButton) {
-        const lineHeight = parseFloat(getComputedStyle(titleButton).lineHeight)
-        const displayedLines = titleButton.getBoundingClientRect().height / lineHeight
-        if (Math.abs(displayedLines - Math.round(displayedLines)) > 0.05) errors.push(`${title}: partly visible title line`)
+        const bounds = titleButton.getBoundingClientRect()
+        const text = document.createRange()
+        text.selectNodeContents(titleButton)
+        if (Array.from(text.getClientRects()).some(line => line.top < bounds.top - 1 || line.bottom > bounds.bottom + 1))
+          errors.push(`${title}: partly visible title line`)
         if (!titleButton.title) errors.push(`${title}: missing full title`)
       }
       for (const text of Array.from(svg.querySelectorAll<SVGTextElement>('text:not(.tooltip-text)'))) {
@@ -359,21 +361,41 @@ test('F30 the chart names every selected series and distinguishes a missing read
   await expect(entries).toHaveText([/2[.,]0\s*°C/, /42[.,]0\s*°C/, /40[.,]0\s*°C/])
   emptySeries = true
   await page.reload()
+  await chooseLevel(page, 'standard')
   const absent = figure.locator('.chart-ends li[data-series="1007/1/1009"]')
-  await expect(absent.locator('.series-value')).toHaveText('Kein Messwert')
-  const label = await absent.locator('span:not(.series-value)').first().innerText()
+  await expect(entries).toHaveCount(2)
+  await expect(absent).toHaveCount(0)
+  const missingOption = figure.locator('.series-row[data-series="1007/1/1009"]')
   await openChartMenu(figure)
-  await expect(figure.locator('.series-row[data-series="1007/1/1009"]').getByRole('switch')).toBeChecked()
+  await expect(missingOption).toHaveCount(0)
   await openChartTable(figure)
-  const columns = figure.getByRole('columnheader')
-  await expect(columns.filter({ hasText: label })).toBeVisible()
+  await expect(figure.getByRole('columnheader')).toHaveCount(3)
+  await page.keyboard.press('Escape')
+  await chooseLevel(page, 'expert')
+  await openChartMenu(figure)
+  const toggle = missingOption.getByRole('switch')
+  await expect(missingOption).toHaveAttribute('data-availability', 'empty')
+  await expect(toggle).toBeEnabled()
+  await expect(toggle).not.toBeChecked()
+  await toggle.focus()
+  await toggle.press('Space')
+  await expect(toggle).toBeChecked()
+  await expect(absent.locator('.series-value')).toHaveText('Kein Messwert')
+  const label = await missingOption.locator('.series-name').innerText()
+  await openChartTable(figure)
+  await expect(figure.getByRole('columnheader').filter({ hasText: label })).toBeVisible()
   await expect(figure.locator('.chart-options .table tbody tr td:last-child')).toHaveText(['', '', ''])
+  await page.keyboard.press('Escape')
+  await openChartMenu(figure)
+  await toggle.uncheck()
+  await page.keyboard.press('Escape')
+  await chooseLevel(page, 'standard')
 })
 
 test('F30 an actual history refresh preserves the inspected measurement and the focused series switch', async ({ page }) => {
   test.setTimeout(180_000)
   await loggedIn(page, 'postgres')
-  const figure = card(page, 'chart:circuit:1/1').locator('figure.chart')
+  const figure = card(page, 'chart:circuit:1/1')
   const cursor = figure.getByRole('slider')
   await expect.poll(async () => Number(await cursor.getAttribute('aria-valuemax'))).toBeGreaterThan(2)
   const afterHistoryRefresh = async (old: Locator) => {
@@ -597,7 +619,7 @@ test('F7 F24 F30 chart labels keep the Small font size and fit the card in both 
 
 test('F30 printing an open chart table returns the panel to the document and restores its options afterwards', async ({ page }) => {
   await loggedIn(page, 'postgres')
-  const figure = card(page, 'chart:circuit:1/1').locator('figure.chart')
+  const figure = card(page, 'chart:circuit:1/1')
   await openChartTable(figure)
   const panel = figure.locator('.chart-options .popover')
   const table = panel.locator('table')
@@ -680,6 +702,16 @@ async function checkEnergyChartLayout (page: Page, day: string): Promise<void> {
   await expect.poll(() => bars(cost)).toBeCloseTo(7.2, 5)
   await expect(cost.locator('svg[role="img"]')).toBeVisible({ timeout: 60_000 })
   await expect(cost.locator('.chart-ends')).toBeVisible()
+  const menu = cost.locator('[data-chart-menu]')
+  const panel = cost.locator('.chart-options .popover')
+  await menu.click()
+  await expect(panel).toBeVisible()
+  await expect(panel.locator('.popover-close')).toHaveCount(0)
+  await menu.click()
+  await expect(panel).toBeHidden()
+  await menu.click()
+  await page.getByRole('heading', { level: 1 }).click()
+  await expect(panel).toBeHidden()
   const currencyTotals = cost.locator('.series-total .series-value abbr')
   await expect(currencyTotals.first()).toBeVisible()
   for (const abbreviation of await currencyTotals.all()) {
@@ -713,7 +745,8 @@ async function checkEnergyChartLayout (page: Page, day: string): Promise<void> {
     }
   }
   await exactValues(consumerTable.locator('tbody tr[data-consumer="hot_water"]'), [6, 12.5, 1.8, 12.5])
-  await exactValues(consumerTable.locator('caption [data-energy="shared_heat"]'), [42, 87.5, 12.6, 87.5])
+  await expect(consumerTable.locator('[data-energy="shared_heat"]')).toHaveCount(0)
+  await exactValues(consumerTable.locator('tfoot tr'), [48, 100, 14.4, 100])
   for (const id of ['circuit_1_1', 'circuit_1_2']) {
     const values = consumerTable.locator(`tbody tr[data-consumer="${id}"] td`)
     await expect(values).toHaveText(['—', '—', '—', '—'])
@@ -837,9 +870,14 @@ test('F7 F9 graphs without recorder show the values since the page opened', asyn
   await expect(page.locator('.source[data-recorder="inactive"]')).toHaveText('Live seit Seitenaufruf')
   await expect(page.getByRole('button', { name: '7 Tage' })).toHaveCount(0)
   await commonCharts(page)
-  const outdoor = card(page, 'outdoor').locator('article.card.figure')
+})
+
+test('F7 F9 live cards show the outdoor temperature, aligned pump readings and grid status without a recorder', async ({ page }) => {
+  await loggedIn(page, 'live')
+  await expect(page.locator('.source[data-recorder="inactive"]')).toHaveText('Live seit Seitenaufruf')
+  const outdoor = card(page, 'outdoor')
   await expect(outdoor.locator('h3')).toHaveText('Aussentemperatur')
-  await expect(outdoor.locator('p.value')).toContainText('°C')
+  await expect(outdoor.locator('p.value')).toContainText(/\d+(?:[.,]\d+)?\s*°C/)
   const pump = card(page, 'pump:1007/1')
   await expect(pump.locator('dt')).toHaveText(['Heizleistung', 'Stromverbrauch', 'Wärmeleistung pro kW Strom'])
   await expect.poll(async () => (await cardRows(pump)).find((r) => r.name === 'Wärmeleistung pro kW Strom')?.value).toMatch(/^\d+\.\d$/)
@@ -859,6 +897,7 @@ test('F7 F9 graphs without recorder show the values since the page opened', asyn
   await expect.poll(async () => (await cardRows(grid)).find((r) => r.name === 'EVU-Sperre Status')?.value).toBe('Deaktiviert')
   await expect(grid.locator('.note')).toHaveCount(0)
   // no fault: the status panel says so, and the overview has no fault banner
+  await expect(page.locator('header.top .status[data-state="ok"]')).toBeVisible()
   await expect(page.locator('section.message.alarm')).toHaveCount(0)
   await page.locator('header.top .status').click()
   await expect(page.locator('.popover:not([hidden]) .status-panel section').first().locator('p.dot')).toHaveText('Keine Störung gemeldet.')

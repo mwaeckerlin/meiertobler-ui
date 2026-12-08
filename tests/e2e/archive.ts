@@ -111,6 +111,6 @@ export function tableRows (exported: any, area: string, name: string): Array<Rec
 }
 
 /** The tables of each area of the export. */
-export const SERIES_TABLES = ['history_raw', 'history_aggregate', 'history_meta', 'recorder_timing', 'energy_quarter', 'energy_model_topology']
+export const SERIES_TABLES = ['history_raw', 'history_aggregate', 'history_meta', 'recorder_timing', 'energy_quarter', 'energy_pause', 'energy_model_topology']
 export const LOG_TABLES = ['settings_history', 'change_log']
 export const CONFIG_TABLES = ['operating_settings', 'energy_settings', 'user_view']

@@ -14,7 +14,7 @@ Reader: users, operators and developers of meiertobler-ui. The interface covers 
 state "Login" as Login
 Login : {{salt\n{\n  <b>SmartGuard\n  Benutzername | "installer   "\n  Passwort     | "************"\n  [Anmelden]\n  Sprache\n  (X) Deutsch | () Français | () Italiano | () English\n}\n}}
 state "Übersicht" as Overview
-Overview : {{salt\n{\n  SmartGuard | Übersicht | Raumtemperatur | ^Anlagenteile^ | Energiekosten | Änderungen | Fehler | System | [Keine Störung gemeldet] | [installer]\n  <b>Übersicht | [24 Stunden] | [7 Tage] | [Übersicht anpassen]\n  <b>Jetzt\n  Aussentemperatur IST 5.2 °C | Warmwasser 48.5 °C | Energiekosten CHF 1.80\n  <b>Temperaturen\n  Vorlauftemperatur | [Diagrammoptionen] | [Verschieben]\n  Vorlauf 36.2 °C | Rücklauf 31.0 °C\n  <b>Räume\n  Heiz-/Kühlkreis 50 [Raumtemperatur anpassen] | Stromnetz: keine EVU-Sperre gemeldet\n}\n}}
+Overview : {{salt\n{\n  SmartGuard | Übersicht | Raumtemperatur | ^Anlagenteile^ | Energiekosten | Änderungen | Fehler | System | [Keine Störung gemeldet] | [installer]\n  <b>Übersicht | [24 Stunden] | [7 Tage] | [+]\n  Aussentemperatur IST 5.2 °C | Warmwasser 48.5 °C | Energiekosten CHF 1.80\n  Vorlauftemperatur | [Diagrammoptionen] | [Verschieben]\n  Vorlauf 36.2 °C | Rücklauf 31.0 °C\n  Heiz-/Kühlkreis 50 [Raumtemperatur anpassen] | Stromnetz: keine EVU-Sperre gemeldet\n}\n}}
 state "Anlagenteil" as Unit
 Unit : {{salt\n{\n  <b>Heiz-/Kühlkreis 50\n  Auf dieser Anlage in Betrieb.\n  [Alle Werte neu lesen]\n  {# Datenpunkt | Wert | Bereich\n  Raumtemperatur SOLL Heizen | "21.5" [Speichern] | 5.0 … 30.0 °C }\n}\n}}
 state "Raumtemperatur" as Shift
@@ -26,7 +26,7 @@ System : {{salt\n{\n  <b>Daten exportieren\n  Wähle die Daten für deinen Downl
 state "Änderungen" as Changes
 Changes : {{salt\n{\n  Art ^Alle Änderungen^ | Herkunft ^Alle^ | Bereich ^Alle Bereiche^ | Datenpunkt ^Alle Datenpunkte^\n  {# Zeit | Bereich | Datenpunkt | Änderung | Benutzer\n  29.11.2026 20:16 | Lokale Einstellungen · Einstellungen | Einstellungen gespeichert (2) | [Änderungen anzeigen (2)] | installer\n  29.11.2026 20:14 | Heizung · Heiz-/Kühlkreis 50 | Raumtemperatur SOLL Heizen | 21.0 °C → 22.5 °C | installer\n  zwischen 19:50 und 20:05 | Heizung · Heiz-/Kühlkreis 50 | Raumtemperatur SOLL Kühlen | 17.5 °C → 23.0 °C | <external> }\n  [Neuere] | Seite 1 von 1, 3 Einträge | [Ältere]\n}\n}}
 state "Einstellungen" as Settings
-Settings : {{salt\n{\n  <b>Sprache | <b>Darstellung | <b>Übersicht\n  (X) Deutsch | () Einsteiger | Eigene Anpassungen: 2\n  () Français | (X) Standard | [Übersicht anpassen]\n  () Italiano | () Profi | [Standard wiederherstellen]\n  () English | . | .\n  Heiz-/Kühlkreise | Gebäude | Schwimmbad\n  Intervall der Aufzeichnung | "60s  " | aus der Umgebungsvariable\n  . | [Umgebungsvariable verwenden] | .\n  Ungespeicherte Änderungen | [Speichern] | [Abbrechen]\n}\n}}
+Settings : {{salt\n{\n  <b>Sprache | <b>Darstellung | <b>Übersicht\n  (X) Deutsch | () Einsteiger | .\n  () Français | (X) Standard | [+]\n  () Italiano | () Profi | [Standard wiederherstellen]\n  () English | . | .\n  Heiz-/Kühlkreise | Gebäude | Schwimmbad\n  Intervall der Aufzeichnung | "60s  " | aus der Umgebungsvariable\n  . | [Umgebungsvariable verwenden] | .\n  Ungespeicherte Änderungen | [Speichern] | [Abbrechen]\n}\n}}
 state "Kontomenü" as Account
 Account : {{salt\n{\n  <b>installer · Profi\n  Sprache\n  (X) Deutsch | () Français | () Italiano | () English\n  Darstellung\n  () Einsteiger | () Standard | (X) Profi\n  Alle Einstellungen\n  [Abmelden]\n  [Schliessen]\n}\n}}
 [*] --> Login
@@ -46,10 +46,10 @@ Account --> Account : language or level (applies at once)
 Account --> Overview : Schliessen, Escape, click elsewhere
 Account --> Settings : Alle Einstellungen
 Account --> Login : Abmelden
-Overview --> Overview : Übersicht anpassen (F28)
+Overview --> Overview : Kachel am Griff verschieben (F28)
 Overview --> Unit : Anlagenteile oder Link zur Komponente
 Overview --> System : System
-Settings --> Overview : Übersicht anpassen (F28)
+Settings --> Overview : Kachel hinzufügen (F28)
 Overview --> Shift : Raumtemperatur, Raumtemperatur anpassen of a circuit card
 Shift --> Shift : −0.5 K / +0.5 K, Übernehmen (written, read back)
 Shift --> Changes : Verlauf of a shift
@@ -143,13 +143,13 @@ Every writable datapoint has an editor in its row, which «Bearbeiten» opens un
 
 The overview shows current measurements, operating states, costs and recorded history. Each user can place any reading beside any chart.
 
-The page head holds «Übersicht», with recording the period buttons of F7, the button «Übersicht anpassen» (F28) and the line that names the source of the charts. Below it stand the line of the levels (F29) and the fault banner «Störungen: Aktive Störung: ‹Liste›». The banner stands only while the controller (fault inputs 1004 to 1006) or a heat pump (alarm 1168) reports a fault; every other state stands in the status of F27.
+The page head holds «Übersicht», with recording the period buttons of F7, the plus button for adding a card (F28) and the line that names the source of the charts. Below it stand the line of the levels (F29) and the fault banner «Störungen: Aktive Störung: ‹Liste›». The banner stands only while the controller (fault inputs 1004 to 1006) or a heat pump (alarm 1168) reports a fault; every other state stands in the status of F27.
 
 The dashboard has one ordered grid (F28). At «Standard» it contains the following cards.
 
 1. Current readings:
-   1. Outdoor temperature (controller datapoint 1115) with the minimum and maximum for the displayed period. Aggregated history uses the stored extremes. The current value links to the controller.
-   2. Hot water shows tank temperature 1001 of unit 3/1 or, on installations without that unit, temperature 1021 of the heat pump. The title links to the source unit.
+   1. Outdoor temperature (controller datapoint 1115) with the minimum and maximum for the last 24 hours. Aggregated history uses the stored extremes. The current value links to the controller.
+   2. Hot water shows tank temperature 1001 of unit 3/1 or, on installations without that unit, temperature 1021 of the heat pump. Selecting the temperature opens its datapoint.
    3. The energy card shows today’s cost and a comparison with yesterday up to the same local time. Before a tariff has been entered it shows electrical consumption and a direct link to set the tariff. Detailed pricing and calculations are available on the energy page.
    4. One card per heat pump in use: «Heizleistung» (1050), «Elektrische Leistung» (1049) and «Leistungszahl» (1050 divided by 1049, «Verdichter steht» while 1049 is 0). The title leads to the page of the heat pump.
 2. Installation status:
@@ -180,6 +180,8 @@ Constant readings use dashed references. The chart menu offers the scale limits,
 
 The unit appears above the vertical axis. The crosshair lists each selected series at the inspected time, including folded sensors and off-scale references. An unavailable measurement reads «Kein Messwert». The crosshair marks each available value on its curve and keeps its position across updates. «Tabelle» has one column per series. Bars and dots expose their values on hover. The four recording periods are «24 Stunden», «7 Tage», «30 Tage» and «1 Jahr». Periods up to two days use raw samples; longer periods use 15-minute averages, including the newest buckets. `HISTORY_MAX_POINTS` limits each response series to 1000 points by default, with longer series downsampled. A late answer for an earlier period does not replace the latest selection. Every drawing measures its own card and adapts its geometry and tick density when that card changes size. Labels retain the shared Small text size, including with an enlarged base font. The legend lists names and values with their series markers. Stacked totals retain their consumer colour and projection pattern there. The crosshair uses a wrapping tooltip within the card. Open disclosures and the pointer position survive chart updates and resizing; series, limits and separate-sensor choices retain their stored keys. Printing requests fresh card measurements, hides the pointer tooltip and expands the scrollable series list.
 
+In the overview heading, the arrows shift the chart window by its selected length. The date between them shows the last day of the window. Select this date to return to the live end of the recording.
+
 ## F8 History recording
 
 The database opens whenever `MYSQL_HOST` or `POSTGRES_HOST` and the corresponding database settings are configured. Recording uses the configured SmartGuard secret-file pair or adopts the first successful SmartGuard interface sign-in. For an adopted login, the username and encrypted password are stored in the database, with a separate key at `DATA_DIR/recorder.key`. Existing usable recorder credentials remain unchanged by later sign-ins. A SmartGuard 401 pauses stored credentials until a successful sign-in replaces them. Operator-configured secret files take precedence and are never replaced by a sign-in.
@@ -200,9 +202,9 @@ Errors lists the latest observed failed read per datapoint, with component, name
 
 ## F11 Languages
 
-The interface speaks German (Swiss spelling, the default), French (Switzerland), Italian (Switzerland) and English. «Sprache» is one select that shows the current language and offers «Deutsch», «Français», «Italiano» and «English», each written in full and marked in its own language, in the account menu of the header (F27), on the login page and in the group «Sprache» of «Einstellungen» (F20), where the heading labels it. The label and the select stand in one row while there is room, else one under the other. A choice in the account menu or on the login page applies at once to every text of the page and is kept in this browser; the same control in «Einstellungen» applies immediately (F33). Without a choice, the first language of the browser's language list that the interface offers applies, else German. Numbers and dates follow the locales de-CH, fr-CH, it-CH and en-GB. Datapoint names and option labels in German are those of the document.
+From startup, SmartGuard uses the first language in the browser’s preferences that it supports. Regional variants such as fr-CA select the corresponding language. If the browser offers none of the four languages, SmartGuard opens in German. Choosing «Deutsch», «Français», «Italiano» or «English» on the login page, in the account menu (F27) or in Settings (F20, F33) takes effect immediately and saves the choice in this browser. The login and account selectors show the language name and icon. A screen reader announces the field in the current language. Numbers and dates follow de-CH, fr-CH, it-CH or en-GB. German uses Swiss spelling and the documented datapoint names and option labels.
 
-Datapoint tables show each abbreviation’s meaning under the original name, including in print. The German row «EVU-Sperre Status» explains «EVU = Energieversorgungsunternehmen». Each explanation appears once per label.
+On controller and unit pages, the help button sits next to the datapoint name. Hover over an abbreviation, tap the name or focus it with the keyboard to read its meaning. Printed tables include the meaning below the name. Expert mode also shows the datapoint number and API path. The range column lists the known bounds or options and stays empty for readings without a documented range.
 
 Readers can also point to an abbreviation in a heading, card, status message, help text, energy report or chart label to see its meaning in their language. The dictionaries contain the glossary. It recognises whole words, including «EVU» in «EVU-Sperre». Unit symbols such as kWh, kW, °C and K, the model name OERTLI SI-GEO+PRO, the word «SOLL» and the tariff codes GR, NNA, NNB and ES keep their original spelling.
 
@@ -266,7 +268,7 @@ The operator changes operating settings without restarting the service. Saved op
 - «Einstellungen» starts with the user's display preferences. Every signed-in user can change them directly (F33), including with `SETTINGS_DIALOG=false` or without permission to change operating settings:
   1. «Sprache»: the choice of F11, named by the heading «Sprache» alone.
   2. «Darstellung»: «Einsteiger», «Standard» and «Profi», each with its explanation (F29), named by the heading «Darstellung» alone. The page states whether the choice follows the signed-in user across devices or applies only in this browser.
-  3. «Übersicht», from «Standard» onwards: «Eigene Anpassungen: ‹n›», «Übersicht anpassen» to edit the arrangement (F28), and «Standard wiederherstellen» to restore the current level’s dashboard after confirmation.
+  3. «Übersicht», from «Standard» onwards: «Kachel hinzufügen» to open the card picker (F28), and «Standard wiederherstellen» to restore the current level’s dashboard after confirmation.
 - Language and display level apply immediately in both Settings and the account menu. Toolbar and settings reflect the same choice.
 - The operating groups follow: «Aufzeichnung», «Aufbewahrung», «Grafiken» (the most points per curve and `CHART_TOGETHER_THRESHOLD`), «Verbindung zum SmartGuard», «Anmeldung in dieser Oberfläche», «Weitere Einstellungen» for a setting of no group, then «Energiekosten» (F24). At «Einsteiger» the page shows language, level, circuit preferences and the button «Alle Einstellungen», which shows every group without changing the level; `/settings?all` and a link to a place of the page (`/settings#energy`) show every group at once (F29, A39). The navigation lists «Einstellungen» at «Profi» (F4); at every level «Alle Einstellungen» in the account menu leads there.
 - «Einstellungen» has one field per operating setting: the recorder interval, the repeat-storage setting for unchanged readings, the interval of the settings read (F19), the three retentions (every sample, the 15-minute values, the change log), the most points per curve, «Temperaturfühler zusammenfassen bis» with the unit «Kelvin» (`CHART_TOGETHER_THRESHOLD`, F30), the gap between two requests to the SmartGuard, the timeout toward it, and the idle and absolute session timeouts. Addresses, secrets, the certificate trust, OpenID Connect, the base path, the cookie flag, the reverse proxies and the login rate limit are not in the dialog.
@@ -300,9 +302,9 @@ The user adjusts the room temperature setpoint of a heating/cooling circuit with
 
 The user sees on the overview what each circuit is doing right now.
 
-- The row «Räume» of the overview (F6) has one card per circuit in use. Its title «Heiz-/Kühlkreis ‹n› · ‹label›», or «Heiz-/Kühlkreis ‹n›» without a label, links to the page of the circuit, where the operating mode 5004 can be changed.
+- The overview (F6) has one card per active circuit. It uses the circuit number and name supplied by SmartGuard or the user's chosen name. Selecting a reading opens its datapoint on the circuit page. The operating mode is set there under datapoint 5004.
 - The card lists «Raumtemperatur SOLL Heizen» (5201), «Raumtemperatur SOLL Heizen Verschiebung» (5203, formatted as in F21), «Betriebsstatus aktuell» (5003: Bereitschaft, Heizen, Kühlen), «Betriebsmodusstatus» (5005: Normalbetrieb, Reduziert, Abwesend, Frostschutz) and the flow temperature 1001. «Raumtemperatur anpassen» opens the section of this circuit on the page of F21. The overview rereads these values at the recorder interval, with or without recording.
-- The information button explains the two reported status fields. For an externally requested circuit such as a pool, missing demand or an already reached setpoint are possible explanations for "Bereitschaft". The status does not distinguish these causes. The help identifies where to adjust the desired room temperature and the operating mode. The tile stays in place while values change, so its links and help remain usable during a read round.
+- Select the operating status on a circuit card to open its datapoint. Its help links to the operating mode setting (5004). The room temperature link opens the controls for that circuit.
 - A datapoint the SmartGuard refuses has no row. A failed read shows «nicht verfügbar» with its reason under the value (F10), and the dot of the card turns to the colour of the error.
 - Below 30em the card spans the whole width, and every text stays inside it at 400 px.
 
@@ -312,11 +314,9 @@ The household estimates electricity use and costs for each heating/cooling circu
 
 **Energy.** The documented catalogue provides electrical power in whole kilowatts, with no energy counter. Each series uses the recorder interval and keepalive saved for its recording time. A recorded value holds until the next one if that arrives within their sum. While no following value has arrived, it can provisionally hold within that same allowance. If the allowance is exceeded, only the original recording interval counts and the rest is a gap. A missing value contributes no recorded energy; F24 projects the energy of that time separately. Coverage describes usable power data within the elapsed part of the selected period. Calculated quarter-hour energy is retained without a time limit after its raw readings expire. Limited power precision and changes between readings affect the estimate.
 
-**Heating circuits (F24).** Each actual circuit has its own row. Operating states identify intervals attributable to one circuit. When two or more can receive heat, the calculation records which circuits were active and counts the common energy once in the total. Each candidate circuit gets a range for its possible cost. Selecting a circuit name opens that circuit's detail page. Its history shows when each recorded operating state changed during the selected report period.
+**Heating circuits (F24).** The report lists each circuit under its installation name. Select the name to open its operating history for the report period.
 
-For periods of shared operation, the summary gives combined heating circuit consumption and cost. A dash marks any individual amount that the recordings cannot determine. The detail gives the range for each candidate circuit. [Reading the circuit costs](README.md#read-the-costs-per-circuit).
-
-Documented operating status 1154 on models 1004 and 1008 takes priority. Status 4 identifies hot water. Heating (2) and cooling (5) use the corresponding circuit states (5003). Status 3 identifies pool operation without giving a circuit number. During defrosting, the preceding assignment applies for up to one hour. Where the pump provides no documented operating status, the estimate for hot water uses the tank temperature rise over ten minutes (default threshold 3 K/h). If the tank’s immersion heater ran in that interval, the rise could come from either source. The total includes this electricity and discloses it with the other intervals of uncertain use. The immersion heater’s own on-time remains separate. When the records identify one active heating or cooling circuit, it receives the electricity for that interval. When several circuits could have used it, the circuit details show which amounts are possible for each.
+Documented operating status 1154 on models 1004 and 1008 takes priority. Status 4 identifies hot water. Heating (2) and cooling (5) use the corresponding circuit states (5003). Status 3 identifies pool operation without giving a circuit number. During defrosting, the preceding assignment applies for up to one hour. Where the pump provides no documented operating status, the estimate for hot water uses the tank temperature rise over ten minutes (default threshold 3 K/h). If the tank’s immersion heater ran in that interval, the rise could come from either source. The total includes this electricity and discloses it with the other intervals of uncertain use. The immersion heater’s own on-time remains separate. F24 describes how the recorder divides heating and cooling between circuits.
 
 The two immersion heaters remain separate consumers. Their recorded on-time multiplied by the configured rating-plate power estimates electricity use. Without that power, the report names on-time and excludes their energy and cost. Changing the temperature-rise threshold recalculates buckets from remaining raw samples; a bucket with less new coverage retains its stored rows, as do older buckets before the remaining raw history. Changing heater power changes reports immediately. Physical manufacturer datapoints and stored history remain available.
 
@@ -325,9 +325,9 @@ The two immersion heaters remain separate consumers. Their recorded on-time mult
 **Page «Energiekosten»** (navigation tab after the parts of the installation):
 
 1. Heading «Energiekosten».
-2. «Zeitraum»: the buttons «Tag», «Monat» (preselected), «Jahr» and «Eigener Zeitraum»; the pressed one is marked.
-3. The picker of the span: «Datum» (date, today preselected) for a day, «Monat» (month of today) for a month, «Jahr» (number) for a year, «Von» and «Bis» (dates, the last seven days preselected) for a range; for a day, month or year «Früher» and «Später» move by one. A day shows hours: today the 24 hours up to now, an earlier date its calendar day (F26). A month shows days, a year months; a range up to 2 days shows hours, up to 92 days days, up to 1100 days months, beyond years.
-4. (F24) The cost table gives consumption, cost and each share of the total for the selected period. It lists circuits, hot water, the configured immersion heaters and fixed fees. Shared consumption counts once in the total. Individual amounts that the recordings cannot establish appear as a dash. Select a circuit name to open the operating history for the selected period on that circuit’s page.
+2. The heading offers «Tag», «Monat» (default), «Jahr» and «Eigener Zeitraum». The arrows move one period back or forward. The date between them is the last day of the displayed period. Select it to return to the current period. A custom range keeps its length and ends today.
+3. Choose a date, month, year or both ends of a custom range. A new custom range covers the last seven days. A day shows hours, a month shows days and a year shows months. Today covers the last 24 hours (F26). A custom range uses hours up to two days, days up to 92 days, months up to 1100 days and years thereafter.
+4. The table gives consumption in kWh, cost in CHF and each share of the installation total. Each circuit appears once, alongside hot water, immersion heaters and any separately billed fixed fees. A recorded zero appears as zero.
 5. The information button beside the table caption explains how missing readings and fixed fees affect the estimate. The source amounts in the closed breakdown distinguish recorded values from projections.
 6. A single link opens the tariff settings. Its label identifies a missing tariff, missing prices or VAT that needs confirmation. Where a tariff exists, a closed disclosure gives the affected price components, dates and tax treatment. A separate link opens the power setting for an immersion heater with a missing rating. A period supplied entirely by projections carries «Hochrechnung». If the recorder cannot supply a report, the page names the reason.
 7. Two stacked bar charts, «Kosten pro ‹Stunde/Tag/Monat/Jahr›» in CHF and «Energie pro …» in kWh, with a colour per consumer, each consumer named with its sum below the full-width plot (F7), a tooltip per segment and a «Tabelle». (F24) The consumers follow the table order. Each consumer's projected amount is a stack of its own in the consumer's colour, light with a dashed outline, named «‹Verbraucher›: Hochrechnung», on top of each column; the unallocated fees after now have one too. A consumer's recorded parts stay empty in intervals without usable data. Unallocated fixed fees may still appear during gaps. Positive and negative segments stack separately above and below zero. Negative amounts, including credits, also appear in the table. A chart without any values shows the empty-state text and no axes. Charts have no separate incomplete-price mark; the missing-price notice and table marks describe that limitation.
@@ -350,11 +350,16 @@ Each tariff period, «Verteilung der Grundgebühren» and «Zuordnung des Verbra
 
 ## F24 Circuits and projection
 
-Circuit entries in the report and chart legend show the circuit number and its name on the controller. If an immersion heater ran and its rated power is missing, the report marks recorded energy and cost totals as incomplete. The daily overview marks each affected comparison period. A link opens the heater power settings.
+Circuit entries in the table and charts use the names shown in navigation. An immersion heater with recorded running time needs a rated power to calculate its consumption. Its name links to that setting. The calculation details give its running time.
 
-The energy table lists each enabled heating/cooling circuit under the same name as its navigation page. When one circuit reports the matching operating state and every other relevant circuit has a current documented state (5003 = 0, 1 or 2), the recorder assigns that interval’s electricity to the active circuit. With several active circuits, the archive stores the energy they share. Missing or expired states limit which amounts can be attributed to an individual circuit. The recorder uses the circuit configuration reported by the controller and includes circuits whose configuration could not be read. The heat pump reports electrical power in whole kilowatts. A buffer can store heat while the circuits are idle and supply them after the heat pump stops. Panasonic model 1007 reports a numeric operating mode at 1114. The catalogue retains that code.
+One eligible heating or cooling circuit receives the electricity for that interval. For simultaneous demand, the recorder uses the following sources in order:
 
-The summary includes recorded and projected consumption and cost for the selected dates. A circuit with an undetermined share has a dash in the affected columns. The combined circuit amount counts each shared interval once. Expand the breakdown for the recorded and projected amounts, fixed fees and individual circuit bounds. The report prices each quarter-hour at its applicable tariff. Revision 6 recalculates older intervals where enough pump and heater readings survive and retains the archived amount elsewhere.
+1. With measured volume flow, supply temperature and return temperature on every eligible circuit, it weights the circuits by volume flow times temperature difference.
+2. With valid supply and return temperatures but missing volume flow, it weights by temperature difference. This assumes equal flow rates.
+3. For heating, a completed heating pause of at least ten minutes can supply an alternative estimate from how fast each circuit’s supply temperature fell. The recorder compares the same pauses across circuits, using up to the last 20. A pause three places older has half the weight. The method estimates demand from cooling behaviour, which also depends on the water and heat stored in each branch.
+4. When none of those comparisons supplies a share, it divides the interval equally among the circuits that could have been active.
+
+The report prices the allocated electricity at the tariff for its quarter-hour. Consumption and cost include the projections for the selected period. Revision 7 recalculates historical intervals where sufficient raw readings survive. Older archived totals are retained when the raw readings have expired. [Reading the circuit costs](README.md#read-the-costs-per-circuit).
 
 **Projection.** The elapsed time of the selected range without usable power data, and the time from now to the end of the range, are projected for each consumer of the heat pump where the available recordings support a model. This includes time before the first recording (A17). The immersion heaters and historical pool classifications are not projected.
 
@@ -372,7 +377,7 @@ The summary includes recorded and projected consumption and cost for the selecte
 
 **Page «Energiekosten».**
 
-- The closed breakdown shows recorded and projected amounts in separate columns (F23, item 6). «CHF ohne Hochrechnung» holds the cost of the recorded energy and the allocated fees, also those allocated by projected energy; «CHF hochgerechnet» holds the cost of the projected energy and the fees after now. «Energieanteil» and «Kostenanteil» count recorded and projected amounts together (A21). «Grundgebühren, nicht verteilt» fills «CHF ohne Hochrechnung», «CHF hochgerechnet» for the fees after now, and «Kostenanteil». «Summe» adds up all four amount columns.
+- The main table shows one consumption amount, one cost and their respective shares for each consumer. The calculation details separate recorded and projected amounts. Fixed fees affect cost only.
 - Both charts carry one projected stack per consumer, «‹Verbraucher›: Hochrechnung», in the consumer's colour with a light fill and a dashed outline, on top of each column, named below the full-width plot beside a dashed swatch (A20). The tooltip and the «Tabelle» name it like the other stacks.
 - «Hochrechnung» marks a period with only projected electricity. When no observations or projection are available, the report identifies the missing power data. Fixed fees can still appear in the cost chart.
 - A share above 0 and below 1% reads «< 1%», one above 99% and below 100% «> 99%», so a short recording never reads as 0% and a gap never as 100%.
@@ -441,9 +446,8 @@ Each user can name charts, choose their readings and arrange all tiles in one gr
 @startuml overview-customization
 state "Übersicht" as Overview
 state "Kachel hinzufügen" as Add
-state "Diagrammoptionen" as Options
-state "Grafik bearbeiten" as Edit
-state "Übersicht anpassen" as Cards
+state "Kartenmenü" as Options
+state "Bearbeiten" as Edit
 state "Standard wiederherstellen?" as Reset
 Add : Messwert, Vorlage oder eigene Grafik wählen
 Edit : Datenreihen suchen, hinzufügen, entfernen oder verschieben
@@ -452,32 +456,31 @@ Options : Sichtbare Datenreihen, Hinweise und Tabelle
 Overview --> Add : Plus
 Add --> Overview : Kachel hinzufügen
 Add --> Overview : Schliessen
-Overview --> Options : Menü am Diagrammtitel
-Options --> Edit : Grafik bearbeiten
+Overview --> Options : Menü am Kartentitel
+Options --> Edit : Bearbeiten
 Edit --> Edit : Änderung automatisch speichern
 Edit --> Overview : Schliessen
-Options --> Overview : Grafik entfernen
-Options --> Overview : Schliessen
-Overview --> Overview : Grafiktitel ändern oder Kachel am Griff verschieben
-Overview --> Cards : Übersicht anpassen
-Cards --> Cards : Karte einblenden, ausblenden oder verschieben
-Cards --> Overview : Fertig
-Cards --> Reset : Standard wiederherstellen
-Reset --> Cards : Abbrechen
-Reset --> Cards : Zurücksetzen bestätigen
+Options --> Overview : Kachel entfernen
+Options --> Overview : Menüsymbol erneut anklicken oder ausserhalb klicken
+Overview --> Overview : Kartentitel ändern oder Kachel am Griff verschieben
+Add --> Reset : Standard wiederherstellen
+Reset --> Add : Abbrechen
+Reset --> Overview : Zurücksetzen bestätigen
 @enduml
 ```
 
 </details>
 
-- «Übersicht anpassen» opens the controls for hiding or resizing a value tile and restoring the level's defaults. «Fertig» closes the controls. Changes save as they are made.
-- Each tile has a handle at its top right. Dragging it with a mouse or finger, or pressing the arrow keys while it has focus, moves the tile anywhere in the grid. On wide screens charts occupy two columns. Each row fits its charts and legends. Reading cards use the height their values and controls need.
+- Each tile has a handle at its top right. Dragging a handle moves its entire card with the pointer. Release places the card at the marked position. Escape cancels. Arrow keys move the focused card. On wide screens charts occupy two columns. Each row fits its charts and legends. Reading cards use the height their values and controls need.
 - The plus button opens «Kachel hinzufügen». «Messwerte und Vorlagen» offers readings and charts absent from the overview, including previously hidden tiles. Beginner and Standard offer controller datapoints and parts in use. Expert also includes the other parts the controller reports.
-- To create a chart, enter a title and choose recorded measurements. Search by name, component, unit or datapoint key. Selected series retain their order as the search changes. Readings with different units use separate scales on a common time axis. The same datapoint can appear in several charts, and several charts may share a title.
-- Click a chart title to rename it. Its menu, immediately left of the handle, allows series selection, chart configuration, removal and opening the data table. Changes to existing charts are stored automatically. «Grafik hinzufügen» creates a new chart. Each user can continue editing during a save. Errors and retry appear below the header.
+- Each tile can show current readings or their history. Switching the display preserves the title, position and order of the readings. For current values, the editor offers a minimum and maximum for each selected recorded numeric reading. These always cover the last 24 hours. State labels have no extrema.
+- A tile with one reading uses the component and reading name as its title. Multiple readings from one component use the component name. A comparison names its components in selection order. Enter a personal title to override it, or clear the field to restore the automatic title. Tiles can share a title.
+- «Bearbeiten» shows the latest value and unit beside each available and selected reading. A dash marks a missing value. Open a component to choose individual readings or use its checkbox to select the entire group. Searching by reading, component, unit or datapoint key opens the matching groups. The group checkbox still selects the full group. Components with the same name show their addresses.
+- Drag a selected reading by its grip to change its position, or use the arrow keys on the grip. The selection keeps its order while searching. A chart displays readings with different units on separate scales along the same time axis.
+- Click a card title to rename it. Its menu opens the editor or the table and can remove the card. A chart also offers series switches. Changes to an existing card save automatically. Closing a new tile without adding it discards the draft.
 - «Standard wiederherstellen» asks for confirmation and restores dashboard defaults for the current level. Personal circuit names and uses are retained.
-- The overview stores changes to the user's default layout, including sizes, hidden and added cards, custom charts and series switches. The saved order can contain any tile. Profiles created in earlier versions retain their per-row order when opened and switch to the common sequence on the next move.
-- A stored card of a part the SmartGuard no longer reports is not shown; the arranging says «‹n› gespeicherte Karten sind zurzeit nicht verfügbar. Ihre Auswahl bleibt gespeichert.», and the card returns with its part. A new circuit or heat pump appears at its place of the default; for a user with own changes its cards carry «neu» until he stores the overview again.
+- The overview stores changes to the user's default layout, including hidden and added cards, custom charts and series switches. The saved order can contain any tile. Profiles created in earlier versions retain their per-row order when opened and switch to the common sequence on the next move.
+- A card returns to its saved position when its component becomes available again.
 - With a database the service keeps the view per sign-in: per SmartGuard username, and with OpenID Connect per subject of the identity provider, so the two ways of signing in keep two views. The view holds neither measurements nor credentials. Without a database this browser keeps it.
 - On narrow screens cards fit one column. The ordering controls also work with a keyboard.
 
@@ -496,9 +499,8 @@ A resident sees what he needs every day, an owner the whole installation, an ins
 | Datapoint rows (F3) | name, number, value, range; «Bearbeiten» opens the editor of a setting of this level, or names the level with «Zu ‹Stufe› wechseln» | name, number, value, range; the same | also address and raw value |
 | «Einstellungen» (F20) | «Sprache», «Darstellung» and «Alle Einstellungen», which shows every group; a link to a place of the page (`/settings#energy`, a help link) and «Alle Einstellungen» of the account menu (`/settings?all`) show every group at once | every group | every group |
 
-- A new user starts at «Standard». The account menu, «Darstellung» in Settings and the first-visits prompt offer a display-level choice. Editing a setting above the current level offers a switch to the required level (F3). Level changes apply immediately and are stored with the user's overview.
-- During the first five visits of the overview of a user who chose no level, a line under the head says «Darstellung: Standard.» with «Weniger zeigen: Einsteiger» and «Mehr zeigen: Profi».
-- A change of the level keeps the own changes of the overview for the cards of the new level and says «‹n› eigene Anpassungen beibehalten.» when there are any. «Standard wiederherstellen» returns to the default of the current level.
+- A new user starts at «Standard». The account menu and «Darstellung» in Settings offer a display-level choice. Editing a setting above the current level offers a switch to the required level (F3). Level changes apply immediately and are stored with the user's overview.
+- Switching levels preserves the user’s arrangement for cards available at the new level. «Standard wiederherstellen» restores that level’s defaults.
 - The level is a view. Every signed-in user may choose every level, and the service checks no level; who may write stays as in F5, F20 and F21. A level removes no data and changes nothing for another user.
 
 ## F30 Chart labels and relevance folding
@@ -511,7 +513,7 @@ Each measured line shows its name and last value without hovering. Constant reco
 - **References.** A dashed line shows a constant reference. A reference outside the measured range remains available in the legend. «Alle Grenzen zeigen» in the chart menu expands the scale. The heating curve applies this option to 5223, 5224 and 5225.
 - **Paired hot-water sensors.** The boiler sensor 1001 and heat-pump sensor 1021 can share a curve when at least 95% of paired readings differ by at most `CHART_TOGETHER_THRESHOLD` (default 0.5 K). Recorded readings pair at equal times, live readings within two minutes. At least two pairs are required. The menu offers individual curves. The data table retains both readings.
 - **Timeline.** A state holds until its next reading or until a reading without a value; after the last reading it holds up to now only where now lies within three usual spacings, else for one spacing; a single reading holds up to now. A row with one value through the period, from at least two readings, without a hole and covering at least half the period, folds into «Unverändert im Zeitraum: ‹n› Zustände», which opens to name each folded row with its value.
-- **Nothing is removed.** «Datenreihen» lists every series, the table every column, and every folded line names what it holds.
+- The menu and table use the same series as the chart. Beginner and Standard omit measurements with no valid reading in the chosen period. Expert can select these measurements in the editor, where a muted label identifies them.
 
 ## F31 Interface crate ui-kit
 
@@ -529,7 +531,7 @@ The crate provides one implementation of reusable interface components. meiertob
 The header and content use the full window width. On the overview and System page, the outer gutter also separates neighbouring cards.
 
 - The pages have no maximum width; a gutter of 1rem stands on each side of the header and the content.
-- Small and medium current-value cards share the available row. Chart columns keep their width in every row, including the final row of each section. A medium chart uses two tracks, a full-width chart spans the grid. The default temperature charts appear immediately after the current readings.
+- Readings and charts share one grid in the order the user chooses. At desktop widths, a chart occupies two reading-card columns. On narrow screens the cards stack.
 - Plots fill their cards. Line, scatter and bar charts share a drawing height at the same base font size. Different chart types and readings can stand beside one another.
 - Running text wraps into columns of about 36rem side by side. The groups of «Einstellungen» and the circuits of «Raumtemperatur» stand side by side as far as the width allows.
 - The header selects among the three F27 layouts according to its contents and available width.
@@ -561,7 +563,7 @@ The change history records device writes with the signed-in user and the old and
 A signed-in user selects data and downloads it for analysis, spreadsheet use or archiving.
 
 - **Selection and progress.** System offers independent choices for current readings, time series, the log and user configuration. Additional CSV files require time series. Choices that need a history database stay disabled when recording storage is unavailable. Download stays visible and disabled until the user selects an area. Starting an export locks the choices and button while the service prepares and sends the file. The page identifies the current phase and shows completed work where a count is available. Returning to System retrieves the user's job. A failed preparation gives the cause. An interrupted transfer can use the prepared file again.
-- **Files.** Selections without CSV produce one `meiertobler-export-‹Datum›-‹Uhrzeit›.json` file, with a UTC date and time in the filename. It contains each selected area once and a header describing the schema and application versions, export time, time zone, selection, database snapshot, device serial number, catalogue SHA-256 and datapoint count, recording interval and keepalive, retention settings, excluded columns, privacy scope and explanations of units, missing values and times. Each included table has its row count, earliest and latest time and retention information. Selecting «Messreihen» with «CSV zusätzlich» produces one ZIP archive containing the same JSON file and `history_raw.csv`, `history_aggregate.csv`, `history_meta.csv`, `recorder_timing.csv`, `energy_quarter.csv` and `energy_model_topology.csv`. Current readings, the log and configuration remain in JSON. The archive contains no README or other description file. JSON ends with `integrity`, including the written row counts, only after every selected table is complete.
+- **Files.** Selections without CSV produce one `meiertobler-export-‹Datum›-‹Uhrzeit›.json` file, with a UTC date and time in the filename. It contains each selected area once and a header describing the schema and application versions, export time, time zone, selection, database snapshot, device serial number, catalogue SHA-256 and datapoint count, recording interval and keepalive, retention settings, excluded columns, privacy scope and explanations of units, missing values and times. Each included table has its row count, earliest and latest time and retention information. Selecting «Messreihen» with «CSV zusätzlich» produces one ZIP archive containing the same JSON file and `history_raw.csv`, `history_aggregate.csv`, `history_meta.csv`, `recorder_timing.csv`, `energy_quarter.csv`, `energy_pause.csv` and `energy_model_topology.csv`. Current readings, the log and configuration remain in JSON. The archive contains no README or other description file. JSON ends with `integrity`, including the written row counts, only after every selected table is complete.
 - **«Aktuelle Messwerte».** Each export requesting this area performs fresh sequential GETs of every readable catalogue point of the controller and discovered enabled parts (A54). The existing system identity and version documents are read once under `current.device.identity` and `current.device.versions`, with their raw JSON, individual times, HTTP status and errors. Local document failures preserve later reads; a global transport failure stops further device requests. Discovery preserves labels, enabled flags, raw configuration and individual configuration errors. Every point includes raw JSON, its redacted JSON text, HTTP status, interpreted Reading, state and request/completion times. States are `value`, `missing`, `invalid`, `failed` and `not_attempted`. A local point failure leaves later points available. The first connection, certificate or timeout failure stops further reads and gives every remaining planned point an explicit `not_attempted` row. A global discovery failure produces `capture_state: "failed"`, an explicit error and no fresh observations; selected stored time series, log and configuration still download. A device login refusal instead invalidates the session and refuses the entire download with 401. Capture start/end and individual response times are distinct from sensor timestamps and are not simultaneous measurements. Schema version 3 keeps the previous monitor representation separately under `recorder_snapshot`, with its original times, age, stale flags and recorder status. Fresh capture works without a database and precedes any database transaction. The UI states that current values are read sequentially before the download.
 - **«Messreihen».** The export includes every retained row of raw readings, 15-minute minima, averages and maxima, estimated energy per consumer and quarter hour, recording-timing periods and recorder counters. Dictionaries explain the included series and consumers. Stored rows are exported without thinning, interpolation or reconstruction. A missing reading is `null`; the stored data does not distinguish a missing sensor from a failed read. Energy amounts use kWh for heat-pump consumers and hours switched on for electric heating elements; each row names its unit. Covered seconds describe known input values. A raw sample's validity depends on the recording-timing periods and the next observation; a gap can end it before the next stored sample. Retired and unknown series retain their keys.
 - **«Protokoll».** The export retains change events with their time or observation interval, origin, user, sign-in method, previous, new and requested values, outcome and grouped save items. Device-setting observation intervals, with their first and last observations, remain in a separate table. Events can describe configuration that is no longer current and are included even when «Benutzerkonfiguration» is unselected. Other users' overview layouts are replaced by a change marker, as in «Änderungen» (F33). If another or unidentified user's items cannot be parsed safely, the entire item list becomes a secret marker; the event retains its time and user. Selecting only the log includes only its datapoints in the series dictionary. An owner counts as the user who exports only when his stored identity is valid JSON text of exactly his identity; any other stored owner proves nothing.
@@ -599,10 +601,10 @@ For a building, Beginner and Standard offer room and heating-curve settings. For
 - **(A6)** The manufacturer's app shows one slider per circuit and logs a room temperature setpoint correction in K. Whether it writes 5203, 5204 or both has not been measured. F21 therefore provides separate heating and cooling controls.
 - **(A7)** Tariffs use a fixed Swiss clock rule with summer time: UTC+1, or UTC+2 between the last Sundays of March and October. This rule is applied to every accepted year; historical Swiss time-zone changes are not represented.
 - **(A8)** Energy settings use the operating-settings permission (F20) and remain available with `SETTINGS_DIALOG=false`; they have no environment-variable overrides.
-- **(A9)** Tariff examples require verification against the actual supplier, meter and household eligibility. Unpublished or local price components need manual confirmation. Single-circuit assignment, shared energy left unassigned (F24), temperature-rise classification and constant heater power estimate consumer energy without separate consumer meters.
+- **(A9)** Tariff examples require verification against the actual supplier, meter and household eligibility. Unpublished or local price components need manual confirmation. F24 estimates circuit consumption from the available sensors. Tank temperature rise and immersion-heater running time provide further estimates where separate meters are unavailable.
 - **(A10)** F24 lists the circuits of the recorder's last discovery of the parts in use and every circuit with stored samples of its state 5003.
-- **(A11)** The report lists every known circuit and the hot-water tank. Zero recorded consumption stays distinct from overlapping cost ranges. Historical shared amounts contribute once to the total.
-- **(A12)** Status 1154 identifies the operating purpose but provides no circuit identifier. Only a single matching active circuit can be assigned; several matching circuits remain shared.
+- **(A11)** The report lists the known circuits and hot water. The installation total includes the shared electricity of older archives once.
+- **(A12)** Status 1154 identifies the operating purpose. Circuit state 5003 and the measurements in F24 determine how the recorder allocates the electricity.
 - **(A13)** The model-based estimate range exists only when every projecting model has at least 48 covered hours; its probability coverage has not been established.
 - **(A14)** The lower bound of the kWh range never falls below the recorded total. The CHF range is the CHF estimate (recorded and projected) plus the lowest and the highest of the four products d × p, with d either −min(margin, projected kWh) or +margin, and p the lowest or the highest price per kWh of the projected quarter hours that have a tariff. A zero or negative price therefore keeps the lower bound at or below the upper bound. Without a priced projected quarter hour there is no CHF range.
 - **(A15)** The share of projected hours on the monthly mean is counted only while a degree-hour model projects.
@@ -615,7 +617,7 @@ For a building, Beginner and Standard offer room and heating-curve settings. For
 - **(A22)** The group «Energiekosten» stands outside the fields of the operating settings, so it also shows with `SETTINGS_DIALOG=false`.
 - **(A23)** Fixed percentages start with 100% for the first consumer returned by the settings API.
 - **(A24)** The method list and the model-based estimate range show only while time is projected.
-- **(A25)** The manufacturer documents no volume-flow measurement per circuit. Flow and return temperatures alone therefore cannot divide simultaneous circuit energy.
+- **(A25)** The current manufacturer catalogue lists no volume-flow measurement per circuit. Weighting by temperature difference alone assumes equal flows. Only a measured flow for each branch can account for differences in flow rate.
 - **(A26)** A circuit's heating and cooling are projected by one heating degree-hour fit, so an hour without heating degree hours gets the circuit's base load.
 - **(A27)** The monthly means of MeteoSwiss station Aadorf/Tänikon stand for the outdoor temperature at Winterthur where datapoint 1115 has no recorded value.
 - **(A28)** The monitoring system, its alarm rules, thresholds, Telegram messages and dashboard belong to the development/coder deployment, as it answered on 2026-12-01. F25 supplies the values only; no threshold is set in the settings dialog.

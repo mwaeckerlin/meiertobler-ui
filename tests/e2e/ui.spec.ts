@@ -264,15 +264,29 @@ for (const width of [1280, 400]) {
     const row = rows.last()
     await openEditor(row)
     const save = row.getByRole('button', { name: 'Speichern' })
-    // Save acts only on a value that differs from the device's: the field gets another one first
+    // Use a different value inside this datapoint's range so that Save opens a confirmation.
     const field = amountField(row)
-    await field.fill((await field.inputValue()) === '42' ? '43' : '42')
-    await save.evaluate((e) => e.scrollIntoView({ block: 'end' }))
-    await save.click()
+    const id = Number(await row.getAttribute('data-datapoint'))
+    const catalogue: { subsystem: number, id: number, min: number, max: number }[] = JSON.parse(readFileSync('crates/catalogue/datapoints.json', 'utf8'))
+    const point = catalogue.find(point => point.subsystem === 1 && point.id === id)
+    if (!point || !Number.isFinite(point.min) || !Number.isFinite(point.max) || point.min >= point.max) throw new Error(`Expected a numeric range for heating circuit datapoint ${id}`)
+    await field.fill(String(Number(await field.inputValue()) === point.min ? point.max : point.min))
+    // Leave the bottom two pixels of the button outside the window. Its centre is
+    // clickable, but an automatic scroll before the click could centre the whole row.
+    await save.evaluate((e) => {
+      const bottom = e.getBoundingClientRect().bottom
+      window.scrollBy({ top: bottom - document.documentElement.clientHeight - 2, behavior: 'instant' })
+    })
+    const edge = await boxOf(save)
+    const viewport = await page.evaluate(() => document.documentElement.clientHeight)
+    expect(edge.y + edge.height).toBeGreaterThanOrEqual(viewport + 1)
+    expect(edge.y + edge.height / 2).toBeLessThan(viewport)
+    await save.click({ scroll: 'none' })
     const panel = page.locator('.popover:not([hidden])')
-    await expect(panel).toHaveCount(1)
+    await expect(panel.getByRole('button', { name: 'Bestätigen' })).toBeFocused()
     const open = await expectInView(page, panel, 'the confirmation')
     const button = await boxOf(save)
+    expect(Math.abs(button.y - edge.y), 'opening the confirmation keeps the button at the lower edge').toBeLessThanOrEqual(1)
     expect(open.y + open.height, 'the confirmation lies above the button, as there is no room below it').toBeLessThanOrEqual(button.y + 1)
     await page.keyboard.press('Escape')
     await expect(panel).toHaveCount(0)
@@ -623,7 +637,7 @@ test('F6 F28 F32 on a phone the cards stand in one column, and a value card sets
   })
   expect(heading, 'the size of a heading of the stylesheet').toBe('20px')
   for (const key of ['outdoor', 'hot_water', 'cost']) {
-    const figure = card(page, key).locator('article.card.figure')
+    const figure = card(page, key).locator('.card.figure')
     const name = await boxOf(figure.locator('header h3'))
     const value = await boxOf(figure.locator('p.value'))
     expect(name.x + name.width, `the name of ${key} ends before its value`).toBeLessThanOrEqual(value.x + 0.5)
@@ -674,7 +688,7 @@ for (const width of [1280, 400]) {
     await page.setViewportSize({ width, height: 900 })
     await loggedIn(page, 'postgres')
     await overviewDrawn(page)
-    await expect(page.locator('figure.chart').filter({ has: page.getByRole('heading', { name: '50 FBH Haus: Vorlauf in Abhängigkeit von der Aussentemperatur' }) }).locator('circle.dot').first()).toBeVisible()
+    await expect(card(page, 'chart:curve:1/1').locator('circle.dot').first()).toBeVisible()
     expect(await overlapFindings(page, 'figure.chart')).toEqual([])
     expect(await clippedFindings(page, 'figure.chart')).toEqual([])
   })

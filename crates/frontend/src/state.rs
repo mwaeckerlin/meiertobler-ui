@@ -20,6 +20,7 @@ thread_local! {
     static SESSION: ArcRwSignal<Option<SessionInfo>> = ArcRwSignal::new(None);
     static LOGIN_REASON: ArcRwSignal<Option<String>> = ArcRwSignal::new(None);
     static UNITS: ArcRwSignal<Option<Result<Discovery, Failure>>> = ArcRwSignal::new(None);
+    static UNITS_LOADING: ArcRwSignal<bool> = ArcRwSignal::new(false);
 }
 
 /// The path the service answers below, from the `<base>` the server writes into the page.
@@ -121,6 +122,7 @@ pub fn set_session(info: Option<SessionInfo>) {
     if changed {
         GENERATION.with(|g| g.set(g.get() + 1));
         UNITS.with(|u| u.set(None));
+        UNITS_LOADING.with(|loading| loading.set(false));
         KNOWN.with(|k| k.borrow_mut().clear());
         UNSUPPORTED.with(|u| u.borrow_mut().clear());
         FAILED.with(|f| f.set(Default::default()));
@@ -140,7 +142,7 @@ pub fn login_reason() -> Option<String> {
 }
 
 pub fn set_login_reason(code: Option<String>) {
-    LOGIN_REASON.with(|s| s.set(code));
+    LOGIN_REASON.with(|s| s.set(code.filter(|reason| reason != "no_session")));
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -564,20 +566,26 @@ pub fn update_unit_config(unit: Unit, config: &UnitConfig) {
     });
 }
 
-/// Reads the configuration of every unit once per session; `force` reads it again.
+pub fn units_loading() -> bool {
+    UNITS_LOADING.with(|loading| loading.get())
+}
+
+/// Refreshes the existing discovery in place. A new session starts without the old discovery.
 pub fn load_units(force: bool) {
-    let loaded = UNITS.with(|u| u.get_untracked().is_some());
-    if loaded && !force {
+    if UNITS_LOADING.with(|loading| loading.get_untracked()) || (!force && UNITS.with(|u| u.with_untracked(Option::is_some))) {
         return;
     }
-    if force {
-        UNITS.with(|u| u.set(None));
-    }
+    UNITS_LOADING.with(|loading| loading.set(true));
     let started = generation();
     leptos::task::spawn_local(async move {
         let result = get::<Discovery>("/api/units").await;
         if is_current(started) && session().is_some() {
-            UNITS.with(|u| u.set(Some(result)));
+            UNITS_LOADING.with(|loading| loading.set(false));
+            UNITS.with(|u| u.maybe_update(|previous| {
+                if previous.as_ref() == Some(&result) { return false; }
+                *previous = Some(result);
+                true
+            }));
         }
     });
 }

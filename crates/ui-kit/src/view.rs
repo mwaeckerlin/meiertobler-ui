@@ -69,6 +69,24 @@ impl Size {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardDisplay {
+    Values,
+    #[default]
+    History,
+}
+
+impl CardDisplay {
+    pub fn for_card(key: &str) -> Self {
+        if key.starts_with("chart:") || key.starts_with("custom:") {
+            Self::History
+        } else {
+            Self::Values
+        }
+    }
+}
+
 /// The changes of one user against the default of his level. Every card is named by a stable key
 /// of the application; a key the application no longer knows is ignored, never an error.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -91,9 +109,13 @@ pub struct Layout {
     /// A user title never serves as the identity of a card.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub titles: BTreeMap<String, String>,
-    /// Recorded series replacing the original drawing of a chart.
+    /// The ordered readings selected for a chart or a value card.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub chart_series: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub display: BTreeMap<String, CardDisplay>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub daily_extrema: BTreeMap<String, bool>,
     /// Compatibility with chart assignments saved before all cards shared one grid.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub chart_groups: BTreeMap<String, String>,
@@ -149,6 +171,38 @@ pub const LAYOUT_VERSION: u32 = 3;
 #[cfg(test)]
 mod chart_layout_tests {
     use super::*;
+
+    #[test]
+    fn f36_card_display_preferences_round_trip_with_legacy_defaults() {
+        let mut layout: Layout = serde_json::from_value(serde_json::json!({
+            "version": 2, "custom": {"custom:1": ["controller/1115"]}
+        })).unwrap();
+        assert_eq!(layout.card_display("outdoor"), CardDisplay::Values);
+        assert_eq!(layout.card_display("custom:1"), CardDisplay::History);
+        assert_eq!(layout.card_display("chart:circuit:1/2"), CardDisplay::History);
+        assert!(layout.card_daily_extrema("outdoor"));
+        assert!(!layout.card_daily_extrema("custom:1"));
+        assert!(!layout.changed());
+        layout.set_card_display("custom:1", CardDisplay::Values);
+        layout.set_card_display("outdoor", CardDisplay::History);
+        layout.set_card_daily_extrema("outdoor", false);
+        layout.set_card_daily_extrema("custom:1", true);
+        let saved = serde_json::to_value(&layout).unwrap();
+        assert_eq!(saved["display"]["outdoor"], "history");
+        assert_eq!(saved["display"]["custom:1"], "values");
+        assert_eq!(saved["daily_extrema"]["outdoor"], false);
+        assert_eq!(layout.changes(), 4);
+        let mut restored: Layout = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored, layout);
+        assert!(!restored.reset().changed());
+        restored.set_card_display("custom:1", CardDisplay::History);
+        restored.set_card_display("outdoor", CardDisplay::Values);
+        restored.set_card_daily_extrema("outdoor", true);
+        restored.set_card_daily_extrema("custom:1", false);
+        let defaults = serde_json::to_value(&restored).unwrap();
+        assert!(defaults.get("display").is_none() && defaults.get("daily_extrema").is_none());
+        assert_eq!(restored.custom["custom:1"], ["controller/1115"]);
+    }
 
     #[test]
     fn f32_legacy_charts_survive_loading_editing_and_reset() {
@@ -216,6 +270,30 @@ mod chart_layout_tests {
 }
 
 impl Layout {
+    pub fn card_display(&self, key: &str) -> CardDisplay {
+        self.display.get(key).copied().unwrap_or_else(|| CardDisplay::for_card(key))
+    }
+
+    pub fn set_card_display(&mut self, key: &str, display: CardDisplay) {
+        if display == CardDisplay::for_card(key) {
+            self.display.remove(key);
+        } else {
+            self.display.insert(key.to_owned(), display);
+        }
+    }
+
+    pub fn card_daily_extrema(&self, key: &str) -> bool {
+        self.daily_extrema.get(key).copied().unwrap_or(key == "outdoor")
+    }
+
+    pub fn set_card_daily_extrema(&mut self, key: &str, enabled: bool) {
+        if enabled == (key == "outdoor") {
+            self.daily_extrema.remove(key);
+        } else {
+            self.daily_extrema.insert(key.to_owned(), enabled);
+        }
+    }
+
     /// Place visible cards in the saved order. Version 1 and 2 profiles saved one order per row.
     pub fn dashboard_card_order(&self, shown: &[String], default_rows: &[(&str, Vec<String>)]) -> Vec<String> {
         let mut cards = shown.to_vec();
@@ -294,6 +372,7 @@ impl Layout {
         let series = |m: &BTreeMap<String, Vec<String>>| m.values().map(Vec::len).sum::<usize>();
         self.order.len() + self.size.len() + self.hidden.len() + self.added.len() + series(&self.series_off) + series(&self.series_on)
             + self.single.len() + self.references.len() + self.titles.len() + self.chart_series.len() + self.chart_groups.len()
+            + self.display.len() + self.daily_extrema.len()
     }
 
     /// Whether the user changed the overview at all.

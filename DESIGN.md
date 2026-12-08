@@ -30,7 +30,7 @@ Use body line height as the spacing base. Derive a small set of named spacing st
 
 Use relative units such as `rem`, `em` and container-relative units for fonts, spacing, icons, borders, radii and layout dimensions. Define the values through a small set of shared tokens. Size text-related elements from the font and larger areas from their container. Keep icon dimensions relative to adjacent text. A pixel-unit exception requires a framework constraint documented in a code comment.
 
-Use the same gutter between adjacent tiles, between rows and at both edges of the page. It scales with the base font. Place all readings and charts in one grid in the user's chosen order. Keep the last chart as wide as its peers. Charts occupy two columns where space permits. A chart row fits the longest visible legend in that row. Reading cards use their natural height, including the controls when the dashboard is being edited. Heating circuit cards use at least two columns where available. Their readings line up in a column beside the labels. The heat pump and grid cards can occupy a single column.
+Use the same gutter between adjacent tiles, between rows and at both edges of the page. It scales with the base font. Place all readings and charts in one grid in the user's chosen order. Keep the last chart as wide as its peers. Charts occupy two columns where space permits. A chart row fits the longest visible legend in that row. Reading cards take one column and use the height their values need. Align their numeric values in a shared column and their units beside it.
 
 Keep text lines readable, approximately 45–90 characters where practical. Use columns or a different arrangement when content needs more space. A short form still needs appropriately sized fields; full page width does not require every field to span the page. The login form remains a compact centred panel.
 
@@ -62,7 +62,7 @@ Use the width of the translated labels at the current text size and display leve
 
 Display levels control detail, not permissions. Keep every supported setting reachable through a clearly labelled action. Language, display level and sign-out remain accessible from the account menu at every level.
 
-Actions must look operable. Use the same control for the same action on every page. Provide visible hover, focus, pressed and disabled states. Make pointer targets large enough for touch, and provide buttons for arranging cards without dragging. Use one shared implementation for formatting, value conversion and validation.
+Actions must look operable. Use the same control for the same action on every page. Provide visible hover, focus, pressed and disabled states. Use the same keyboard-accessible drag handle for cards and selected readings. Make it large enough for touch. Use one shared implementation for formatting, value conversion and validation.
 
 Keyboard order follows the visual reading order. Menus and dialogs must open, operate and close by keyboard. Move focus into a dialog when it opens, contain focus in a modal dialog and return it to its opener on closing. Escape and outside-click handling must suit the component without discarding an unrelated edit.
 
@@ -78,9 +78,9 @@ At narrow widths, stack suitable table rows with their field names. Preserve eac
 
 Pair every temperature in the default Beginner overview with its history. Include outdoor temperature, hot water where available, and measured flow temperature for each active heating or cooling circuit. Identify each circuit by its current name and link each reading to its datapoint.
 
-Give every closed overview chart the same card width and height at its breakpoint. Keep this grid through the last row. Give the title, plot and legend their own space. Let long legend entries wrap and scroll within their area. Keep mixed units on their own scales, with a common time range. A custom chart may contain measurements from different components.
+Give every closed overview chart the same card width and height at its breakpoint. Keep this grid through the last row. Give the title, plot and legend their own space. Wrap long legend entries and let the row grow to fit them. Keep mixed units on their own scales, with a common time range. A custom chart may contain measurements from different components.
 
-Keep the title at the top left. In the overview, the title opens the name editor. The menu and move handle sit at the top right. Give each action a keyboard equivalent. The menu holds the series switches, data table, explanations, chart editor and removal action. It stays within the viewport when text is enlarged.
+Every card uses the same header, menu and grip. Select its title to rename it. The menu opens its data table, chooses its measurements or removes the card. The grip sits at the top right and moves the whole card with the pointer. Release it at the insertion marker. Arrow keys move a focused card and Escape cancels a drag.
 
 Draw measurements and reference lines on a full-width plot. Reserve numeric tick labels for the axes. Put a compact, always-visible legend directly below the plot. Each selected row carries a colour or line marker, its full name, value and unit. As the user points, taps or steps through a time series, update that legend at the chosen time. Keep zero distinct from a missing measurement. A recording gap breaks the stroke. A single measured sample remains visible as a point.
 
@@ -108,7 +108,7 @@ Messages explain the measured cause and what the user can do next. Use the custo
 
 ## Help
 
-Keep the manufacturer's name for each datapoint. In tables, show the full meaning of abbreviations next to the name so it can be read on a touchscreen or in print. Keep the expansion available on hover as well.
+Keep the manufacturer's name for each datapoint. In datapoint tables, place the help icon beside the name. Hovering over an abbreviation, tapping the name or focusing it with the keyboard reveals its meaning. Print the meaning below the name on paper. Reserve datapoint numbers and API paths for Expert mode.
 
 Help uses normal body text, independent of its triggering label. Show the subject as a short heading, followed by paragraphs or lists. Put the answer and practical action first. Link directly to a relevant setting when possible. Keep longer explanations behind More, with the complete information available.
 

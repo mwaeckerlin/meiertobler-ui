@@ -343,7 +343,7 @@ fn write_families(families: &[Family]) -> String {
 /// `50`, `60` and `70` for the circuits 1/1 to 1/3, `heat_pump_<n>` for a heat pump instance.
 fn circuit_label(unit: Unit) -> Option<String> {
     match (unit.kind(), unit) {
-        (UnitKind::Circuit, Unit::Sub { instance: instance @ 1..=3, .. }) => Some((40 + 10 * instance).to_string()),
+        (UnitKind::Circuit, _) => unit.circuit_number().map(|n| n.to_string()),
         (UnitKind::HeatPump, Unit::Sub { instance, .. }) => Some(format!("heat_pump_{instance}")),
         _ => None,
     }

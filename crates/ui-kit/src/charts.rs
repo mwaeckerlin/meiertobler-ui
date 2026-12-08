@@ -7,7 +7,7 @@
 use crate::format::{date_time, number, tick};
 use crate::icons::{Icon, icon};
 use crate::text::{abbr_title, abbreviated, t, table_label, tf};
-use crate::view::{layout, update_layout};
+use crate::view::{Level, layout, level, update_layout};
 use leptos::prelude::*;
 pub use crate::chart_focus::before_update as preserve_chart_focus;
 
@@ -51,6 +51,8 @@ pub struct Line {
     pub bounds: Option<(f64, f64)>,
     /// Drawn only once the user switches it on, such as a value of another quantity.
     pub default_off: bool,
+    /// A successful query established the absence of valid readings for the displayed period.
+    pub confirmed_empty: bool,
     /// The times the recording holds no value of the series, such as a read that failed.
     pub gaps: Vec<f64>,
     /// The recorder supplied every break before reducing the series to the display resolution.
@@ -60,12 +62,29 @@ pub struct Line {
 impl Line {
     /// A line with its points and nothing else set.
     pub fn new(key: String, label: String, short: String, slot: usize, points: Vec<(f64, f64)>) -> Line {
-        Line { key, label, short, slot, points, bounds: None, default_off: false, gaps: Vec::new(), explicit_gaps: false }
+        Line { key, label, short, slot, points, bounds: None, default_off: false, confirmed_empty: false, gaps: Vec::new(), explicit_gaps: false }
     }
 
     pub(crate) fn last(&self) -> Option<f64> {
         self.points.last().map(|p| p.1)
     }
+
+    pub(crate) fn known_empty(&self) -> bool {
+        self.confirmed_empty && self.points.is_empty()
+    }
+
+    pub(crate) fn offered(&self, level: Level) -> bool {
+        level == Level::Expert || !self.known_empty()
+    }
+
+    pub(crate) fn starts_hidden(&self, selected_in_editor: bool) -> bool {
+        self.default_off || (self.known_empty() && !selected_in_editor)
+    }
+}
+
+pub(crate) fn has_selected_readings(chart: &str) -> bool {
+    let saved = layout();
+    saved.chart_series.contains_key(chart) || saved.custom.contains_key(chart)
 }
 
 /// Whether a series held one value through the period from `from` to `to`, the period the user
@@ -524,8 +543,57 @@ fn plain(text: &str) -> String {
 }
 
 /// Supplied by the overview for each card. Other pages offer only chart actions.
-#[derive(Clone)]
-pub struct BoardChartActions(pub String);
+#[derive(Clone, Copy)]
+pub(crate) struct BoardChartActions {
+    pub anchor: NodeRef<leptos::html::Button>,
+    pub open: RwSignal<bool>,
+    pub options: NodeRef<leptos::html::Div>,
+    pub table: NodeRef<leptos::html::Div>,
+    pub show_table: RwSignal<bool>,
+}
+
+impl BoardChartActions {
+    pub(crate) fn set_table(&self, table: bool) {
+        self.show_table.set(table);
+        focus_menu(self.anchor, table);
+    }
+}
+
+pub(crate) fn focus_menu(anchor: NodeRef<leptos::html::Button>, table: bool) {
+    let previous = document().active_element();
+    request_animation_frame(move || {
+        use wasm_bindgen::JsCast;
+        if let Some(current) = document().active_element()
+            && current.tag_name() != "BODY" && previous.as_ref() != Some(&current) { return; }
+        let selector = if table { ".table:not([hidden]) [data-chart-series]" } else { ".chart-config:not([hidden]) :is(input:not(:disabled), button:not(:disabled))" };
+        let target = anchor.try_get_untracked().flatten().and_then(|button| button.closest(".slot[data-card], figure").ok().flatten())
+            .and_then(|card| card.query_selector(".chart-options .popover:not([hidden])").ok().flatten())
+            .and_then(|panel| panel.query_selector(selector).ok().flatten())
+            .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok());
+        if let Some(target) = target { let _ = target.focus(); }
+    });
+}
+
+/// Keep the card controls mounted while its plot updates with newly received measurements.
+fn in_card_menu(target: NodeRef<leptos::html::Div>, content: AnyView) -> AnyView {
+    let content = StoredValue::new_local(Some(content));
+    (move || target.get().map(|host| {
+        let mount: web_sys::Element = host.into();
+        view! { <leptos::portal::Portal mount=mount>{content.try_update_value(Option::take).flatten()}</leptos::portal::Portal> }
+    })).into_any()
+}
+
+/// Put content in the dashboard card's table panel.
+pub fn card_table(content: AnyView) -> AnyView {
+    use_context::<BoardChartActions>().map(|menu| in_card_menu(menu.table, content)).into_any()
+}
+
+/// Mount the second representation of a reading only while its table is visible.
+pub fn value_card_table(content: impl Fn() -> AnyView + Send + Sync + 'static) -> AnyView {
+    let Some(menu) = use_context::<BoardChartActions>() else { return ().into_any() };
+    let visible = Memo::new(move |_| menu.open.get() && menu.show_table.get());
+    in_card_menu(menu.table, (move || visible.get().then(&content)).into_any())
+}
 
 #[derive(Clone)]
 pub(crate) struct ChartMenu {
@@ -533,23 +601,27 @@ pub(crate) struct ChartMenu {
     anchor: NodeRef<leptos::html::Button>,
     open: RwSignal<bool>,
     table: RwSignal<bool>,
-    board: bool,
+    board: Option<BoardChartActions>,
     band: bool,
 }
 
 impl ChartMenu {
     pub(crate) fn new(id: &str, band: bool, initially_open: bool) -> Self {
         let board = use_context::<BoardChartActions>();
-        let key = match &board { Some(card) => format!("{}:{id}", card.0), None => id.to_owned() };
+        let key = id.to_owned();
         Self {
             open: RwSignal::new(is_open(&format!("{key}:options"), initially_open)),
             table: RwSignal::new(is_open(&format!("{key}:table"), false)),
-            key, anchor: NodeRef::new(), board: board.is_some() && !band, band,
+            key, anchor: NodeRef::new(), board: board.filter(|_| !band), band,
         }
     }
 
     fn set(&self, open: bool, table: bool) {
-        let previous_focus = document().active_element();
+        if let Some(card) = self.board {
+            card.open.set(open);
+            if open { card.set_table(table); }
+            return;
+        }
         OPEN.with(|states| {
             let mut states = states.borrow_mut();
             states.insert(format!("{}:options", self.key), open);
@@ -557,22 +629,7 @@ impl ChartMenu {
         });
         self.table.set(table);
         self.open.set(open);
-        if open {
-            let anchor = self.anchor;
-            request_animation_frame(move || {
-                use wasm_bindgen::JsCast;
-                // The user can tab to another visible control before this frame is painted.
-                if let Some(current) = document().active_element()
-                    && current.tag_name() != "BODY" && previous_focus.as_ref() != Some(&current) {
-                    return;
-                }
-                let selector = if table { "[data-chart-series]" } else { ".chart-config input, .chart-config button" };
-                let target = anchor.try_get_untracked().flatten().and_then(|button| button.closest("figure").ok().flatten())
-                    .and_then(|chart| chart.query_selector(selector).ok().flatten())
-                    .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok());
-                if let Some(target) = target { let _ = target.focus(); }
-            });
-        }
+        if open { focus_menu(self.anchor, table); }
     }
 
     pub(crate) fn heading(&self, title: &str) -> AnyView {
@@ -581,12 +638,11 @@ impl ChartMenu {
         }
         let menu = self.clone();
         let open = self.open;
-        let name = if self.board {
-            view! { <button type="button" data-board-action="rename" title=plain(title)>{abbreviated(title)}</button> }.into_any()
-        } else { abbreviated(title).into_any() };
+        if self.board.is_some() { return ().into_any(); }
+        let name = abbreviated(title);
 
         view! {
-            <figcaption class="chart-heading" class:board-actions=self.board>
+            <figcaption class="chart-heading">
                 <h3>{name}</h3>
                 <button type="button" class="chart-menu-button" data-chart-menu="" node_ref=self.anchor
                     aria-label=format!("{} · {}", t("ui.chart.options"), title) title=t("ui.chart.options")
@@ -599,9 +655,7 @@ impl ChartMenu {
 
     fn empty_heading(&self, title: &str) -> AnyView {
         if self.band { return self.heading(title); }
-        if self.board {
-            return view! { {self.heading(title)}{self.panel(().into_any(), None)} }.into_any();
-        }
+        if self.board.is_some() { return card_table(view! { <p class="empty">{t("ui.chart.no_data")}</p> }.into_any()); }
         view! { <figcaption class="chart-heading"><h3>{abbreviated(title)}</h3></figcaption> }.into_any()
     }
 
@@ -609,26 +663,23 @@ impl ChartMenu {
         let dismiss = self.clone();
         let switch = self.clone();
         let back = self.clone();
-        let board = self.board;
-        let configure = self.clone();
-        let remove = self.clone();
+        if let Some(card) = self.board {
+            let rows = table.unwrap_or_else(|| view! { <p class="empty">{t("ui.chart.no_data")}</p> }.into_any());
+            return view! { {in_card_menu(card.options, options)}{in_card_menu(card.table, rows)} }.into_any();
+        }
         let mode = self.table;
         let open = self.open;
         let has_table = table.is_some();
         view! {
             <div class="chart-options" data-print-table=move || (open.get() && mode.get()).then_some("true")>
                 <crate::popover::Popover anchor=self.anchor open=open.into() on_dismiss=Callback::new(move |()| dismiss.set(false, false))
-                    label=Signal::derive(|| t("ui.chart.options")) closable=Signal::derive(|| true) top_layer=true>
+                    label=Signal::derive(|| t("ui.chart.options")) closable=Signal::derive(|| true) hide_close_button=true top_layer=true>
                     <div class="chart-config" hidden=move || mode.get()>
                         {options}
-                        {has_table.then(|| view! { <button type="button" data-chart-table="" on:click=move |_| switch.set(true, true)>{t("ui.chart.table")}</button> })}
-                        {board.then(|| view! {
-                            <button type="button" data-board-action="configure" on:click=move |_| configure.set(false, false)>{t("ui.chart.configure")}</button>
-                            <button type="button" data-board-action="remove" on:click=move |_| remove.set(false, false)>{t("ui.chart.remove")}</button>
-                        })}
+                        {has_table.then(|| view! { <button type="button" class="menu-item" data-chart-table="" on:click=move |_| switch.set(true, true)>{t("ui.chart.table")}</button> })}
                     </div>
                     <div class="table" hidden=move || !mode.get()>
-                        <button type="button" data-chart-series="" on:click=move |_| back.set(true, false)>{t("ui.chart.options")}</button>
+                        <button type="button" class="menu-item" data-chart-series="" on:click=move |_| back.set(true, false)>{t("ui.chart.options")}</button>
                         {table}
                     </div>
                 </crate::popover::Popover>
@@ -685,6 +736,8 @@ pub fn LineChart(
     let id = title.to_lowercase().replace(|c: char| !c.is_alphanumeric(), "-");
     let chart_key = chart.unwrap_or_else(|| id.clone());
     let menu = ChartMenu::new(&chart_key, band, series_open);
+    let level = level();
+    let lines: Vec<_> = lines.into_iter().filter(|line| line.offered(level)).collect();
     if lines.is_empty() {
         return view! {
             <figure class="chart" data-chart=id>
@@ -695,7 +748,8 @@ pub fn LineChart(
         .into_any();
     }
     let selection_key = selection_key.unwrap_or_else(|| chart_key.clone());
-    let default_off: Vec<String> = lines.iter().filter(|l| l.default_off).map(|l| l.key.clone()).collect();
+    let selected_in_editor = has_selected_readings(&selection_key);
+    let default_off: Vec<String> = lines.iter().filter(|l| l.starts_hidden(selected_in_editor)).map(|l| l.key.clone()).collect();
     // the series not drawn: switched off, or off by default and not switched on
     let off = {
         let chart_key = selection_key.clone();
@@ -718,6 +772,7 @@ pub fn LineChart(
     let toggle = {
         let chart_key = selection_key;
         move |key: String, on: bool, off_by_default: bool| {
+            preserve_chart_focus();
             focused.set(None);
             update_layout(|l| l.set_series_visible(&chart_key, &key, on, off_by_default));
         }
@@ -750,12 +805,12 @@ pub fn LineChart(
                 let key = l.key.clone();
                 let toggle = toggle.clone();
                 let on = !excluded.contains(&l.key);
-                let by_default = l.default_off;
+                let by_default = l.starts_hidden(selected_in_editor);
                 let value = l.last().map(|v| with_unit(v, &list_unit)).unwrap_or_else(|| t("ui.chart.no_reading"));
                 let hover_key = key.clone();
                 let focus_key = key.clone();
                 view! {
-                    <label class="series-row" data-series=l.key.clone()
+                    <label class="series-row" data-series=l.key.clone() data-availability=l.known_empty().then_some("empty")
                         on:pointerenter=move |_| { if !off.get().contains(&hover_key) { focused.set(Some(hover_key.clone())); } }
                         on:pointerleave=move |_| focused.set(None)
                         on:focusin=move |_| { if !off.get().contains(&focus_key) { focused.set(Some(focus_key.clone())); } }
@@ -769,7 +824,9 @@ pub fn LineChart(
             })
             .collect_view()
     };
-    let table_view = move || view! { <div class="scroll">
+    let table_view = move || if rows.is_empty() {
+        view! { <p class="empty">{t("ui.chart.no_data")}</p> }.into_any()
+    } else { view! { <div class="scroll">
                     <table>
                         <thead>
                             <tr>
@@ -797,7 +854,7 @@ pub fn LineChart(
                                 .collect_view()}
                         </tbody>
                     </table>
-                </div> }.into_any();
+                </div> }.into_any() };
     let chart_menu = menu.clone();
     let descriptions = move || view! {
         {note.as_ref().map(|n| view! { <p class="note">{abbreviated(n)}</p> })}
@@ -828,8 +885,9 @@ pub fn LineChart(
         }
         let sampled: Vec<&Line> = shown.iter().copied().filter(|l| !l.points.is_empty()).collect();
         if sampled.is_empty() {
+            let pending = shown.iter().any(|line| !line.known_empty());
             return view! {
-                <p class="empty">{t("ui.chart.no_data")}</p>
+                <p class="empty" data-awaiting-series=pending.then_some("")>{t("ui.chart.no_data")}</p>
                 <div class="live-legend"><ul class="chart-ends">{shown.iter().map(|l| view! {
                     <li data-series=l.key.clone()><SeriesKey colour=l.slot dashed=false /><span>{abbreviated(&l.label)}</span><span class="series-value">{t("ui.chart.no_reading")}</span></li>
                 }).collect_view()}</ul></div>
@@ -1446,9 +1504,9 @@ pub fn properties(values: Vec<(&'static str, String)>) -> NodeRef<leptos::html::
 /// that held one value through the whole period are folded into one line that names each of them
 /// with its value; the table keeps every row.
 #[component]
-pub fn Timeline(title: String, rows: Vec<TimelineRow>, from: f64, to: f64) -> impl IntoView {
+pub fn Timeline(title: String, rows: Vec<TimelineRow>, from: f64, to: f64, #[prop(optional)] band: bool) -> impl IntoView {
     let rows: Vec<TimelineRow> = rows.into_iter().filter(|r| !r.segments.is_empty()).collect();
-    let menu = ChartMenu::new("timeline", false, false);
+    let menu = ChartMenu::new("timeline", band, false);
     if rows.is_empty() {
         return view! {
             <figure class="chart" data-chart="timeline">
@@ -1541,29 +1599,35 @@ pub fn Timeline(title: String, rows: Vec<TimelineRow>, from: f64, to: f64) -> im
                     <li><SeriesKey colour=segment.slot dashed=false filled=true /><span>{abbreviated(&row.label)}</span><span class="series-value">{abbreviated(&segment.label)}</span></li>
                 })).collect_view()}
             </ul>
-            {menu.panel(folded.into_any(), Some(view! { <div class="scroll">
-                    <table>
-                        <thead>
-                            <tr>
-                                <th scope="col">{t("ui.table.state")}</th>
-                                <th scope="col">{t("ui.table.value")}</th>
-                                <th scope="col">{t("ui.table.from")}</th>
-                                <th scope="col">{t("ui.table.to")}</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {rows
-                                .iter()
-                                .flat_map(|r| r.segments.iter().map(move |s| (r.label.clone(), s.clone())))
-                                    .map(|(label, s)| view! { <tr><th scope="row">{table_label(&label)}</th><td>{abbreviated(&s.label)}</td><td>{date_time(s.from)}</td><td>{date_time(s.to)}</td></tr> })
-                                .collect_view()}
-                        </tbody>
-                    </table>
-                </div> }.into_any()))}
+            {(!band).then(|| menu.panel(folded.into_any(), Some(timeline_table(&rows))))}
         </figure>
         </div>
     }
     .into_any()
+}
+
+pub(crate) fn timeline_table(rows: &[TimelineRow]) -> AnyView {
+    let intervals = rows.iter().flat_map(|row| {
+        row.segments.iter().map(move |segment| view! {
+            <tr>
+                <th scope="row">{table_label(&row.label)}</th>
+                <td>{abbreviated(&segment.label)}</td>
+                <td>{date_time(segment.from)}</td>
+                <td>{date_time(segment.to)}</td>
+            </tr>
+        })
+    }).collect_view();
+    view! {
+        <div class="scroll"><table>
+            <thead><tr>
+                <th scope="col">{t("ui.table.state")}</th>
+                <th scope="col">{t("ui.table.value")}</th>
+                <th scope="col">{t("ui.table.from")}</th>
+                <th scope="col">{t("ui.table.to")}</th>
+            </tr></thead>
+            <tbody>{intervals}</tbody>
+        </table></div>
+    }.into_any()
 }
 
 /// One series of a stacked bar chart: a value per column, `None` where it has none. A projected
@@ -1722,6 +1786,22 @@ fn stacked_drawing(title: String, unit: String, labels: Vec<String>, stacks: Vec
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn confirmed_empty_series_are_optional_for_experts_and_zero_is_a_reading() {
+        use super::{Level, Line};
+        let mut line = Line::new("flow".into(), "Flow".into(), "Flow".into(), 1, Vec::new());
+        for level in Level::ALL { assert!(line.offered(level)); }
+        line.confirmed_empty = true;
+        assert!(!line.offered(Level::Beginner));
+        assert!(!line.offered(Level::Standard));
+        assert!(line.offered(Level::Expert));
+        assert!(line.starts_hidden(false));
+        assert!(!line.starts_hidden(true));
+        line.points.push((10., 0.));
+        for level in Level::ALL { assert!(line.offered(level)); }
+        assert!(!line.starts_hidden(false));
+    }
+
     #[test]
     fn axis_labels_preserve_the_scale_values_on_either_side_of_zero() {
         for (from, to, places) in [(31., 42., 1), (-42., -31., 1), (-0.006, 0.006, 4), (-4., 4., 0)] {

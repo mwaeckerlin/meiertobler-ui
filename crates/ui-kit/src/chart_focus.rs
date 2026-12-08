@@ -22,6 +22,10 @@ fn control_key(element: &Element) -> Option<String> {
     if let Some(key) = element.get_attribute("data-inspector") { return Some(format!("reading/{key}")); }
     if element.has_attribute("data-chart-menu") { return Some("options".into()); }
     element.closest(".chart-options").ok().flatten()?;
+    for key in ["data-chart-table", "data-chart-series"] {
+        if element.has_attribute(key) { return Some(key.to_owned()); }
+    }
+    if let Some(action) = element.get_attribute("data-board-action") { return Some(format!("card/{action}")); }
     if let Some(key) = element.closest("[data-series]").ok().flatten().and_then(|row| row.get_attribute("data-series")) {
         return Some(format!("series/{key}"));
     }
@@ -74,9 +78,9 @@ fn restore() {
     let Ok(cards) = document.query_selector_all("[data-card]") else { return };
     let Some(card) = (0..cards.length()).filter_map(|i| cards.item(i)?.dyn_into::<Element>().ok())
         .find(|element| element.get_attribute("data-card").as_deref() == Some(&saved.card)) else { return };
-    let Ok(controls) = card.query_selector_all("[data-inspector], [data-chart-menu], .chart-options :is(button, input)") else { return };
+    let Ok(controls) = card.query_selector_all("[data-inspector], [data-chart-menu], .chart-options :is(button, input, a[href])") else { return };
     if let Some(target) = (0..controls.length()).filter_map(|i| controls.item(i)?.dyn_into::<HtmlElement>().ok())
-        .find(|element| control_key(element).as_deref() == Some(&saved.control)) {
+        .find(|element| element.closest("[hidden]").ok().flatten().is_none() && control_key(element).as_deref() == Some(&saved.control)) {
         RESTORING.set(true);
         let _ = target.focus();
         RESTORING.set(false);

@@ -1,39 +1,87 @@
 //! A modal editor for the title and ordered readings of one chart.
 use crate::board::SeriesOption;
+use crate::board_move::ChartGrip;
 use crate::icons::{Icon, icon};
 use crate::text::{abbreviated, t, tf};
+use crate::view::CardDisplay;
 use leptos::{html, prelude::*};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use wasm_bindgen::JsCast;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChartEdit {
-    pub title: String,
+    pub title: Option<String>,
     pub series: Vec<String>,
+    pub display: CardDisplay,
+    pub daily_extrema: bool,
 }
 
-fn metadata(option: &SeriesOption) -> String {
-    if option.unit.is_empty() { option.part.clone() } else { format!("{} · {}", option.part, option.unit) }
+fn part_key(key: &str) -> &str {
+    key.rsplit_once('/').map_or(key, |(part, _)| part)
 }
 
-fn move_series(chosen: RwSignal<Vec<String>>, key: &str, direction: isize) {
-    chosen.update(|keys| {
-        if let Some(index) = keys.iter().position(|k| k == key)
-            && let Some(next) = index.checked_add_signed(direction).filter(|&n| n < keys.len())
-        {
-            keys.swap(index, next);
-        }
-    });
+fn source_labels(options: &[SeriesOption]) -> BTreeMap<&str, String> {
+    let sources: BTreeMap<_, _> = options.iter().map(|o| (part_key(&o.key), o)).collect();
+    let mut counts = BTreeMap::<&str, usize>::new();
+    for source in sources.values() { *counts.entry(&source.part).or_default() += 1; }
+    sources.into_iter().map(|(id, source)| {
+        let label = if counts[source.part.as_str()] > 1 {
+            let number = source.part_number.map(|n| n.to_string());
+            format!("{} · {}", source.part, number.as_deref().unwrap_or(id))
+        } else { source.part.clone() };
+        (id, label)
+    }).collect()
 }
 
-fn focus_selected(dialog: NodeRef<html::Dialog>, key: Option<String>, action: &'static str, search: NodeRef<html::Input>) {
+/// Name one reading with its source, or name the sources compared by several readings.
+pub fn selection_title(keys: &[String], options: &[SeriesOption]) -> String {
+    let labels = source_labels(options);
+    let mut seen = BTreeSet::new();
+    let mut parts = Vec::new();
+    let selected: Vec<_> = keys.iter().filter_map(|key| options.iter().find(|o| &o.key == key)).collect();
+    if let [one] = selected.as_slice() { return format!("{} — {}", labels[part_key(&one.key)], one.name); }
+    for option in selected {
+        let id = part_key(&option.key);
+        if seen.insert(id) { parts.push(labels[id].as_str()); }
+    }
+    parts.join(" — ")
+}
+
+#[derive(Clone, PartialEq)]
+struct Group {
+    id: String,
+    label: String,
+    keys: Vec<String>,
+}
+
+fn groups(options: &[SeriesOption]) -> Vec<Group> {
+    let labels = source_labels(options);
+    let mut grouped = BTreeMap::<(&str, &str), Vec<String>>::new();
+    for option in options {
+        let id = part_key(&option.key);
+        grouped.entry((&labels[id], id)).or_default().push(option.key.clone());
+    }
+    grouped.into_iter().map(|((label, id), keys)| Group {
+        id: id.into(), label: label.into(), keys,
+    }).collect()
+}
+
+fn current_value(row: Memo<Option<SeriesOption>>) -> impl IntoView {
+    let text = move || row.with(|r| r.as_ref().and_then(|o| o.current_value.clone()));
+    view! {
+        <span class="chart-editor-value" title=move || text().is_none().then(|| t("ui.chart.no_reading"))>
+            {move || text().unwrap_or_else(|| "—".into())}
+        </span>
+    }
+}
+
+fn focus_after_remove(dialog: NodeRef<html::Dialog>, key: Option<String>, search: NodeRef<html::Input>) {
     request_animation_frame(move || {
         let list = dialog.get_untracked().and_then(|d| d.query_selector_all("[data-chosen-series]").ok());
         let button = list.and_then(|items| (0..items.length())
             .filter_map(|i| items.item(i)?.dyn_into::<web_sys::Element>().ok())
             .find(|el| el.get_attribute("data-chosen-series").as_ref() == key.as_ref())
-            .and_then(|el| el.query_selector(&format!("button[data-series-action='{action}']:not(:disabled)")).ok().flatten()
-                .or_else(|| el.query_selector("button[data-series-action='remove']:not(:disabled)").ok().flatten())));
+            .and_then(|el| el.query_selector("[data-series-action=remove]").ok().flatten()));
         if let Some(button) = button.and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok()) {
             let _ = button.focus();
         } else if let Some(field) = search.get_untracked() {
@@ -46,13 +94,17 @@ fn focus_selected(dialog: NodeRef<html::Dialog>, key: Option<String>, action: &'
 pub fn ChartEditor(
     initial: ChartEdit,
     #[prop(optional)] creating: bool,
-    options: Vec<SeriesOption>,
+    options: Signal<Vec<SeriesOption>>,
+    value_options: Signal<Vec<SeriesOption>>,
+    #[prop(optional_no_strip)] on_preview: Option<Callback<Vec<String>>>,
     #[prop(optional)] tiles: Vec<(String, String, String)>,
-    #[prop(optional)] on_add_tile: Option<Callback<String>>,
+    #[prop(optional)] on_add_tile: Option<Callback<(String, CardDisplay, bool)>>,
+    #[prop(optional)] on_tile_defaults: Option<Callback<String, (CardDisplay, bool, Vec<String>)>>,
+    #[prop(optional)] on_reset: Option<Callback<()>>,
     on_save: Callback<ChartEdit>,
     on_cancel: Callback<()>,
 ) -> impl IntoView {
-    let heading = if creating && on_add_tile.is_some() { t("ui.board.add_tile") } else if creating { t("ui.editor.add") } else { t("ui.editor.edit") };
+    let heading = if creating { t("ui.board.add_tile") } else { t("ui.card.configure") };
     let dialog_name = heading.clone();
     let last = StoredValue::new(initial.clone());
     let timer = StoredValue::new_local(None::<TimeoutHandle>);
@@ -61,11 +113,29 @@ pub fn ChartEditor(
         timer.try_set_value(None);
     };
     on_cleanup(stop_timer);
-    let title = RwSignal::new(initial.title);
+    let title = RwSignal::new(initial.title.unwrap_or_default());
     let chosen = RwSignal::new(initial.series);
+    let display = RwSignal::new(initial.display);
+    let daily_extrema = RwSignal::new(initial.daily_extrema);
     let query = RwSignal::new(String::new());
     let tile_mode = RwSignal::new(false);
+    let confirm_reset = RwSignal::new(false);
     let tile_key = RwSignal::new(String::new());
+    let tile_display = RwSignal::new(CardDisplay::Values);
+    let tile_extrema = RwSignal::new(false);
+    let tile_series = RwSignal::new(Vec::<String>::new());
+    let active_display = move || if tile_mode.get() { tile_display.get() } else { display.get() };
+    let history_options = options;
+    let offers_extrema = move || {
+        let keys = if tile_mode.get() { tile_series } else { chosen };
+        active_display() == CardDisplay::Values && keys.with(|keys|
+            history_options.with(|rows| rows.iter().any(|row| row.numeric && keys.contains(&row.key))))
+    };
+    let options = Signal::derive(move || if display.get() == CardDisplay::Values {
+        value_options.get()
+    } else {
+        history_options.get()
+    });
     let mut tile_options = BTreeMap::<String, Vec<(String, String)>>::new();
     for (part, key, name) in tiles { tile_options.entry(part).or_default().push((key, name)); }
     let terms = Memo::new(move |_| query.get().to_lowercase().split_whitespace().map(str::to_owned).collect::<Vec<_>>());
@@ -73,57 +143,148 @@ pub fn ChartEditor(
     let title_input = NodeRef::<html::Input>::new();
     let search_input = NodeRef::<html::Input>::new();
     let results = NodeRef::<html::Div>::new();
-    let catalogue = StoredValue::new(options.iter().map(|o| (o.key.clone(), o.clone())).collect::<HashMap<_, _>>());
+    let reset_button = NodeRef::<html::Button>::new();
+    let keep_button = NodeRef::<html::Button>::new();
+    let show_reset = move |open: bool| {
+        confirm_reset.set(open);
+        let target = if open { keep_button } else { reset_button };
+        request_animation_frame(move || {
+            if confirm_reset.try_get_untracked() == Some(open)
+                && let Some(button) = target.try_get_untracked().flatten() { let _ = button.focus(); }
+        });
+    };
+    // Keep selected readings identifiable across both displays. The picker itself offers the
+    // readings available for the current display and user level.
+    let catalogue = Memo::new(move |_| {
+        let mut rows = BTreeMap::new();
+        let other = if display.get() == CardDisplay::Values { history_options } else { value_options };
+        other.with(|all| chosen.with(|selected| {
+            for item in all.iter().filter(|o| selected.contains(&o.key)) { rows.insert(item.key.clone(), item.clone()); }
+        }));
+        options.with(|all| rows.extend(all.iter().map(|o| (o.key.clone(), o.clone()))));
+        rows
+    });
+    let group_list = Memo::new(move |_| options.with(|all| groups(all)));
+    let choice = move |key: StoredValue<String>| Memo::new(move |_| catalogue.with(|opts| key.with_value(|k| opts.get(k).cloned())));
+    // The complete order is persisted. Other levels' readings remain in it even while unavailable to select.
+    let visible = Memo::new(move |_| chosen.with(|keys| catalogue.with(|available|
+        keys.iter().filter(|key| available.contains_key(*key)).cloned().collect::<Vec<_>>())));
+    let auto_title = Memo::new(move |_| chosen.with(|keys| catalogue.with(|opts|
+        selection_title(keys, &opts.values().cloned().collect::<Vec<_>>()))));
     let publish = move || {
         let series = chosen.get_untracked();
-        let Some(first) = series.first() else { return };
         let entered = title.get_untracked();
-        let title = if entered.trim().is_empty() {
-            catalogue.with_value(|options| options.get(first).map(|o| o.name.clone()).unwrap_or_else(|| first.clone()))
-        } else { entered.trim().to_owned() };
-        let next = ChartEdit { title, series };
+        let title = (!entered.trim().is_empty()).then(|| entered.trim().to_owned());
+        let next = ChartEdit { title, series, display: display.get_untracked(), daily_extrema: daily_extrema.get_untracked() };
         if creating || last.with_value(|previous| *previous != next) {
             last.set_value(next.clone());
             on_save.run(next);
         }
     };
     let changed = move || { if !creating { publish(); } };
-    let keywords: Vec<_> = options.iter().map(|o| format!("{} {} {} {}", o.name, o.part, o.unit, o.key).to_lowercase()).collect();
-    let mut parts: BTreeMap<String, Vec<_>> = BTreeMap::new();
-    for (option, words) in options.into_iter().zip(keywords.iter().cloned()) {
-        parts.entry(option.part.clone()).or_default().push((option, words));
+    let change_display = move |next| {
+        if tile_mode.get_untracked() { tile_display.set(next); } else { display.set(next); changed(); }
+    };
+    let keywords = Memo::new(move |_| options.with(|all| all.iter().map(|o| (
+        o.key.clone(), format!("{} {} {} {} {}", o.name, o.part, o.search_aliases, o.unit, o.key).to_lowercase()
+    )).collect::<BTreeMap<_, _>>()));
+    let hits = Memo::new(move |_| terms.with(|tokens| keywords.with(|words| words.iter()
+        .filter(|(_, text)| tokens.iter().all(|term| text.contains(term)))
+        .map(|(key, _)| key.clone()).collect::<BTreeSet<_>>())));
+    let search_toggles = RwSignal::new(BTreeMap::<String, bool>::new());
+    let expanded = RwSignal::new(BTreeSet::<String>::new());
+    let group_open = move |id: &str| if terms.with(Vec::is_empty) {
+        expanded.with(|groups| groups.contains(id))
+    } else {
+        search_toggles.with(|states| states.get(id).copied().unwrap_or(true))
+    };
+    if let Some(preview) = on_preview {
+        let preview_keys = Memo::new(move |_| {
+            if tile_mode.get() { return Vec::new(); }
+            let mut keys: BTreeSet<_> = visible.get().into_iter().collect();
+            hits.with(|found| group_list.with(|groups| {
+                for group in groups.iter().filter(|group| group_open(&group.id)) {
+                    keys.extend(group.keys.iter().filter(|key| found.contains(*key)).cloned());
+                }
+            }));
+            keys.into_iter().collect::<Vec<_>>()
+        });
+        Effect::new(move |_| preview.run(preview_keys.get()));
+        on_cleanup(move || preview.run(Vec::new()));
     }
-    let available = parts.into_iter().map(|(part, options)| {
-        let group_words: Vec<_> = options.iter().map(|(_, words)| words.clone()).collect();
-        let readings = options.into_iter().map(|(o, words)| {
-            let unit = o.unit;
-            let key = o.key;
-            let toggle = key.clone();
-            let current = key.clone();
-            let fixed = key.clone();
+    let available_group = move |id: String| {
+        let group = StoredValue::new(id.clone());
+        let details = Memo::new(move |_| group_list.with(|all| group.with_value(|id| all.iter().find(|g| &g.id == id).cloned())));
+        let keys = Memo::new(move |_| details.with(|g| g.as_ref().map(|g| g.keys.clone()).unwrap_or_default()));
+        let label = move || details.with(|g| g.as_ref().map(|g| g.label.clone()).unwrap_or_default());
+        let all_label = move || tf("ui.editor.group_readings", &[("name", label())]);
+        let panel_id = format!("series-group-{id}");
+        let controls = panel_id.clone();
+        let open = Memo::new(move |_| group.with_value(|id| group_open(id)));
+        let count = Memo::new(move |_| chosen.with(|current| keys.with(|all| all.iter().filter(|k| current.contains(k)).count())));
+        let total = move || keys.with(Vec::len);
+        let reading = move |key: String| {
+            let current = StoredValue::new(key.clone());
+            let row = choice(current);
+            let missing = move || row.with(|r| r.as_ref().is_some_and(|o| o.no_reading));
             view! {
-                <label data-option="" hidden=move || terms.with(|tokens| !tokens.iter().all(|term| words.contains(term)))>
-                    <input type="checkbox" value=key disabled=move || !creating && chosen.with(|v| v.len() == 1 && v.contains(&fixed))
-                        prop:checked=move || chosen.with(|keys| keys.contains(&current))
-                        on:change=move |ev| {
-                            let check = event_target_checked(&ev);
-                            chosen.update(|keys| {
-                                if check && !keys.contains(&toggle) { keys.push(toggle.clone()); }
-                                if !check { keys.retain(|k| k != &toggle); }
-                            });
+                <label data-option="" data-no-reading=move || missing().then_some("") hidden=move || hits.with(|matches| current.with_value(|k| !matches.contains(k)))>
+                    <input type="checkbox" value=key
+                        aria-label=move || row.with(|r| r.as_ref().filter(|o| o.no_reading).map(|o| format!("{} · {}", o.name, t("ui.chart.no_reading"))))
+                        prop:checked=move || chosen.with(|all| current.with_value(|k| all.contains(k)))
+                        on:change=move |event| {
+                            let check = event_target_checked(&event);
+                            chosen.update(|selected| current.with_value(|k| {
+                                if check && !selected.contains(k) { selected.push(k.clone()); }
+                                else if !check { selected.retain(|v| v != k); }
+                            }));
                             changed();
                         } />
-                    <span class="chart-editor-reading"><span>{abbreviated(&o.name)}</span><small>{abbreviated(&unit)}</small></span>
+                    <span class="chart-editor-reading">
+                        <span>{move || row.with(|r| r.as_ref().map(|o| abbreviated(&o.name)))}</span>
+                        {current_value(row)}
+                    </span>
                 </label>
             }
-        }).collect_view();
+        };
         view! {
-            <fieldset hidden=move || terms.with(|tokens| !group_words.iter().any(|words| tokens.iter().all(|term| words.contains(term))))>
-                <legend>{abbreviated(&part)}</legend>{readings}
+            <fieldset data-series-group=id aria-label=label hidden=move || hits.with(|found| keys.with(|all| !all.iter().any(|k| found.contains(k))))>
+                <legend>
+                    <span class="series-group-heading">
+                        <button type="button" aria-expanded=move || open.get().to_string() aria-controls=controls
+                            on:click=move |_| {
+                                let next = !open.get_untracked();
+                                if terms.with_untracked(Vec::is_empty) {
+                                    expanded.update(|groups| {
+                                        if next { groups.insert(group.get_value()); } else { groups.remove(&group.get_value()); }
+                                    });
+                                }
+                                else { search_toggles.update(|states| { states.insert(group.get_value(), next); }); }
+                            }>
+                            {icon(Icon::Chevron)}<span>{move || abbreviated(&label())}</span>
+                        </button>
+                        <label class="series-group-check" title=all_label>
+                            <input type="checkbox" aria-label=all_label data-group-check=""
+                                prop:checked=move || count.get() == total() prop:indeterminate={move || count.get() > 0 && count.get() < total()}
+                                on:change=move |event| {
+                                    let include = event_target_checked(&event);
+                                    chosen.update(|selected| keys.with_untracked(|all| {
+                                        if include {
+                                            for key in all { if !selected.contains(key) { selected.push(key.clone()); } }
+                                        } else { selected.retain(|key| !all.contains(key)); }
+                                    }));
+                                    changed();
+                                } />
+                        </label>
+                    </span>
+                </legend>
+                <div id=panel_id hidden=move || !open.get()>
+                    <For each=move || keys.get() key=Clone::clone children=reading />
+                </div>
             </fieldset>
         }
-    }).collect_view();
-    let no_results = move || terms.with(|tokens| !keywords.iter().any(|text| tokens.iter().all(|term| text.contains(term))));
+    };
+    let no_results = move || hits.with(BTreeSet::is_empty);
     // showModal makes the rest of the application inert and the browser restores the opener at close.
     dialog.on_load(move |node| {
         if node.show_modal().is_ok() && let Some(input) = title_input.get_untracked() { let _ = input.focus(); }
@@ -134,68 +295,78 @@ pub fn ChartEditor(
         if let Some(node) = dialog.get_untracked() { node.close(); }
         on_cancel.run(());
     };
+    let dismiss = move || {
+        if confirm_reset.get_untracked() { show_reset(false); } else { close(); }
+    };
     let submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         if creating && tile_mode.get_untracked() {
             let key = tile_key.get_untracked();
             if let Some(add) = on_add_tile.filter(|_| !key.is_empty()) {
                 if let Some(node) = dialog.get_untracked() { node.close(); }
-                add.run(key);
+                add.run((key, tile_display.get_untracked(), tile_extrema.get_untracked()));
             }
             return;
         }
-        if creating && !chosen.with_untracked(Vec::is_empty) {
+        if creating && !visible.with_untracked(Vec::is_empty) {
             if let Some(node) = dialog.get_untracked() { node.close(); }
             publish();
         } else { changed(); }
     };
+    let reorder = Callback::new(move |(from, to, after): (String, String, bool)| {
+        if from == to { return; }
+        if chosen.try_update(|keys| {
+            let (Some(i), Some(j)) = (keys.iter().position(|k| k == &from), keys.iter().position(|k| k == &to)) else { return false };
+            let item = keys.remove(i);
+            keys.insert(j - usize::from(i < j) + usize::from(after), item);
+            true
+        }) == Some(true) {
+            changed();
+        }
+    });
     let selected_row = move |key: String| {
-        let option = catalogue.with_value(|opts| opts.get(&key).cloned());
-        let name = option.as_ref().map(|o| o.name.clone()).unwrap_or_else(|| key.clone());
-        let subtitle = option.as_ref().map(metadata).unwrap_or_else(|| t("ui.editor.unavailable"));
-        let label = if subtitle.is_empty() { name.clone() } else { format!("{name}, {subtitle}") };
-        let previous_label = tf("ui.editor.earlier", &[("name", label.clone())]);
-        let next_label = tf("ui.editor.later", &[("name", label.clone())]);
-        let remove_label = tf("ui.editor.remove", &[("name", label)]);
         let row_key = StoredValue::new(key.clone());
-        let at_start = move || chosen.with(|v| row_key.with_value(|k| v.first() == Some(k)));
-        let at_end = move || chosen.with(|v| row_key.with_value(|k| v.last() == Some(k)));
-        let shift = move |by, action| row_key.with_value(|k| {
-            move_series(chosen, k, by);
-            changed();
-            focus_selected(dialog, Some(k.clone()), action, search_input);
-        });
+        let row = choice(row_key);
+        let name = move || row.with(|o| o.as_ref().map(|o| o.name.clone()).unwrap_or_else(|| row_key.get_value()));
+        let missing = move || row.with(|o| o.as_ref().is_some_and(|o| o.no_reading));
+        let subtitle = move || row.with(|o| o.as_ref().map(|o| {
+            group_list.with(|groups| groups.iter().find(|group| group.id == part_key(&o.key))
+                .map(|g| g.label.clone()).unwrap_or_else(|| o.part.clone()))
+        }).unwrap_or_else(|| t("ui.editor.unavailable")));
+        let label = move || format!("{}, {}", name(), subtitle());
+        let move_label = Signal::derive(move || tf("ui.board.move_chart", &[("name", label())]));
+        let remove_label = move || tf("ui.editor.remove", &[("name", label())]);
         let remove = move |_| {
-            let next = chosen.try_update(|v| row_key.with_value(|k| {
-                let i = v.iter().position(|entry| entry == k)?;
-                v.remove(i);
-                v.get(i).or_else(|| v.last()).cloned()
-            })).flatten();
+            let key = row_key.get_value();
+            let next = visible.with_untracked(|rows| rows.iter().position(|s| s == &key)
+                .and_then(|i| rows.get(i+1).or_else(|| i.checked_sub(1).and_then(|prev| rows.get(prev)))).cloned());
+            chosen.update(|v| v.retain(|s| s != &key));
             changed();
-            focus_selected(dialog, next, "remove", search_input);
+            focus_after_remove(dialog, next, search_input);
         };
         view! {
-            <li data-chosen-series=key>
-                <span class="chart-editor-reading"><span>{abbreviated(&name)}</span><small>{abbreviated(&subtitle)}</small></span>
+            <li data-chosen-series=key data-no-reading=move || missing().then_some("")>
+                <span class="chart-editor-reading"><span>{move || abbreviated(&name())}</span><small>{move || abbreviated(&subtitle())}</small></span>
+                {current_value(row)}
                 <span class="chart-editor-actions">
-                    <button type="button" data-series-action="earlier" disabled=at_start aria-label=previous_label.clone() title=previous_label on:click=move |_| shift(-1, "earlier")>{icon(Icon::Chevron)}</button>
-                    <button type="button" data-series-action="later" disabled=at_end aria-label=next_label.clone() title=next_label on:click=move |_| shift(1, "later")>{icon(Icon::Chevron)}</button>
-                    <button type="button" data-series-action="remove" disabled=move || !creating && chosen.with(|v| v.len() == 1) aria-label=remove_label.clone() title=remove_label on:click=remove>{icon(Icon::Close)}</button>
+                    <button type="button" data-series-action="remove" aria-label=remove_label title=remove_label on:click=remove>{icon(Icon::Close)}</button>
+                    <ChartGrip key=row_key.get_value() label=move_label on_move=reorder />
                 </span>
             </li>
         }
     };
     view! {
         <dialog class="chart-editor" node_ref=dialog aria-label=dialog_name
-            on:cancel=move |ev: web_sys::Event| { ev.prevent_default(); close(); }
+            on:cancel=move |ev: web_sys::Event| { ev.prevent_default(); dismiss(); }
             on:keydown=move |ev: web_sys::KeyboardEvent| {
                 if ev.key() == "Enter" && ev.target().is_some_and(|el| el.dyn_ref::<web_sys::HtmlInputElement>().is_some_and(|input| matches!(input.type_().as_str(), "text" | "search"))) {
                     ev.prevent_default();
                 }
                 if ev.key() == "Escape" {
+                    if dialog.get_untracked().is_some_and(|d| d.query_selector("[data-chosen-series][data-dragging]").ok().flatten().is_some()) { return; }
                     ev.stop_propagation();
                     ev.prevent_default();
-                    close();
+                    dismiss();
                 }
             }>
             <form on:submit=submit>
@@ -209,7 +380,14 @@ pub fn ChartEditor(
                     </div>
                 })}
                 <label class="chart-editor-field" hidden=move || !tile_mode.get()><span>{t("ui.board.choose")}</span>
-                    <select aria-label=t("ui.board.choose") on:change=move |event| tile_key.set(event_target_value(&event))>
+                    <select aria-label=t("ui.board.choose") on:change=move |event| {
+                        let key = event_target_value(&event);
+                        let defaults = on_tile_defaults.map(|callback| callback.run(key.clone())).unwrap_or_else(|| (CardDisplay::for_card(&key), false, Vec::new()));
+                        tile_display.set(defaults.0);
+                        tile_extrema.set(defaults.1);
+                        tile_series.set(defaults.2);
+                        tile_key.set(key);
+                    }>
                         <option value="" selected disabled>{t("ui.board.choose")}</option>
                         {tile_options.into_iter().map(|(part, choices)| view! {
                             <optgroup label=part>{choices.into_iter().map(|(key, name)| view! { <option value=key>{name}</option> }).collect_view()}</optgroup>
@@ -217,7 +395,7 @@ pub fn ChartEditor(
                     </select>
                 </label>
                 <label class="chart-editor-field" hidden=move || tile_mode.get()><span>{t("ui.editor.title")}</span>
-                    <input type="text" node_ref=title_input prop:value=move || title.get() on:input=move |ev| {
+                    <input type="text" node_ref=title_input prop:value=move || title.get() placeholder=move || auto_title.get() on:input=move |ev| {
                         title.set(event_target_value(&ev));
                         if !creating {
                             stop_timer();
@@ -225,27 +403,63 @@ pub fn ChartEditor(
                         }
                     } on:blur=move |_| { stop_timer(); changed(); } />
                 </label>
+                <fieldset class="chart-editor-display" hidden=move || tile_mode.get() && tile_key.with(String::is_empty)>
+                    <legend>{t("ui.editor.display")}</legend>
+                    <div class="chart-editor-display-options">
+                        <label><input type="radio" name="chart-display" value="values"
+                            prop:checked=move || active_display() == CardDisplay::Values
+                            on:change=move |_| change_display(CardDisplay::Values) />{t("ui.editor.current")}</label>
+                        <label><input type="radio" name="chart-display" value="history"
+                            prop:checked=move || active_display() == CardDisplay::History
+                            on:change=move |_| change_display(CardDisplay::History) />{t("ui.editor.history")}</label>
+                        <label hidden=move || !offers_extrema()>
+                            <input type="checkbox" data-editor-extrema=""
+                                prop:checked=move || if tile_mode.get() { tile_extrema.get() } else { daily_extrema.get() }
+                                on:change=move |event| {
+                                    let next = event_target_checked(&event);
+                                    if tile_mode.get_untracked() { tile_extrema.set(next); } else { daily_extrema.set(next); changed(); }
+                                } />{t("ui.editor.daily_extrema")}
+                        </label>
+                    </div>
+                </fieldset>
                 <div class="chart-editor-panes" hidden=move || tile_mode.get()>
                     <section class="chart-editor-pane">
                         <h3>{t("ui.editor.available")}</h3>
                         <label class="chart-editor-field"><span>{t("ui.editor.search")}</span>
                             <input type="search" node_ref=search_input on:input=move |ev| {
                                 query.set(event_target_value(&ev));
+                                search_toggles.update(BTreeMap::clear);
                                 if let Some(list) = results.get_untracked() { list.set_scroll_top(0); }
                             } />
                         </label>
-                        <div class="chart-editor-options" node_ref=results>{available}</div>
+                        <div class="chart-editor-options" node_ref=results>
+                            <For each=move || group_list.with(|all| all.iter().map(|g| g.id.clone()).collect::<Vec<_>>()) key=Clone::clone children=available_group />
+                        </div>
                         <p class="chart-editor-empty" role="status" hidden=move || !no_results()>{t("ui.editor.no_results")}</p>
                     </section>
                     <section class="chart-editor-pane">
-                        <h3>{t("ui.editor.selected")}<span class="chart-editor-count" aria-live="polite">{move || chosen.with(Vec::len)}</span></h3>
-                        <p class="chart-editor-empty" hidden=move || !chosen.with(Vec::is_empty)>{t("ui.editor.no_selection")}</p>
-                        <ol class="chart-editor-selected"><For each=move || chosen.get() key=Clone::clone children=selected_row /></ol>
+                        <h3>{t("ui.editor.selected")}<span class="chart-editor-count" aria-live="polite">{move || visible.with(Vec::len)}</span></h3>
+                        <p class="chart-editor-empty" hidden=move || !visible.with(Vec::is_empty)>{t("ui.editor.no_selection")}</p>
+                        <div class="chart-editor-selection-scroll">
+                            <ol class="chart-editor-selected"><For each=move || visible.get() key=Clone::clone children=selected_row /></ol>
+                        </div>
                     </section>
                 </div>
                 {creating.then(|| view! {
                     <footer class="chart-editor-footer">
-                        <button type="submit" class="primary" disabled=move || if tile_mode.get() { tile_key.with(String::is_empty) } else { chosen.with(Vec::is_empty) }>{move || if tile_mode.get() { t("ui.board.add_one") } else { t("ui.editor.add") }}</button>
+                        {on_reset.map(|reset| view! {
+                            <Show when=move || confirm_reset.get() fallback=move || view! {
+                                <button type="button" node_ref=reset_button data-board-action="reset" disabled=move || !crate::view::layout().changed()
+                                    on:click=move |_| show_reset(true)>{t("ui.board.reset")}</button>
+                            }>
+                                <div class="confirm" role="alertdialog" aria-label=t("ui.board.reset")>
+                                    <p>{tf("ui.board.reset_question", &[("level", crate::view::level().name())])}</p>
+                                    <button type="button" on:click=move |_| { close(); reset.run(()); }>{t("ui.board.reset_confirm")}</button>
+                                    <button type="button" node_ref=keep_button on:click=move |_| show_reset(false)>{t("ui.board.cancel")}</button>
+                                </div>
+                            </Show>
+                        })}
+                        <button type="submit" class="primary" disabled=move || if tile_mode.get() { tile_key.with(String::is_empty) } else { visible.with(Vec::is_empty) }>{move || if tile_mode.get() || active_display() == CardDisplay::Values { t("ui.board.add_one") } else { t("ui.editor.add") }}</button>
                     </footer>
                 })}
             </form>

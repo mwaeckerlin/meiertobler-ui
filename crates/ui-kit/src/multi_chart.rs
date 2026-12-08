@@ -1,9 +1,9 @@
 //! Independently scaled series sharing the same time window in one chart card.
 
-use crate::charts::{ChartMenu, Line, LineChart, MAX_ROWS, SeriesKey, reading_at, unchanged_with_source, with_unit};
+use crate::charts::{ChartMenu, Line, LineChart, MAX_ROWS, SeriesKey, Timeline, TimelineRow, has_selected_readings, reading_at, timeline_table, unchanged_with_source, with_unit};
 use crate::format::{date_time, number};
 use crate::text::{abbreviated, t, table_label};
-use crate::view::{layout, update_layout};
+use crate::view::{layout, level, update_layout};
 use leptos::prelude::*;
 
 #[derive(Clone)]
@@ -21,28 +21,40 @@ pub(crate) fn table_times<'a>(lines: impl Iterator<Item = &'a Line>) -> Vec<f64>
     times.into_iter().rev().take(MAX_ROWS).collect()
 }
 
-fn series_switches(chart: &str, bands: &[Band], range: (f64, f64)) -> AnyView {
-    let switches = bands.iter().flat_map(|band| band.lines.iter().map(move |line| {
-        let key = line.key.clone();
+fn series_switches(chart: &str, bands: &[Band], states: &[(String, TimelineRow)], range: (f64, f64)) -> AnyView {
+    let selected_in_editor = has_selected_readings(chart);
+    let quantities = bands.iter().flat_map(|band| band.lines.iter().map(move |line| {
+        let value = line.last().map(|v| with_unit(v, &band.unit));
+        let constant = unchanged_with_source(&line.points, line.bounds, &line.gaps, range.0, range.1, line.explicit_gaps);
+        (&line.key, &line.label, line.slot, constant, value, line.known_empty(), line.starts_hidden(selected_in_editor))
+    }));
+    let categories = states.iter().map(|(key, row)| {
+        let last = row.segments.last();
+        (key, &row.label, last.map_or(0, |s| s.slot), false, last.map(|s| s.label.clone()), last.is_none(), false)
+    });
+    let switches = quantities.chain(categories).map(|(key, label, slot, constant, value, empty, default_off)| {
+        let series_key = key.clone();
+        let key = key.clone();
         let chart = chart.to_owned();
-        let default_off = line.default_off;
         let checked = {
             let chart = chart.clone();
             let key = key.clone();
             move || layout().series_visible(&chart, &key, default_off)
         };
-        let toggle = move |ev| update_layout(|layout| layout.set_series_visible(&chart, &key, event_target_checked(&ev), default_off));
-        let value = line.last().map(|v| with_unit(v, &band.unit)).unwrap_or_else(|| t("ui.chart.no_reading"));
-        let constant = unchanged_with_source(&line.points, line.bounds, &line.gaps, range.0, range.1, line.explicit_gaps);
+        let toggle = move |ev| {
+            crate::charts::preserve_chart_focus();
+            update_layout(|layout| layout.set_series_visible(&chart, &key, event_target_checked(&ev), default_off));
+        };
+        let value = value.unwrap_or_else(|| t("ui.chart.no_reading"));
         view! {
-            <label class="series-row" data-series=line.key.clone()>
+            <label class="series-row" data-series=series_key data-availability=empty.then_some("empty")>
                 <input type="checkbox" role="switch" prop:checked=checked on:change=toggle />
-                <SeriesKey colour=line.slot dashed=constant />
-                <span class="series-name">{abbreviated(&line.label)}</span>
+                <SeriesKey colour=slot dashed=constant />
+                <span class="series-name">{abbreviated(label)}</span>
                 <span class="series-value">{abbreviated(&value)}</span>
             </label>
         }
-    })).collect_view();
+    }).collect_view();
     view! { <fieldset class="series"><legend>{t("ui.chart.series")}</legend><div class="series-list">{switches}</div></fieldset> }.into_any()
 }
 
@@ -52,6 +64,7 @@ fn table(bands: &[Band]) -> AnyView {
         (line, label)
     })).collect();
     let times = table_times(columns.iter().map(|(line, _)| *line));
+    if times.is_empty() { return view! { <p class="empty">{t("ui.chart.no_data")}</p> }.into_any(); }
     let headings = columns.iter().map(|(_, label)| view! { <th scope="col">{table_label(label)}</th> }).collect_view();
     let rows = times.into_iter().map(|time| {
         let cells = columns.iter().map(|(line, label)| {
@@ -64,22 +77,38 @@ fn table(bands: &[Band]) -> AnyView {
 }
 
 #[component]
-pub fn MultiUnitChart(title: String, chart: String, bands: Vec<Band>, range: (f64, f64)) -> impl IntoView {
-    if bands.len() <= 1 {
+pub fn MultiUnitChart(title: String, chart: String, bands: Vec<Band>, #[prop(optional)] states: Vec<(String, TimelineRow)>, range: (f64, f64)) -> impl IntoView {
+    let level = level();
+    let mut bands = bands;
+    for band in &mut bands { band.lines.retain(|line| line.offered(level)); }
+    bands.retain(|band| !band.lines.is_empty());
+    if bands.len() <= 1 && states.is_empty() {
         let (unit, lines) = bands.into_iter().next().map(|band| (band.unit, band.lines)).unwrap_or_default();
         return view! { <LineChart title=title unit=unit lines=lines chart=chart range=range /> }.into_any();
     }
     let menu = ChartMenu::new(&chart, false, false);
-    let panel = menu.panel(series_switches(&chart, &bands, range), Some(table(&bands)));
+    let rows = states.iter().map(|(_, row)| row.clone()).collect::<Vec<_>>();
+    let tables = view! {
+        {(!bands.is_empty()).then(|| table(&bands))}
+        {(!rows.is_empty()).then(|| timeline_table(&rows))}
+    };
+    let panel = menu.panel(series_switches(&chart, &bands, &states, range), Some(tables.into_any()));
     let drawings = bands.into_iter().map(|section| {
         let key = format!("{chart}:unit:{}", section.key);
         let heading = if section.unit.is_empty() { section.lines.first().map(|line| line.short.clone()).unwrap_or_default() } else { section.unit.clone() };
         view! { <LineChart title=heading unit=section.unit lines=section.lines chart=key selection_key=chart.clone() range=range band=true /> }
     }).collect_view();
+    let state_chart = chart.clone();
+    let state_drawing = move || {
+        let prefs = layout();
+        let rows: Vec<_> = states.iter().filter(|(key, _)| prefs.series_visible(&state_chart, key, false))
+            .map(|(_, row)| row.clone()).collect();
+        (!rows.is_empty()).then(|| view! { <Timeline title=t("ui.table.state") rows=rows from=range.0 to=range.1 band=true /> })
+    };
     view! {
         <figure class="chart chart-bands" data-chart=chart>
             {menu.heading(&title)}
-            <div class="chart-bands-plots" tabindex="0" role="region" aria-label=title>{drawings}</div>
+            <div class="chart-bands-plots" tabindex="0" role="region" aria-label=title>{drawings}{state_drawing}</div>
             {panel}
         </figure>
     }.into_any()

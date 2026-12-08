@@ -587,9 +587,8 @@ fn ViewSettings() -> impl IntoView {
             <Show when=move || level() != Level::Beginner>
                 <section aria-labelledby="view-board">
                     <h2 id="view-board">{move || t("overview.title")}</h2>
-                    <p>{move || tf("view.changes", &[("count", layout().changes().to_string())])}</p>
                     <p class="actions">
-                        <a class="button" href=format!("{}#customize", url(""))>{move || t("ui.board.customize")}</a>
+                        <a class="button" href=format!("{}#add", url(""))>{move || t("ui.board.add_tile")}</a>
                         <button type="button" disabled=move || !layout().changed() on:click=move |_| confirm_reset.set(true)>
                             {move || t("ui.board.reset")}
                         </button>

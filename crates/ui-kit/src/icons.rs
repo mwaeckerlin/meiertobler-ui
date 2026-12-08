@@ -15,10 +15,14 @@ pub enum Icon {
     Menu,
     /// Add an item.
     Plus,
+    /// Read the current values again: Lucide «rotate-cw».
+    Refresh,
     /// «Menü» while the navigation is open: Lucide «x».
     Close,
     /// The account: Lucide «circle-user-round».
     Account,
+    /// Language selection: Lucide «languages».
+    Languages,
     /// The arrow of a group of pages: Lucide «chevron-down».
     Chevron,
     /// «Übersicht»: Lucide «layout-dashboard».
@@ -60,6 +64,11 @@ pub fn icon(symbol: Icon) -> AnyView {
         }
         .into_any(),
         Icon::Plus => view! { <path d="M12 5v14M5 12h14" /> }.into_any(),
+        Icon::Refresh => view! {
+            <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+            <path d="M21 3v5h-5" />
+            <path d="M21 12a9 9 0 1 1-18 0" />
+        }.into_any(),
         Icon::Close => view! {
             <path d="M18 6 6 18" />
             <path d="m6 6 12 12" />
@@ -71,6 +80,9 @@ pub fn icon(symbol: Icon) -> AnyView {
             <circle cx="12" cy="12" r="10" />
         }
         .into_any(),
+        Icon::Languages => view! {
+            <path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2v3m15 17-5-10-5 10m2-4h6" />
+        }.into_any(),
         Icon::Chevron => view! { <path d="m6 9 6 6 6-6" /> }.into_any(),
         Icon::Overview => view! {
             <rect width="7" height="9" x="3" y="3" rx="1" />

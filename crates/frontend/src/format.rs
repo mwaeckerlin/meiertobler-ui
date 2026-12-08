@@ -93,7 +93,9 @@ pub fn range_text(dp: &Datapoint) -> String {
     }
     match (dp.min, dp.max) {
         (Some(min), Some(max)) => format!("{} … {}", with_unit(min, dp.unit.as_deref()), with_unit(max, dp.unit.as_deref())),
-        _ => t("value.no_range"),
+        (Some(min), None) => format!("≥ {}", with_unit(min, dp.unit.as_deref())),
+        (None, Some(max)) => format!("≤ {}", with_unit(max, dp.unit.as_deref())),
+        (None, None) => String::new(),
     }
 }
 
@@ -225,65 +227,121 @@ pub fn heat_pump_model(subsystem: u32) -> String {
     scope.splitn(3, ' ').nth(2).unwrap_or(scope).to_owned()
 }
 
-/// The name of a unit: its kind, its number and, for a heat pump, the model.
-pub fn circuit_number(unit: Unit) -> String {
-    match unit {
-        Unit::Sub { instance, .. } => tf("unit.circuit", &[("number", (40 + 10 * instance).to_string())]),
-        Unit::Controller => t("unit.controller"),
-    }
-}
-
 #[cfg(test)]
 mod circuit_name_tests {
     use super::*;
 
     #[test]
     fn device_name_follows_the_controller_until_the_user_overrides_it() {
-        let number = "Heiz-/Kühlkreis 50";
-        assert_eq!(display_name(number, None, None), number);
-        assert_eq!(display_name(number, Some("  "), Some("  ")), number);
-        assert_eq!(display_name(number, None, Some("50")), number);
-        assert_eq!(display_name("Regler", None, Some("3165")), "Regler · 3165");
-        assert_eq!(display_name(number, None, Some(" 50: Pool Anforderung extern ")), "50: Pool Anforderung extern");
-        assert_eq!(display_name(number, Some(" Schwimmbad "), Some("50: Pool Anforderung extern")), "Schwimmbad");
-        assert_eq!(display_name("Warmwassererwärmer", None, Some("Speicher West")), "Speicher West");
+        let technical = "Heiz-/Kühlkreis 50";
+        let first = |personal, label| display_name(Unit::sub(1, 1), technical, personal, label);
+        assert_eq!(first(None, None), technical);
+        assert_eq!(first(Some("  "), Some("  ")), technical);
+        assert_eq!(first(None, Some("50")), "50");
+        assert_eq!(first(None, Some(" 50: Pool Anforderung extern ")), "50: Pool Anforderung extern");
+        assert_eq!(first(None, Some("50 FBH Haus")), "50 FBH Haus");
+        assert_eq!(first(None, Some("Nord 150")), "50: Nord 150");
+        assert_eq!(first(Some(" Schwimmbad "), Some("50: Pool Anforderung extern")), "Schwimmbad");
+        assert_eq!(display_name(Unit::sub(1, 2), "Heiz-/Kühlkreis 60", None, Some(" Heizen/Kühlen ")), "60: Heizen/Kühlen");
+        assert_eq!(display_name(Unit::sub(1, 3), "Heiz-/Kühlkreis 70", None, Some("Heizkreis 70")), "Heizkreis 70");
+        assert_eq!(display_name(Unit::Controller, "Regler", None, Some("3165")), "3165");
+        assert_eq!(display_name(Unit::sub(3, 1), "Warmwassererwärmer", None, Some("Speicher West")), "Speicher West");
+    }
+
+    #[test]
+    fn pump_uses_the_api_label_then_the_catalogue_model_then_the_address() {
+        let pump = Unit::sub(1007, 2);
+        let model = technical_unit_name(pump);
+        assert_eq!(model, "Panasonic Aquarea");
+        for label in ["Panasonic", "Panasonic Aquarea", "Aquarea", "PANASONIC", "1007"] {
+            assert_eq!(display_name(pump, &model, None, Some(label)), label);
+        }
+        assert_eq!(display_name(pump, &model, None, Some("  ")), "Panasonic Aquarea");
+        assert_eq!(display_name(pump, &model, None, Some("Nordflügel")), "Nordflügel");
+        assert_eq!(display_name(pump, &model, Some("Süd"), Some("Panasonic")), "Süd");
+        for unit in [Unit::sub(777, 2), Unit::sub(1007, 10), Unit::sub(1, 4), Unit::sub(2, 2)] {
+            assert_eq!(technical_unit_name(unit), unit.key());
+        }
     }
 }
 
-fn display_name(technical: &str, personal: Option<&str>, configured: Option<&str>) -> String {
+fn display_name(unit: Unit, technical: &str, personal: Option<&str>, configured: Option<&str>) -> String {
     if let Some(alias) = personal.map(str::trim).filter(|s| !s.is_empty()) {
         return alias.to_owned();
     }
     let Some(name) = configured.map(str::trim).filter(|s| !s.is_empty()) else { return technical.to_owned() };
-    if name.bytes().all(|b| b.is_ascii_digit()) {
-        if technical.split_whitespace().last() == Some(name) { return technical.to_owned(); }
-        return format!("{technical} · {name}");
+    if let Some(number) = unit.circuit_number() {
+        let number = number.to_string();
+        if !names_number(name, &number) {
+            return format!("{number}: {name}");
+        }
     }
     name.to_owned()
 }
 
+fn names_number(name: &str, number: &str) -> bool {
+    name.split(|c: char| !c.is_alphanumeric()).any(|word| word == number)
+}
+
+/// The unit type beneath a device or personal name, plus a circuit number only if still missing.
+pub fn unit_designation(unit: Unit, name: &str) -> Option<String> {
+    if let Some((model, instance)) = pump_model(unit) {
+        let designation = tf("unit.heat_pump", &[("number", instance.to_string())]);
+        let details = [designation, model].into_iter().filter(|part| !name.contains(part)).collect::<Vec<_>>().join(" · ");
+        return (!details.is_empty()).then_some(details);
+    }
+    let technical = technical_unit_name(unit);
+    if name.contains(&technical) { return None; }
+    if unit.circuit_number().is_some_and(|number| names_number(name, &number.to_string())) {
+        let kind = t("unit.circuit_kind");
+        return (!name.contains(&kind)).then_some(kind);
+    }
+    Some(technical)
+}
+
 pub fn unit_name(unit: Unit) -> String {
-    display_name(&technical_unit_name(unit), crate::circuit_preferences::name(unit).as_deref(), crate::state::configured_unit_label(unit).as_deref())
+    display_name(unit, &technical_unit_name(unit), crate::circuit_preferences::name(unit).as_deref(), crate::state::configured_unit_label(unit).as_deref())
 }
 
 pub fn default_unit_name(unit: Unit) -> String {
-    display_name(&technical_unit_name(unit), None, crate::state::configured_unit_label(unit).as_deref())
+    display_name(unit, &technical_unit_name(unit), None, crate::state::configured_unit_label(unit).as_deref())
+}
+
+/// Keep the address, circuit number and original device name searchable under a personal name.
+pub fn unit_search_aliases(unit: Unit) -> String {
+    let mut aliases = format!("{} {} {}", technical_unit_name(unit), unit.key(), crate::state::configured_unit_label(unit).unwrap_or_default());
+    if unit.kind() == UnitKind::Circuit {
+        aliases.push(' ');
+        aliases.push_str(&t("unit.circuit_search"));
+    }
+    if let Some((_, instance)) = pump_model(unit) {
+        aliases.push(' ');
+        aliases.push_str(&tf("unit.heat_pump", &[("number", instance.to_string())]));
+    }
+    aliases
+}
+
+fn pump_model(unit: Unit) -> Option<(String, u32)> {
+    match unit {
+        Unit::Sub { subsystem, instance } if unit.kind() == UnitKind::HeatPump && catalogue::HEAT_PUMP_INSTANCES.contains(&instance) => {
+            let model = heat_pump_model(subsystem);
+            (!model.is_empty()).then_some((model, instance))
+        }
+        _ => None,
+    }
 }
 
 pub fn technical_unit_name(unit: Unit) -> String {
+    if let Some(number) = unit.circuit_number() {
+        return tf("unit.circuit", &[("number", number.to_string())]);
+    }
     match unit {
         Unit::Controller => t("unit.controller"),
-        Unit::Sub { subsystem, instance } => match unit.kind() {
-            UnitKind::Circuit => circuit_number(unit),
-            UnitKind::HeatingBuffer => t("unit.heating_buffer"),
-            UnitKind::HotWater => t("unit.hot_water"),
-            UnitKind::CoolingBuffer => t("unit.cooling_buffer"),
-            UnitKind::Circulation => t("unit.circulation"),
-            UnitKind::HeatPump | UnitKind::Controller => tf(
-                "unit.heat_pump",
-                &[("number", instance.to_string()), ("model", heat_pump_model(subsystem))],
-            ),
-        },
+        Unit::Sub { subsystem: 2, instance: 1 } => t("unit.heating_buffer"),
+        Unit::Sub { subsystem: 3, instance: 1 } => t("unit.hot_water"),
+        Unit::Sub { subsystem: 4, instance: 1 } => t("unit.cooling_buffer"),
+        Unit::Sub { subsystem: 5, instance: 1 } => t("unit.circulation"),
+        _ => pump_model(unit).map(|(model, _)| model).unwrap_or_else(|| unit.key()),
     }
 }
 

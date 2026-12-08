@@ -526,13 +526,15 @@ pub fn Help(text_key: String, name: Signal<String>, #[prop(optional)] unit: Opti
     let needed = unit.zip(dp).and_then(|(unit, dp)| needed_level(unit, dp));
     let facts = Signal::derive(move || {
         let change = needed.map(|needed| tf("row.help_edit", &[("level", needed.name())]));
+        let register = dp.filter(|dp| dp.name != name.get())
+            .map(|dp| tf("help.register_name", &[("name", dp.name.clone())]));
         let operator = unit.zip(dp).filter(|(unit, point)| *unit == Unit::Controller && [2052, 2053].contains(&point.id))
             .and_then(|_| crate::status::operator_notice());
         let expert = match (level(), dp) {
             (Level::Expert, Some(dp)) => Some(tf("help.expert_facts", &[("id", dp.id.to_string()), ("page", dp.page.to_string()), ("type", format!("{:?}", dp.data_type))])),
             _ => None,
         };
-        change.into_iter().chain(expert).chain(operator).collect::<Vec<_>>()
+        change.into_iter().chain(register).chain(expert).chain(operator).collect::<Vec<_>>()
     });
     let links: Arc<dyn ui_kit::help::HelpLinks> = Arc::new(Links { unit });
     view! { <ui_kit::help::Help name=name text=text links=links brief=brief facts=facts /> }
@@ -656,10 +658,16 @@ pub fn DatapointRow(
                     data-editable=move || needed.map(|_| allowed.get().to_string())
                 >
                     <th scope="row">
-                        {move || ui_kit::text::table_label(&datapoint_name(dp))}
-                        <span class="id">{dp.id}</span>
-                        {help_key(unit, dp).map(|text_key| view! { <Help text_key=text_key name=Signal::derive(move || datapoint_name(dp)) unit=unit dp=dp /> })}
-                        {move || expert().then(|| view! { <span class="address">{dp.path.clone()}</span> })}
+                        <span class="point-label">
+                            <span>{move || ui_kit::text::datapoint_label(&datapoint_name(dp))}</span>
+                            {help_key(unit, dp).map(|text_key| view! { <Help text_key=text_key name=Signal::derive(move || datapoint_name(dp)) unit=unit dp=dp /> })}
+                        </span>
+                        {move || expert().then(|| view! {
+                            <span class="point-reference">
+                                <span class="id">{dp.id}</span>
+                                <span class="address">{dp.path.clone()}</span>
+                            </span>
+                        })}
                     </th>
                     <td class="value">
                         <div class="value-line">{value}{actions()}</div>

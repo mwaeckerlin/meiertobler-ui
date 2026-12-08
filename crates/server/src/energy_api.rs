@@ -139,7 +139,9 @@ struct ReportQuery {
     to: String,
     #[serde(default)]
     step: Option<String>,
-    /// The end of the 24 hours of a report per hour, in seconds since 1970, instead of `from` and `to`.
+    /// UTC seconds for an exact interval. With only `until`, report the preceding 24 hours.
+    #[serde(default)]
+    since: Option<String>,
     #[serde(default)]
     until: Option<String>,
 }
@@ -176,30 +178,32 @@ fn bad_range(message: String, value: &str) -> ApiError {
 }
 
 /// Energy and costs of the local days `from` to `to`, both included, per hour, day, month or year;
-/// with `until`, of the 24 hours that end then, per hour.
+/// alternatively, of the exact interval `[since, until)`.
 async fn report(State(state): State<Shared>, headers: HeaderMap, Query(query): Query<ReportQuery>) -> Result<Json<Value>, ApiError> {
     session(&state, &headers)?;
-    if let Some(text) = &query.until {
-        let until = text.trim().parse::<i64>().ok().filter(|t| *t >= WINDOW).ok_or_else(|| bad_range(format!("{text} is no time in seconds since 1970-01-02"), text))?;
-        if let Some(refused) = too_far_ahead(until, unix_now()) {
-            return Err(refused);
+    let now = unix_now();
+    let seconds = |text: &str| text.trim().parse::<i64>().ok().filter(|t| *t >= 0).ok_or_else(|| bad_range(format!("invalid Unix timestamp {text}"), text));
+    let interval = match (&query.since, &query.until) {
+        (None, None) => None,
+        (Some(since), None) => return Err(bad_range("missing end of interval".into(), since)),
+        (since, Some(text)) => {
+            let end = seconds(text)?;
+            let start = since.as_deref().map(seconds).transpose()?.unwrap_or(end - WINDOW);
+            if start < 0 || start >= end { return Err(bad_range("invalid start or end of interval".into(), text)); }
+            if let Some(refused) = too_far_ahead(end, now) { return Err(refused); }
+            Some(start..end)
         }
-        let today = zurich::format_date(zurich::local_day(unix_now()));
-        let Some(store) = &state.store else {
-            return Ok(Json(json!({ "active": false, "reason": inactive_reason(&state), "today": today })));
-        };
-        let report = store
-            .energy_report_window(until - WINDOW, until, unix_now(), state.operating().timing(), &enabled_circuits(&state))
-            .await
-            .map_err(|e| ApiError::internal(e.to_string()))?;
-        return Ok(Json(json!({ "active": true, "report": report, "recalculating": recalculating(&state), "today": today })));
-    }
+    };
     let date = |text: &str| zurich::parse_date(text).ok_or_else(|| bad_range(format!("{text} is no date YYYY-MM-DD"), text));
-    let (from, to) = (date(&query.from)?, date(&query.to)?);
+    let (from, to) = match &interval {
+        Some(window) => (zurich::local_day(window.start), zurich::local_day(window.end - 1)),
+        None => (date(&query.from)?, date(&query.to)?),
+    };
     if from > to {
         return Err(bad_range(format!("the range starts {} after it ends {}", query.from, query.to), &query.from));
     }
     let step = match query.step.as_deref().filter(|s| !s.is_empty()) {
+        None if query.until.is_some() && query.since.is_none() => Step::Hour,
         None => automatic_step(from, to),
         Some(code) => Step::parse(code).ok_or_else(|| {
             ApiError::new(StatusCode::BAD_REQUEST, "energy_bad_step", format!("{code} is none of hour, day, month and year"), json!({ "value": code }))
@@ -213,16 +217,18 @@ async fn report(State(state): State<Shared>, headers: HeaderMap, Query(query): Q
             json!({ "max": energy::MAX_REPORT_ROWS }),
         ));
     }
-    if let Some(refused) = too_far_ahead(zurich::midnight(to + 1), unix_now()) {
+    if interval.is_none() && let Some(refused) = too_far_ahead(zurich::midnight(to + 1), now) {
         return Err(refused);
     }
-    let today = zurich::format_date(zurich::local_day(unix_now()));
+    let today = zurich::format_date(zurich::local_day(now));
     let Some(store) = &state.store else {
         return Ok(Json(json!({ "active": false, "reason": inactive_reason(&state), "today": today })));
     };
-    let report = store
-        .energy_report(from, to, step, unix_now(), state.operating().timing(), &enabled_circuits(&state))
-        .await
-        .map_err(|e| ApiError::internal(e.to_string()))?;
+    let timing = state.operating().timing();
+    let circuits = enabled_circuits(&state);
+    let report = match interval {
+        Some(window) => store.energy_report_window(window, step, now, timing, &circuits).await,
+        None => store.energy_report(from, to, step, now, timing, &circuits).await,
+    }.map_err(|e| ApiError::internal(e.to_string()))?;
     Ok(Json(json!({ "active": true, "report": report, "recalculating": recalculating(&state), "today": today })))
 }

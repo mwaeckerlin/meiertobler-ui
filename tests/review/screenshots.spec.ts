@@ -204,12 +204,12 @@ async function withEnd (page: Page, shot: Shot, state: string, fullPage: boolean
 }
 
 const chartTitled = (page: Page, title: string): Locator =>
-  page.locator('figure.chart').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
+  page.locator('.slot[data-plot]').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
 
 /** temperatures.png, heating-curve.png and compressor.png from the Overview, with the range chosen before restored afterwards. */
 async function readmeOverview (page: Page): Promise<void> {
-  await page.locator('[data-card="chart:circuit:1/1"] figure.line-chart').screenshot({ path: `${readmeDirectory}/temperatures.png` })
-  await page.locator('[data-card="chart:curve:1/1"] figure.chart').screenshot({ path: `${readmeDirectory}/heating-curve.png` })
+  await page.locator('.slot[data-card="chart:circuit:1/1"]').screenshot({ path: `${readmeDirectory}/temperatures.png` })
+  await page.locator('.slot[data-card="chart:curve:1/1"]').screenshot({ path: `${readmeDirectory}/heating-curve.png` })
   const chosen = ((await page.locator('fieldset.range button[aria-pressed="true"]').first().textContent()) ?? '').trim()
   expect(chosen, 'a range is chosen on the Overview').not.toBe('')
   await page.getByRole('button', { name: '7 Tage' }).click()
@@ -787,7 +787,6 @@ const toSettings = async (page: Page, all = false): Promise<void> => {
   await settingsReady(page)
 }
 const interval = (page: Page): Locator => settingField(page, 'RECORDER_INTERVAL').locator('input')
-const editBar = (page: Page): Locator => page.locator('.edit-bar')
 const exportPanel = (page: Page): Locator => page.locator('section.export')
 const exportChoice = (page: Page, area: string): Locator => exportPanel(page).locator(`[data-export-choice="${area}"]`)
 const toExport = async (page: Page): Promise<void> => {
@@ -888,11 +887,12 @@ const PAGE_STATES: PageState[] = [
     run: async (page, shot) => {
       await page.goto(`${base(variant)}/`)
       await cardsReady(page)
-      await page.getByRole('button', { name: 'Übersicht anpassen' }).click()
-      await expect(editBar(page)).toBeVisible()
-      await expect(page.locator('.board-cards[data-row="dashboard"] > .slot > [data-chart-grip]').first()).toBeVisible()
+      const card = page.locator('.slot[data-card="outdoor"]')
+      await card.locator('.card-heading [data-chart-menu]').click()
+      await expect(card.locator('.chart-config [data-board-action="configure"]')).toBeVisible()
+      await expect(card.locator('.card-heading [data-chart-grip]')).toBeVisible()
       await withEnd(page, shot, 'overview-customize', true)
-      await editBar(page).getByRole('button', { name: 'Fertig' }).click()
+      await page.keyboard.press('Escape')
     }
   },
   {
@@ -900,11 +900,12 @@ const PAGE_STATES: PageState[] = [
     run: async (page, shot) => {
       await page.goto(`${base(variant)}/`)
       await cardsReady(page)
-      await page.getByRole('button', { name: 'Übersicht anpassen' }).click()
       await page.route('**/api/view', (route) => route.request().method() === 'POST' ? route.fulfill({ status: 500, json: { code: 'internal', message: 'Testfehler' } }) : route.continue())
       const note = page.locator('.view-note[role="alert"]')
       try {
-        await page.locator('.board .slot .edit').getByRole('button', { name: /ausblenden/i }).first().click()
+        const card = page.locator('.slot[data-card="outdoor"]')
+        await card.locator('.card-heading [data-chart-menu]').click()
+        await card.locator('.chart-config [data-board-action="remove"]').click()
         await expect(note).toContainText('Deine Ansicht ist nicht gespeichert.')
         await withEnd(page, shot, 'overview-save-failed', true)
       } finally {
@@ -912,7 +913,6 @@ const PAGE_STATES: PageState[] = [
       }
       await note.getByRole('button', { name: 'Erneut versuchen' }).click()
       await expect(note).toHaveCount(0)
-      await editBar(page).getByRole('button', { name: 'Fertig' }).click()
       await resetView(page, variant)
     }
   },
@@ -1028,13 +1028,13 @@ const PAGE_STATES: PageState[] = [
     }
   },
   {
-    // the first visits of a user who chose no level: the service stores the view of a new user, then the overview counts the visit
     name: 'first-visit',
     run: async (page, shot) => {
       await resetView(page, variant)
       await page.goto(`${base(variant)}/`)
       await cardsReady(page)
-      await expect(page.locator('p.level-hint')).toContainText('Darstellung: Standard.')
+      await expect(page.locator('header.top .account-button')).toBeVisible()
+      await expect(page.getByRole('button', { name: /Weniger zeigen|Mehr zeigen/ })).toHaveCount(0)
       await withEnd(page, shot, 'first-visit', true)
     }
   },
@@ -1169,7 +1169,7 @@ const SEQUENCE_FRAMES = 20
 /**
  * The opening, a fault, its recovery, a failed card read with its recovery, and a resize across the switch of the header, each as frames
  * taken while it happens, every frame triggered by the event it shows and never by a clock:
- * - opening: the read of the stored view held, so the page stands at «Die Oberfläche startet …»;
+ * - opening: the stored view read is held while the branded startup screen is visible;
  *   released, the header as soon as it stands, the board as soon as its first card stands, then settled;
  * - fault: before it, the status as soon as it turns `error`, the banner as soon as it stands, then settled;
  * - recovery: the status as soon as it is `ok` again, the banner as soon as it left, then settled;
@@ -1191,7 +1191,7 @@ async function sequenceFrames (): Promise<void> {
       await route.continue()
     })
     await page.goto(`${base(variant)}/`, { waitUntil: 'commit' })
-    await expect(page.getByText('Die Oberfläche startet')).toBeVisible()
+    await expect(page.locator('#startup').getByRole('status')).toBeVisible()
     await step(page, shot, 'sequence-open-1-starting')
     release()
     await page.locator('header.top').waitFor()
@@ -1217,7 +1217,7 @@ async function sequenceFrames (): Promise<void> {
     await step(page, shot, 'sequence-recovery-2-banner-gone')
     await frame(page, shot, 'sequence-recovery-3-settled', false)
     // a failed read of a card, then its recovery: the outdoor temperature 1115 on the real read path
-    const outdoor = page.locator('section.board .slot[data-card="outdoor"] article.card')
+    const outdoor = page.locator('section.board .slot[data-card="outdoor"] .card.figure')
     await expect(outdoor).toHaveAttribute('data-state', 'ok', { timeout: 60_000 })
     await frame(page, shot, 'sequence-card-1-before', false)
     await fake('faults', 'POST', { kind: 'slow', path: '/datapoints/1115', method: 'GET' })

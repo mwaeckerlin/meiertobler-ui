@@ -305,7 +305,7 @@ mod tests {
         // each help, a part it stands on, the settings it links in every language, the read-only
         // datapoints of the same part it names (they stand as their name, without a link), and
         // whether it links «Raumtemperatur»
-        let actions: [(&str, Unit, &[u32], &[u32], bool); 53] = [
+        let actions: &[(&str, Unit, &[u32], &[u32], bool)] = &[
             ("help.circuit.1001", Unit::sub(1, 1), &[5201, 5202, 5203, 5204, 5222, 5223, 5225], &[], true),
             ("help.circuit.5003", Unit::sub(1, 1), &[5004], &[], false),
             ("help.circuit.5004", Unit::sub(1, 1), &[], &[5003], false),
@@ -331,8 +331,6 @@ mod tests {
             ("help.circuit.5256", Unit::sub(1, 1), &[5202, 5204], &[5257, 5258], true),
             ("help.circuit.5257", Unit::sub(1, 1), &[5202, 5204], &[5256, 5258], true),
             ("help.circuit.5258", Unit::sub(1, 1), &[5202, 5204], &[], true),
-            // the tile of a circuit on «Übersicht» names its two status rows and links the operating mode and «Raumtemperatur»
-            ("overview.circuit_help", Unit::sub(1, 1), &[5004], &[5003, 5005], true),
             ("help.heating_buffer.3106", Unit::sub(2, 1), &[], &[3191, 3192], false),
             ("help.heating_buffer.3191", Unit::sub(2, 1), &[3106], &[3192], false),
             ("help.hot_water.4191", Unit::sub(3, 1), &[], &[4192], false),
@@ -367,7 +365,7 @@ mod tests {
             ("help.controller.3002", Unit::Controller, &[3001], &[], false),
             ("help.controller.3003", Unit::Controller, &[3001], &[], false),
         ];
-        for (key, unit, links, names, temperature) in actions {
+        for &(key, unit, links, names, temperature) in actions {
             for lang in Lang::ALL {
                 let page = inlines(&table(lang)[key]).contains(&Inline::Page("temperature".into()));
                 assert_eq!(page, temperature, "{lang:?} {key}: the link to «Raumtemperatur»");
@@ -408,15 +406,8 @@ mod tests {
     /// the circuits. A help of a settings field has no part.
     fn help_hosts(key: &str) -> Vec<catalogue::Unit> {
         use catalogue::{Unit, UnitKind};
-        if key == "overview.circuit_help" {
-            return help_hosts("help.circuit.5003");
-        }
         if key == "help.pool_flow" { return help_hosts("help.circuit.1001"); }
         if key == "help.pool_return" { return help_hosts("help.circuit.1002"); }
-        // the help of the card «Stromnetz» names datapoints of the controller
-        if key == "help.overview.grid" {
-            return vec![Unit::Controller];
-        }
         let mut parts = key.split('.');
         let (Some("help"), Some(kind), Some(number), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
             return Vec::new();
@@ -449,7 +440,7 @@ mod tests {
         // a datapoint the part lacks would stand as its bare number, and a help without a part
         // (a settings field) has no part whose datapoints it could name
         let catalogue = Catalogue::embedded();
-        for key in table(Lang::De).keys().filter(|key| key.starts_with("help.") || key.as_str() == "overview.circuit_help") {
+        for key in table(Lang::De).keys().filter(|key| key.starts_with("help.")) {
             let tokens = |lang: Lang| {
                 let mut found: Vec<Inline> = inlines(&table(lang)[key]).into_iter().filter(|piece| !matches!(piece, Inline::Text(_))).collect();
                 found.sort_by_key(|piece| format!("{piece:?}"));
@@ -495,7 +486,7 @@ mod tests {
     #[test]
     fn every_help_text_has_a_block_and_no_empty_one() {
         for lang in Lang::ALL {
-            for (key, value) in table(lang).iter().filter(|(key, _)| key.starts_with("help.") || key.as_str() == "overview.circuit_help") {
+            for (key, value) in table(lang).iter().filter(|(key, _)| key.starts_with("help.")) {
                 let found = blocks(value);
                 assert!(!found.is_empty(), "{lang:?} {key} has no block");
                 for block in found {

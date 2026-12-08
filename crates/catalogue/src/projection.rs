@@ -282,7 +282,8 @@ fn fit(consumer: Consumer, hours: &[Observed], context: &Context) -> Model {
 
 /// The model of every heat pump consumer, fitted to `context.fit`.
 pub fn models(context: &Context) -> BTreeMap<Consumer, Model> {
-    let hours = observed(&context.fit);
+    let rows = crate::energy::allocate_recorded_candidates(&context.fit, Some(context));
+    let hours = observed(&rows);
     Consumer::HEAT_PUMP.into_iter().map(|c| (c, fit(c, &hours, context))).collect()
 }
 

@@ -78,7 +78,8 @@ pub(crate) fn checked(change: &ViewChange) -> Result<(Level, String), ApiError> 
 /// Checks the JSON-object layout shape shared by saved views and browser-preference exports.
 pub(crate) fn layout_shape(layout: &Value) -> Result<(), ApiError> {
     if layout.is_object() {
-        check_dashboard_order(layout)
+        check_dashboard_order(layout)?;
+        check_card_display(layout)
     } else {
         Err(ApiError::new(StatusCode::BAD_REQUEST, "view_bad_layout", "the overview must be a JSON object", json!({})))
     }
@@ -95,6 +96,36 @@ fn check_dashboard_order(layout: &Value) -> Result<(), ApiError> {
             if row == "dashboard" && (key.is_empty() || key.ends_with(':') || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_:/.".contains(&b)) || !seen.insert(key)) {
                 return Err(invalid());
             }
+        }
+    }
+    Ok(())
+}
+
+/// Value cards can refer to any supported unit, including one currently out of service.
+fn value_card(key: &str) -> bool {
+    let catalogue = catalogue::Catalogue::embedded();
+    let Some((kind, id)) = key.split_once(':') else { return matches!(key, "outdoor" | "hot_water" | "cost" | "grid") };
+    if kind == "value" {
+        return catalogue::graphs::Series::parse(id).is_some_and(|s| s.key() == id && catalogue.knows(s.unit) && catalogue.find(s.unit, s.id).is_some());
+    }
+    catalogue::Unit::parse(id).is_some_and(|u| u.key() == id && catalogue.knows(u) && matches!((kind, u.kind()),
+        ("pump", catalogue::UnitKind::HeatPump) | ("circuit", catalogue::UnitKind::Circuit)))
+}
+
+fn check_card_display(layout: &Value) -> Result<(), ApiError> {
+    for field in ["display", "daily_extrema"] {
+        let Some(entries) = layout.get(field) else { continue };
+        let invalid = || ApiError::new(StatusCode::BAD_REQUEST, "view_bad_layout",
+            format!("invalid dashboard preference in {field}"), json!({"field": field}));
+        for (card, value) in entries.as_object().ok_or_else(invalid)? {
+            let chart = card.strip_prefix("chart:").or_else(|| card.strip_prefix("custom:"))
+                .is_some_and(|id| !id.is_empty() && !id.ends_with(':')
+                    && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_:/.".contains(&b)));
+            let valid_value = match field {
+                "display" => matches!(value.as_str(), Some("values" | "history")),
+                _ => value.is_boolean(),
+            };
+            if !valid_value || (!chart && !value_card(card)) { return Err(invalid()); }
         }
     }
     Ok(())
@@ -117,7 +148,9 @@ pub(crate) fn checked_layout(layout: &Value) -> Result<String, ApiError> {
         let Some(changes) = layout.get(field) else { continue };
         let invalid = || ApiError::new(StatusCode::BAD_REQUEST, "view_bad_layout", format!("invalid chart configuration in {field}"), json!({"field":field}));
         for (card, change) in changes.as_object().ok_or_else(invalid)? {
-            if !(card.starts_with("custom:") || (field != "custom" && card.starts_with("chart:"))) || card.ends_with(':') {
+            let allowed = card.starts_with("custom:") || (field != "custom" && card.starts_with("chart:"))
+                || (matches!(field, "titles" | "chart_series") && value_card(card));
+            if !allowed || card.ends_with(':') {
                 return Err(invalid());
             }
             let valid = match field {
@@ -168,6 +201,24 @@ mod chart_layout_tests {
     use super::*;
 
     #[test]
+    fn f36_card_display_and_extrema_survive_profile_storage_and_export_validation() {
+        let layout = json!({
+            "display": {"outdoor": "history", "chart:outdoor": "values", "custom:1": "values"},
+            "daily_extrema": {"outdoor": false, "value:controller/1115": true, "custom:1": true}
+        });
+        let change = ViewChange { level: "standard".into(), layout: layout.clone() };
+        assert_eq!(serde_json::from_str::<Value>(&checked(&change).unwrap().1).unwrap(), layout);
+        for invalid in [
+            json!({"display": []}), json!({"display": {"outdoor":"plot"}}),
+            json!({"display":{"unknown":"values"}}), json!({"display":{"chart:":"history"}}),
+            json!({"daily_extrema":{"outdoor":"true"}}), json!({"daily_extrema":{"pump:1/1":true}}),
+        ] {
+            assert!(checked_layout(&invalid).is_err(), "{invalid}");
+            assert!(layout_shape(&invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
     fn local_view_scope_follows_the_device_and_the_signed_in_identity() {
         let first = browser_scope(1, "provider", "oidc:subject-a");
         assert_eq!(first, browser_scope(1, "provider", "oidc:subject-a"));
@@ -204,6 +255,20 @@ mod chart_layout_tests {
         let circuits = json!({"circuits":{"1/1":{"role":"house","name":"Altbau"},"1/2":{"role":"pool","name":"Becken"},"1/3":{"role":"building"}}});
         assert!(checked_layout(&circuits).is_ok());
         assert!(checked_layout(&json!({"unit_names":{"controller":"Regelung West","3/1":"Speicher West"}})).is_ok());
+    }
+
+    #[test]
+    fn dashboard_saves_titles_and_ordered_readings_on_value_cards() {
+        for card in ["outdoor", "hot_water", "cost", "grid", "pump:1007/1", "circuit:1/2", "value:controller/1115"] {
+            let layout = json!({"titles":{(card):"Meine Messwerte"}, "chart_series":{(card):["1/2/1001","controller/1115"]}});
+            assert_eq!(serde_json::from_str::<Value>(&checked_layout(&layout).unwrap()).unwrap(), layout);
+            assert!(checked_layout(&json!({"custom":{(card):["controller/1115"]}})).is_err());
+            assert!(checked_layout(&json!({"chart_groups":{(card):"power"}})).is_err());
+        }
+        for card in ["unknown", "value:x", "value:controller/999999", "circuit:1007/1", "pump:1/1", "circuit:1/99"] {
+            assert!(checked_layout(&json!({"titles":{(card):"Titel"}})).is_err());
+        }
+        assert!(checked_layout(&json!({"chart_series":{"outdoor":["controller/1115","controller/1115"]}})).is_err());
     }
 
     #[test]

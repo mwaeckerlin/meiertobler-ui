@@ -68,6 +68,7 @@ pub fn Popover(
     label: Signal<String>,
     closable: Signal<bool>,
     #[prop(optional)] top_layer: bool,
+    #[prop(optional)] hide_close_button: bool,
     #[prop(optional, into)] explicit_dismiss: Signal<bool>,
     children: Children,
 ) -> impl IntoView {
@@ -204,7 +205,7 @@ pub fn Popover(
     view! {
         <div class="popover" role="group" node_ref=panel popover=top_layer.then_some("manual") aria-label=move || label.get() hidden=move || !open.get()>
             <div class="popover-body" node_ref=body>{children()}</div>
-            <Show when=move || closable.get()>
+            <Show when=move || !hide_close_button && closable.get()>
                 <button type="button" class="popover-close" on:click=move |_| on_dismiss.run(())>
                     {move || t("ui.popover.close")}
                 </button>

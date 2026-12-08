@@ -1,7 +1,7 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import {
-  accountMenu, base, browserView, card, cardRows, chooseLanguage, chooseLevel, closeAccountMenu, csrf, entryOf, fake, login, loggedIn, navigation,
+  accountMenu, base, browserView, card, cardMenu, cardRows, chooseLanguage, chooseLevel, closeAccountMenu, csrf, entryOf, fake, login, loggedIn, navigation,
   openChartMenu, openChartTable, overviewReady, reset, resetView, settled, writeLevels, type Level, type Variant
 } from './stack'
 import { helpBlocks, helpParts } from './help'
@@ -26,7 +26,7 @@ const boardRows = (page: Page) => page.locator('.board-cards[data-row="dashboard
 const common = ['outdoor', 'hot_water', 'cost']
 const circuits = ['circuit:1/1', 'circuit:1/2']
 const chartKeys = ['chart:outdoor', 'chart:circuit:1/1', 'chart:circuit:1/2', 'chart:hot_water', 'chart:buffers', 'chart:power:1007/1', 'chart:cop:1007/1', 'chart:hours:1007/1', 'chart:cycles:1007/1', 'chart:curve:1/1', 'chart:curve:1/2', 'chart:timeline']
-const STANDARD = [{ cards: [...common, 'pump:1007/1', ...circuits, 'grid', ...chartKeys], sizes: [...Array(4).fill('s'), ...Array(3).fill('m'), ...chartKeys.map(() => 'm')] }]
+const STANDARD = [{ cards: [...common, 'pump:1007/1', ...circuits, 'grid', ...chartKeys], sizes: [...Array(7).fill('s'), ...chartKeys.map(() => 'm')] }]
 const BEGINNER = [{ cards: ['outdoor', ...circuits, 'hot_water', 'chart:outdoor', 'chart:circuit:1/1', 'chart:circuit:1/2', 'chart:hot_water', 'cost'] }]
 async function boardDrawn (page: Page, grids: number): Promise<void> {
   await overviewReady(page)
@@ -47,7 +47,7 @@ async function storedView (page: Page, variant: Variant): Promise<{ stored: bool
   return (await page.request.get(`${base(variant)}/api/view`)).json()
 }
 
-const lineChart = (page: Page, title: string): Locator => page.locator('figure.line-chart').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
+const lineChart = (page: Page, title: string): Locator => page.locator('.slot[data-plot]').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
 
 async function inSeries (chart: Locator, act: (list: Locator) => Promise<void>): Promise<void> {
   await openChartMenu(chart)
@@ -199,7 +199,7 @@ test('F27 a running grid command has a button beside the status, from the first 
   await expect(commands).toHaveText(/^EVU-Sperre bereits gemeldet: \d/)
   const plain = ((await commands.textContent()) ?? '').replace(/\s+/g, ' ').trim()
   await expect.poll(async () => (await cardRows(card(page, 'grid'))).find((r) => r.name === 'EVU-Sperre Status')).toEqual({ name: 'EVU-Sperre Status', value: 'Aktiviert', small: plain })
-  await expect(card(page, 'grid').locator('article.card.grid')).toHaveAttribute('data-state', 'info')
+  await expect(card(page, 'grid').locator('.card.grid')).toHaveAttribute('data-state', 'info')
   // the button opens the status panel at its group «Stromnetz»
   await commands.click()
   await expect(page.locator('header.top button.status')).toHaveAttribute('aria-expanded', 'true')
@@ -296,7 +296,6 @@ test('F28 F32 readings and charts share one persistent dashboard order', async (
   await page.reload()
   await boardDrawn(page, 1)
   expect((await boardRows(page))[0].cards).toEqual(expected)
-  await page.getByRole('button', { name: 'Übersicht anpassen' }).click()
   await card(page, 'grid').locator('[data-chart-grip]').press('ArrowLeft')
   await expect.poll(async () => (await storedView(page, 'postgres')).layout?.order?.dashboard).toEqual(STANDARD[0].cards)
 })
@@ -305,26 +304,34 @@ test('F28 the overview shows the rows and cards of the level Standard in their d
   await loggedIn(page, 'live')
   await boardDrawn(page, STANDARD.length)
   expect(await boardRows(page)).toEqual(STANDARD)
-  await expect(page.locator('section.board')).toHaveAttribute('data-editing', 'false')
-  await expect(page.locator('.page-head button.customize')).toHaveText('Übersicht anpassen')
-  await expect(page.locator('.page-head button.customize')).toHaveAttribute('aria-pressed', 'false')
+  await expect(page.locator('.page-head button.customize')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Kachel hinzufügen', exact: true })).toBeVisible()
   await expect(page.locator('.edit-bar')).toHaveCount(0)
   await expect(page.locator('.slot[data-new]')).toHaveCount(0)
   // Current readings show their units. The circuit links to its adjustable temperature.
-  await expect(card(page, 'outdoor').locator('article.card.figure h3')).toHaveText('Aussentemperatur')
-  await expect(card(page, 'hot_water').locator('article.card.figure h3')).toHaveText('Warmwasser')
+  await expect(card(page, 'outdoor').locator('.card-heading h3')).toHaveText('Aussentemperatur')
+  await expect(card(page, 'hot_water').locator('.card-heading h3')).toHaveText('Warmwasser')
   await expect(card(page, 'hot_water').locator('p.value')).toContainText('°C')
   await expect(card(page, 'hot_water').locator('p.context')).toHaveCount(0)
-  await expect(card(page, 'cost').locator('article.card.figure h3')).toHaveText('Energiekosten heute')
+  await expect(card(page, 'cost').locator('.card-heading h3')).toHaveText('Energiekosten heute')
   await expect(card(page, 'circuit:1/1').locator('p.actions a')).toHaveText('Raumtemperatur anpassen')
   await expect(card(page, 'grid').locator('dt')).toHaveText(['EVU-Sperre Status', 'Smart Grid Status'])
 })
 
-test('F28 outdoor temperature shows the period and both measured extremes, including aggregated readings', async ({ page }) => {
-  await page.route(url => url.pathname === '/api/history' && (url.searchParams.get('series') ?? '').split(',').includes('controller/1115'), async route => {
-    const t = Number(new URL(route.request().url()).searchParams.get('to')) - 900
+test('F28 outdoor temperature keeps the last 24 hours of extrema when a chart shows seven days', async ({ page }) => {
+  const day = 86_400
+  const outdoorHistory = (url: URL) => url.pathname === '/api/history' &&
+    (url.searchParams.get('series') ?? '').split(',').includes('controller/1115')
+  await page.route(outdoorHistory, async route => {
+    const query = new URL(route.request().url()).searchParams
+    const from = Number(query.get('from'))
+    const to = Number(query.get('to'))
+    const samples = [
+      { t: to - 3 * day, v: 5, min: -7.2, max: 11.5 },
+      { t: to - 900, v: -1.4, min: -1.6, max: -1.3 }
+    ].filter(sample => sample.t >= from)
     await route.fulfill({ json: { active: true, resolution: 'aggregate', series: {
-      'controller/1115': [{ t, v: -1.4, min: -1.6, max: -1.3 }]
+      'controller/1115': samples
     } } })
   })
   await loggedIn(page, 'postgres')
@@ -332,9 +339,15 @@ test('F28 outdoor temperature shows the period and both measured extremes, inclu
   await expect(outdoor.locator('.temperature-range .period')).toHaveText('24 h')
   await expect(outdoor.locator('.temperature-range dd')).toHaveText(['-1.6 °C', '-1.3 °C'])
   await expect(outdoor.locator('.temperature-range dt')).toHaveText(['↓Min.', '↑Max.'])
-  await expect(outdoor.locator('header button')).toHaveCount(0)
+  await expect(outdoor.locator('.card-heading [data-chart-menu]')).toHaveAttribute('aria-expanded', 'false')
+  const weekLoaded = page.waitForResponse(response => {
+    const url = new URL(response.url())
+    return outdoorHistory(url) && Number(url.searchParams.get('to')) - Number(url.searchParams.get('from')) >= 6 * day
+  })
   await page.getByRole('button', { name: '7 Tage', exact: true }).click()
-  await expect(outdoor.locator('.temperature-range .period')).toHaveText('7 Tage')
+  await weekLoaded
+  await expect(outdoor.locator('.temperature-range .period')).toHaveText('24 h')
+  await expect(outdoor.locator('.temperature-range dd')).toHaveText(['-1.6 °C', '-1.3 °C'])
 })
 
 test('F28 releasing the grip after a viewport resize uses the last visibly marked tile', async ({ page }) => {
@@ -427,8 +440,8 @@ test('F28 a chart can be renamed, dragged next to another chart and moved back b
   await boardDrawn(page, STANDARD.length)
   const source = card(page, 'chart:outdoor')
   const target = card(page, 'chart:power:1007/1')
-  const title = source.locator('[data-board-action="rename"]')
-  await title.click()
+  const title = source.getByRole('heading')
+  await source.locator('.card-heading [data-board-action="rename"]').click()
   const input = source.locator('[data-chart-title-input]')
   await input.fill('Meine Messwerte')
   await input.press('Enter')
@@ -481,42 +494,34 @@ test('F28 a chart can be renamed, dragged next to another chart and moved back b
   }
 })
 
-test('F28 a card is moved, hidden, shown again, sized, added and an own chart made; the stored arrangement stays after a reload', async ({ page }) => {
+test('F28 cards can be moved, removed and restored, and added readings and charts survive a reload', async ({ page }) => {
   await loggedIn(page, 'postgres')
   await resetView(page, 'postgres')
   await page.reload()
   await boardDrawn(page, STANDARD.length)
-  await page.locator('.page-head button.customize').click()
-  await expect(page.locator('.page-head button.customize')).toHaveAttribute('aria-pressed', 'true')
-  await expect(page.locator('section.board')).toHaveAttribute('data-editing', 'true')
-  const bar = page.locator('.edit-bar')
-  await expect(bar.locator(':scope > p')).toHaveCount(0)
-  await expect(bar.locator(':scope > button')).toHaveText(['Standard wiederherstellen', 'Fertig'])
   // Readings and charts use the same handle, including keyboard movement.
-  const tools = (key: string): Locator => card(page, key).locator('div.edit')
-  const hide = tools('outdoor').getByRole('button', { name: 'Ausblenden' })
-  await expect(hide).toHaveText('')
-  await expect(hide.locator('svg')).toBeVisible()
-  await expect(tools('outdoor').locator('label.size > span')).toHaveText('Grösse')
-  await expect(tools('outdoor').locator('select option')).toHaveText(['Klein', 'Mittel', 'Ganze Breite'])
-  await expect(tools('outdoor').locator('select')).toHaveValue('s')
-  await expect(tools('grid').locator('select')).toHaveValue('m')
+  const tools = (key: string) => cardMenu(card(page, key))
+  await expect((await tools('outdoor')).locator('[data-board-action="remove"]')).toBeVisible()
+  await expect((await tools('outdoor')).getByRole('combobox', { name: 'Grösse' })).toHaveCount(0)
+  await page.keyboard.press('Escape')
   // move: hot water to the front
   await card(page, 'hot_water').locator('[data-chart-grip]').press('ArrowLeft')
   await expect.poll(async () => (await keysOf(page))[0].cards).toEqual(['hot_water', 'outdoor', ...STANDARD[0].cards.slice(2)])
   // Restore a hidden tile from the same catalogue used to add other tiles.
-  await tools('cost').getByRole('button', { name: 'Ausblenden' }).click()
+  const currentAmount = card(page, 'cost').locator('.card-body p.value')
+  await expect(currentAmount).toContainText(/CHF|kWh/)
+  const energyTitle = (await currentAmount.innerText()).includes('kWh') ? 'Stromverbrauch heute' : 'Energiekosten heute'
+  await expect(card(page, 'cost').getByRole('heading')).toHaveText(energyTitle)
+  await (await tools('cost')).locator('[data-board-action="remove"]').click()
   await expect(card(page, 'cost')).toHaveCount(0)
   const picker = await availableTiles(page)
-  await expect(picker.locator('option[value="cost"]')).toHaveText('Energiekosten')
+  await expect(picker.locator('option[value="cost"]')).toHaveText(energyTitle)
   await picker.selectOption('cost')
   await page.getByRole('dialog').getByRole('button', { name: 'Hinzufügen' }).click()
   await expect(card(page, 'cost')).toHaveCount(1)
-  await tools('cost').getByRole('button', { name: 'Ausblenden' }).click()
+  await (await tools('cost')).locator('[data-board-action="remove"]').click()
   await expect(card(page, 'cost')).toHaveCount(0)
-  // size: the card «Stromnetz» over the whole width
-  await tools('grid').locator('select').selectOption({ label: 'Ganze Breite' })
-  await expect(card(page, 'grid')).toHaveAttribute('data-size', 'l')
+  await expect(card(page, 'grid')).toHaveAttribute('data-size', 's')
   // add a value card: the return temperature of circuit 50; the list names the part of each value
   await page.getByRole('button', { name: 'Kachel hinzufügen', exact: true }).click()
   const add = page.getByRole('dialog')
@@ -528,7 +533,7 @@ test('F28 a card is moved, hidden, shown again, sized, added and an own chart ma
   await readings.selectOption('value:1/1/1002')
   await add.getByRole('button', { name: 'Hinzufügen' }).click()
   await expect(card(page, 'value:1/1/1002')).toHaveCount(1)
-  await expect(card(page, 'value:1/1/1002').locator('article.card.figure h3')).toHaveText('Rücklauftemperatur IST')
+  await expect(card(page, 'value:1/1/1002').locator('.card-heading h3')).toHaveText('Rücklauftemperatur IST')
   const originalSize = page.viewportSize()!
   await page.setViewportSize({ width: 568, height: 320 })
   await page.locator('button[data-board-action="add"]').click()
@@ -539,6 +544,7 @@ test('F28 a card is moved, hidden, shown again, sized, added and an own chart ma
   const create = dialog.getByRole('button', { name: 'Grafik hinzufügen' })
   await expect(create).toBeDisabled()
   await dialog.getByRole('textbox', { name: 'Titel' }).fill('Vorlauf der beiden Heizkreise')
+  await dialog.locator('[data-series-group="1/1"] button[aria-expanded]').click()
   await option('Vorlauftemperatur IST', '50 FBH Haus').check()
   const search = dialog.getByRole('searchbox')
   await search.fill('radiatoren')
@@ -556,14 +562,12 @@ test('F28 a card is moved, hidden, shown again, sized, added and an own chart ma
   await expect(card(page, 'custom:1')).toHaveCount(1)
   await expect(page.locator('.board-cards[data-row="dashboard"] [data-card="custom:1"]')).toBeVisible()
   await expect.poll(async () => (await storedView(page, 'postgres')).layout?.custom?.['custom:1']).toEqual(['1/1/1001', '1/2/1001'])
-  await bar.getByRole('button', { name: 'Fertig' }).click()
-  await expect(page.locator('section.board')).toHaveAttribute('data-editing', 'false')
   await expect(page.locator('.edit-bar')).toHaveCount(0)
   const stored = await storedView(page, 'postgres')
   expect(stored.stored).toBe(true)
   expect(stored.layout?.order?.dashboard).toEqual(['hot_water', 'outdoor', ...STANDARD[0].cards.slice(2)])
   expect(stored.layout?.hidden).toEqual(['cost'])
-  expect(stored.layout?.size).toEqual({ grid: 'full' })
+  expect(stored.layout?.size ?? {}).toEqual({})
   expect(stored.layout?.added).toEqual(['value:1/1/1002', 'custom:1'])
   expect(stored.layout?.custom).toEqual({ 'custom:1': ['1/1/1001', '1/2/1001'] })
   // the reload reads the stored arrangement: order, hidden card, size, added value and the own chart with its two lines
@@ -571,8 +575,8 @@ test('F28 a card is moved, hidden, shown again, sized, added and an own chart ma
   await boardDrawn(page, STANDARD.length)
   const rows = await boardRows(page)
   expect(rows[0].cards).toEqual(['hot_water', 'outdoor', ...STANDARD[0].cards.slice(3), 'value:1/1/1002', 'custom:1'])
-  expect(rows[0].sizes[rows[0].cards.indexOf('grid')]).toBe('l')
-  const own = card(page, 'custom:1').locator('figure.line-chart')
+  expect(rows[0].sizes[rows[0].cards.indexOf('grid')]).toBe('s')
+  const own = card(page, 'custom:1')
   await expect(own.locator('h3')).toHaveText('Vorlauf der beiden Heizkreise')
   await openChartMenu(own)
   await expect(own.locator('label.series-row')).toHaveCount(2)
@@ -582,23 +586,22 @@ test('F28 a card is moved, hidden, shown again, sized, added and an own chart ma
   await expect(page.locator('.slot[data-new]')).toHaveCount(0)
 })
 
-test('F28 closing the card editor preserves every personal change made in this browser', async ({ page }) => {
+test('F28 card menus preserve personal names and hidden readings after reload', async ({ page }) => {
   await loggedIn(page, 'live')
   await boardDrawn(page, STANDARD.length)
-  await page.locator('.page-head button.customize').click()
-  await card(page, 'outdoor').locator('div.edit').getByRole('button', { name: 'Ausblenden' }).click()
-  await card(page, 'grid').locator('div.edit select').selectOption('l')
+  await (await cardMenu(card(page, 'outdoor'))).locator('[data-board-action="remove"]').click()
+  const grid = card(page, 'grid')
+  await grid.locator('.card-heading [data-board-action="rename"]').click()
+  await grid.locator('[data-chart-title-input]').fill('Stromversorgung')
+  await grid.locator('[data-chart-title-input]').press('Enter')
   await expect(card(page, 'outdoor')).toHaveCount(0)
-  await expect.poll(async () => (await browserView(page))?.layout?.size).toEqual({ grid: 'full' })
-  await page.locator('.edit-bar').getByRole('button', { name: 'Fertig' }).click()
-  await expect(page.locator('section.board')).toHaveAttribute('data-editing', 'false')
+  await expect.poll(async () => (await browserView(page))?.layout?.titles?.grid).toBe('Stromversorgung')
   await page.reload()
   await boardDrawn(page, STANDARD.length)
   await expect(card(page, 'outdoor')).toHaveCount(0)
-  await page.locator('.page-head button.customize').click()
   await expect((await availableTiles(page)).locator('option[value="outdoor"]')).toHaveText('Aussentemperatur')
   await page.keyboard.press('Escape')
-  await expect(card(page, 'grid').locator('div.edit select')).toHaveValue('l')
+  await expect(grid.getByRole('heading')).toHaveText('Stromversorgung')
 })
 
 test('F28 automatic saving reports its failure, and a retry stores the same arrangement', async ({ page }) => {
@@ -611,34 +614,27 @@ test('F28 automatic saving reports its failure, and a retry stores the same arra
     if (route.request().method() === 'POST') await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ code: 'internal', message: 'the database does not answer', params: {} }) })
     else await route.continue()
   })
-  await page.locator('.page-head button.customize').click()
-  await card(page, 'outdoor').locator('div.edit').getByRole('button', { name: 'Ausblenden' }).click()
-  const bar = page.locator('.edit-bar')
+  await (await cardMenu(card(page, 'outdoor'))).locator('[data-board-action="remove"]').click()
   const failure = page.locator('p.view-note[role="alert"]')
   await expect(failure).toContainText('Deine Ansicht ist nicht gespeichert.')
   await expect(card(page, 'outdoor')).toHaveCount(0)
-  await expect(page.locator('section.board')).toHaveAttribute('data-editing', 'true')
   expect((await storedView(page, 'postgres')).layout?.hidden ?? []).toEqual([])
   await page.unroute('**/api/view')
   await page.getByRole('button', { name: 'Erneut versuchen' }).click()
   await expect.poll(async () => (await storedView(page, 'postgres')).layout?.hidden).toEqual(['outdoor'])
   await expect(failure).toHaveCount(0)
-  await bar.getByRole('button', { name: 'Fertig' }).click()
   await expect(card(page, 'outdoor')).toHaveCount(0)
   expect((await storedView(page, 'postgres')).layout?.hidden).toEqual(['outdoor'])
 })
 
-test('F28 «Standard wiederherstellen» asks in place, and the settings count the own changes, open the arrangement and reset it', async ({ page }) => {
+test('F28 the add dialog and the settings let the user restore or keep the personal dashboard', async ({ page }) => {
   await loggedIn(page, 'live')
   await boardDrawn(page, STANDARD.length)
-  await page.locator('.page-head button.customize').click()
-  await card(page, 'outdoor').locator('div.edit').getByRole('button', { name: 'Ausblenden' }).click()
-  await page.locator('.edit-bar').getByRole('button', { name: 'Fertig' }).click()
-  await expect(page.locator('section.board')).toHaveAttribute('data-editing', 'false')
+  await (await cardMenu(card(page, 'outdoor'))).locator('[data-board-action="remove"]').click()
   await expect(card(page, 'outdoor')).toHaveCount(0)
   // Cancelling the reset keeps the saved personal layout.
-  await page.locator('.page-head button.customize').click()
-  const bar = page.locator('.edit-bar')
+  await page.getByRole('button', { name: 'Kachel hinzufügen', exact: true }).click()
+  const bar = page.getByRole('dialog')
   await bar.getByRole('button', { name: 'Standard wiederherstellen' }).click()
   const question = bar.locator('.confirm[role="alertdialog"]')
   await expect(question).toContainText('Die eigene Anordnung durch die Vorgabe für Standard ersetzen?')
@@ -650,28 +646,28 @@ test('F28 «Standard wiederherstellen» asks in place, and the settings count th
   await bar.locator('.confirm[role="alertdialog"]').getByRole('button', { name: 'Ersetzen' }).click()
   await expect(card(page, 'outdoor')).toHaveCount(1)
   await expect.poll(async () => (await browserView(page))?.layout?.hidden ?? []).toEqual([])
-  await card(page, 'outdoor').locator('div.edit').getByRole('button', { name: 'Ausblenden' }).click()
-  await bar.getByRole('button', { name: 'Fertig' }).click()
+  if (await bar.isVisible()) await page.keyboard.press('Escape')
+  await (await cardMenu(card(page, 'outdoor'))).locator('[data-board-action="remove"]').click()
   await page.goto(`${base('live')}/settings`)
   const group = page.locator('.view-settings section').filter({ has: page.getByRole('heading', { level: 2, name: 'Übersicht' }) })
-  await expect(group.locator('p').first()).toHaveText('Eigene Anpassungen: 1')
+  await expect(group).not.toContainText('Eigene Anpassungen')
   await expect(page.locator('.view-settings section').filter({ has: page.getByRole('heading', { level: 2, name: 'Darstellung' }) }).locator('p')).toHaveText('Diese Darstellung gilt nur in diesem Browser.')
-  const open = group.getByRole('link', { name: 'Übersicht anpassen' })
-  await expect(open).toHaveAttribute('href', /\/#customize$/)
+  const open = group.getByRole('link', { name: 'Kachel hinzufügen' })
+  await expect(open).toHaveAttribute('href', /\/#add$/)
   await open.click()
-  await expect(page.locator('section.board')).toHaveAttribute('data-editing', 'true')
-  await expect((await availableTiles(page)).locator('option[value="outdoor"]')).toHaveText('Aussentemperatur')
+  const add = page.getByRole('dialog')
+  await add.getByRole('button', { name: 'Messwerte und Vorlagen' }).click()
+  await expect(add.locator('option[value="outdoor"]')).toHaveText('Aussentemperatur')
   await page.keyboard.press('Escape')
-  await page.locator('.edit-bar').getByRole('button', { name: 'Fertig', exact: true }).click()
   await page.goto(`${base('live')}/settings`)
   await group.getByRole('button', { name: 'Standard wiederherstellen' }).click()
   const resetQuestion = group.getByRole('alertdialog')
   await expect(resetQuestion).toBeVisible()
   await resetQuestion.getByRole('button', { name: 'Abbrechen' }).click()
-  await expect(group.locator('p').first()).toHaveText('Eigene Anpassungen: 1')
+  await expect.poll(async () => (await browserView(page))?.layout?.hidden).toEqual(['outdoor'])
   await group.getByRole('button', { name: 'Standard wiederherstellen' }).click()
   await resetQuestion.getByRole('button', { name: 'Ersetzen' }).click()
-  await expect(group.locator('p').first()).toHaveText('Eigene Anpassungen: 0')
+  await expect.poll(async () => (await browserView(page))?.layout?.hidden ?? []).toEqual([])
   await page.goto(base('live'))
   await boardDrawn(page, STANDARD.length)
   expect(await boardRows(page)).toEqual(STANDARD)
@@ -682,16 +678,15 @@ test('F28 without a database the arrangement holds in this browser, and the page
   await boardDrawn(page, STANDARD.length)
   let stores = 0
   page.on('request', (request) => { if (new URL(request.url()).pathname === '/api/view' && request.method() === 'POST') stores++ })
-  await page.locator('.page-head button.customize').click()
-  await expect(page.locator('.edit-bar > p')).toHaveCount(0)
-  await card(page, 'grid').locator('div.edit select').selectOption('l')
-  await page.locator('.edit-bar').getByRole('button', { name: 'Fertig' }).click()
-  await expect(page.locator('section.board')).toHaveAttribute('data-editing', 'false')
+  const grid = card(page, 'grid')
+  await grid.locator('.card-heading [data-board-action="rename"]').click()
+  await grid.locator('[data-chart-title-input]').fill('Stromnetz zu Hause')
+  await grid.locator('[data-chart-title-input]').press('Enter')
   expect(stores, 'nothing is sent to the service').toBe(0)
-  expect((await browserView(page))?.layout?.size).toEqual({ grid: 'full' })
+  expect((await browserView(page))?.layout?.titles?.grid).toBe('Stromnetz zu Hause')
   await page.reload()
   await boardDrawn(page, STANDARD.length)
-  await expect(card(page, 'grid')).toHaveAttribute('data-size', 'l')
+  await expect(grid.getByRole('heading')).toHaveText('Stromnetz zu Hause')
   // the service of this variant keeps no view and refuses to store one
   const view = await storedView(page, 'live')
   expect([view.stored, view.user, view.level, view.layout]).toEqual([false, 'installer', null, null])
@@ -801,37 +796,28 @@ test('F29 beginners see outdoor, each active circuit flow and hot water as curre
   expect(await keysOf(page)).toEqual(STANDARD.map(({ cards }) => ({ cards })))
   await expect(lineChart(page, 'Aussen und Wärmepumpe').locator('[data-chart-menu]')).toHaveAttribute('aria-expanded', 'false')
   // a value card of a part not in use is a choice at «Profi» only
-  await page.locator('.page-head button.customize').click()
   await page.getByRole('button', { name: 'Kachel hinzufügen', exact: true }).click()
   await page.getByRole('button', { name: 'Messwerte und Vorlagen' }).click()
   await expect(page.getByRole('dialog').locator('option[value^="value:1/3/"]').first()).toBeAttached()
 })
 
-test('F29 the first five visits of a user who chose no level offer the other two levels', async ({ page }) => {
+test('F29 the first overview opens directly on the user’s cards', async ({ page }) => {
   await loggedIn(page, 'live')
-  const hint = page.locator('p.level-hint')
-  for (let visit = 1; visit <= 5; visit++) {
-    if (visit > 1) await page.reload()
-    await overviewReady(page)
-    await expect(hint, `visit ${visit}`).toHaveAttribute('aria-label', 'Darstellung')
-    await expect(hint.getByRole('button')).toHaveText(['Weniger zeigen: Einsteiger', 'Mehr zeigen: Profi'])
-  }
-  // the sixth visit: no line
+  await overviewReady(page)
+  const redundant = page.getByRole('button', { name: /Weniger zeigen|Mehr zeigen/ })
+  await expect(redundant).toHaveCount(0)
   await page.reload()
   await overviewReady(page)
-  await expect(hint).toHaveCount(0)
+  await expect(redundant).toHaveCount(0)
 })
 
-test('F29 a choice in the line of the first visits chooses the level, and the line leaves', async ({ page }) => {
+test('F29 a level chosen from the account menu persists after reload', async ({ page }) => {
   await loggedIn(page, 'live')
   await overviewReady(page)
-  const hint = page.locator('p.level-hint')
-  await hint.getByRole('button', { name: 'Mehr zeigen: Profi' }).click()
+  await chooseLevel(page, 'expert')
   await expect(page.locator('header.top .account-button')).toHaveText('installer · Profi')
-  await expect(hint).toHaveCount(0)
   await page.reload()
   await overviewReady(page)
-  await expect(hint).toHaveCount(0)
   await expect(page.locator('header.top .account-button')).toHaveText('installer · Profi')
 })
 
@@ -855,6 +841,7 @@ test('F29 a setting above the level names the level that changes it on «Bearbei
         // the text a user sees in the cell of the value: a tip that only hover or focus shows is not part of it
         note: /änderbar|wechseln|Verlauf|Keine Änderung/.test((tr.querySelector('td.value') as HTMLElement | null)?.innerText ?? ''),
         address: tr.querySelector('th .address')?.textContent ?? null,
+        displayedId: tr.querySelector('th .id')?.textContent ?? null,
         raw: tr.querySelector('.raw')?.textContent ?? null
       })))
       expect(rows.length, `${path} at ${level}`).toBeGreaterThan(0)
@@ -870,10 +857,11 @@ test('F29 a setting above the level names the level that changes it on «Bearbei
           expect([row.editable, row.tip], `${where}: changed from ${needed}`).toEqual(['false', `Ab Stufe ${names[needed]} änderbar.`])
         }
         if (level === 'expert') {
+          expect(row.displayedId, `${where}: the numeric identifier`).toBe(String(row.id))
           expect(row.address, `${where}: the address of the datapoint`).toBe(entryOf(unit, row.id).path)
           expect(row.raw, `${where}: the raw value`).toMatch(/^Rohwert: \S/)
         } else {
-          expect([row.address, row.raw], `${where}: no address and no raw value`).toEqual([null, null])
+          expect([row.displayedId, row.address, row.raw], `${where}: technical details`).toEqual([null, null, null])
         }
       }
     }
@@ -1011,6 +999,21 @@ test('F20 F33 language and level change immediately from settings and from the a
   await closeAccountMenu(page)
   await expect(language).toHaveValue('de')
   await expect(level('standard')).toBeChecked()
+  await page.goto(base('live'))
+  const card = page.locator('.slot[data-card="outdoor"]')
+  const cardMenu = card.locator('[data-chart-menu]')
+  await cardMenu.click()
+  await expect(card.locator('[data-chart-table]')).toHaveText('Tabelle')
+  await cardMenu.click()
+  menu = await accountMenu(page)
+  await menu.locator('select[name="language-menu"]').selectOption('en')
+  await closeAccountMenu(page)
+  await cardMenu.click()
+  await expect(card.locator('[data-chart-table]')).toHaveText('Table')
+  await expect(card.locator('[data-board-action="configure"]')).toHaveText('Edit')
+  await expect(card.locator('[data-board-action="remove"]')).toHaveText('Remove')
+  await card.locator('[data-chart-table]').click()
+  await expect(card.locator('[data-chart-series]')).toHaveText('Card menu')
 })
 
 // F30 chart labels and folding
@@ -1021,7 +1024,7 @@ for (const width of [1280, 400]) {
     await loggedIn(page, 'live')
     await boardDrawn(page, STANDARD.length)
     await expect(lineChart(page, 'Aussen und Wärmepumpe').locator('path.series[d*="L"]').first()).toBeAttached({ timeout: 60_000 })
-    const charts = page.locator('section.board figure.line-chart:has(svg[data-drawing])')
+    const charts = page.locator('section.board .slot[data-plot]:has(figure.line-chart svg[data-drawing])')
     expect(await charts.count()).toBeGreaterThanOrEqual(7)
     for (const chart of await charts.all()) {
       const series = await chart.locator('svg path.series[data-series]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-series')!))
@@ -1338,7 +1341,7 @@ test('F30 a chart menu keeps an explicit keyboard focus choice made before its n
   await page.setViewportSize({ width: 1280, height: 900 })
   await loggedIn(page, 'postgres')
   const tile = card(page, 'chart:circuit:1/1')
-  const chart = tile.locator('figure.line-chart')
+  const chart = tile
   await expect(chart.locator('.chart-ends li').first()).toBeVisible()
   await openChartTable(chart)
   const back = chart.locator('[data-chart-series]')
@@ -1367,7 +1370,7 @@ test('F30 a live reading keeps the focused table button ready for the next key a
   await loggedIn(page, 'live')
   await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
   const tile = card(page, 'chart:circuit:1/1')
-  const chart = tile.locator('figure.line-chart')
+  const chart = tile
   await expect(chart.locator('.chart-ends li').first()).toBeVisible()
   await openChartMenu(chart)
   const showTable = chart.locator('[data-chart-table]')
@@ -1639,16 +1642,28 @@ test('F32 the 1720px dashboard keeps legacy small tiles and their loading labels
   }
   try {
     await page.goto(base('postgres'))
-    await expect(card(page, 'outdoor').locator('article')).toHaveAttribute('data-state', 'ok')
-    await expect(card(page, 'pump:1007/1').locator('article')).toHaveAttribute('data-state', 'loading')
+    await expect(card(page, 'outdoor').locator('.card-body > .card')).toHaveAttribute('data-state', 'ok')
+    await expect(card(page, 'pump:1007/1').locator('.card-body > .card')).toHaveAttribute('data-state', 'loading')
     const pump = card(page, 'pump:1007/1')
     await expect(pump.getByRole('img', { name: 'wird gelesen …' }).first()).toHaveText('…')
     await expect(pump).not.toContainText('wird gelesen')
     await measure('loading')
   } finally { resume() }
-  await expect(card(page, 'pump:1007/1').locator('article')).toHaveAttribute('data-state', 'ok')
-  await expect(card(page, 'circuit:1/1').locator('article')).not.toHaveAttribute('data-state', 'loading')
+  await expect(card(page, 'pump:1007/1').locator('.card-body > .card')).toHaveAttribute('data-state', 'ok')
+  await expect(card(page, 'circuit:1/1').locator('.card-body > .card')).not.toHaveAttribute('data-state', 'loading')
   await measure('loaded')
+  await page.setViewportSize({ width: 320, height: 800 })
+  await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
+  const pool = card(page, 'circuit:1/1')
+  const adjust = pool.getByRole('link', { name: 'Schwimmbadtemperatur einstellen' })
+  await expect(adjust).toBeVisible()
+  const fits = await adjust.evaluate(link => {
+    const tile = link.closest('.slot')!.getBoundingClientRect()
+    const text = document.createRange()
+    text.selectNodeContents(link)
+    return Array.from(text.getClientRects()).every(r => r.left >= tile.left - 1 && r.right <= tile.right + 1)
+  })
+  expect(fits, 'the whole pool adjustment link stays in its tile at twice the phone text size').toBe(true)
 })
 
 test('F28 F30 a chart stays in its tile when it is moved after changing its visible curves', async ({ page }) => {
@@ -1658,7 +1673,7 @@ test('F28 F30 a chart stays in its tile when it is moved after changing its visi
   const slots = board.locator(':scope > .slot')
   const key = 'chart:circuit:1/1'
   const tile = board.locator(`.slot[data-card="${key}"]`)
-  const chart = tile.locator('figure.line-chart')
+  const chart = tile
   const inspector = chart.locator('[data-inspector]')
   await inspector.press('Home')
   await expect(chart.locator('.live-legend time')).toBeVisible()
@@ -1671,7 +1686,6 @@ test('F28 F30 a chart stays in its tile when it is moved after changing its visi
   await openChartMenu(chart)
   await checkbox.setChecked(initial)
   await page.keyboard.press('Escape')
-  await page.locator('.page-head button.customize').click()
   const position = await slots.evaluateAll((items, card) => items.findIndex(item => item.getAttribute('data-card') === card), key)
   expect(position).toBeGreaterThan(1)
   for (let i = position; i > 1; --i) {
@@ -1679,7 +1693,7 @@ test('F28 F30 a chart stays in its tile when it is moved after changing its visi
     await expect(slots.nth(i - 1)).toHaveAttribute('data-card', key)
   }
   await expect.poll(() => slots.evaluateAll(items => items.flatMap(item => {
-    const frame = item.querySelector(':scope > .chart-frame, :scope > .chart')
+    const frame = item.querySelector('.card-body .chart-frame, .card-body .chart')
     if (!frame) return []
     const card = item.getBoundingClientRect()
     const surface = frame.getBoundingClientRect()
@@ -1688,23 +1702,24 @@ test('F28 F30 a chart stays in its tile when it is moved after changing its visi
   await expect(page.locator('.slot[data-chart-press]')).toHaveCount(0)
 })
 
-test('F32 readings stay compact and chart legends and edit controls stay inside their own tile', async ({ page }) => {
+test('F32 readings stay compact and chart legends and handles stay inside their own tile with a menu open or closed', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 })
   await loggedIn(page, 'postgres')
   await boardDrawn(page, STANDARD.length)
   const grid = page.locator('.plot-grid')
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 })
-    for (const editing of [false, true]) {
-      if (editing) await page.locator('.page-head button.customize').click()
-      await expect(page.locator('.board')).toHaveAttribute('data-editing', String(editing))
+    for (const menuOpen of [false, true]) {
+      const outdoor = card(page, 'outdoor')
+      if (menuOpen) await cardMenu(outdoor)
+      await expect(outdoor.locator('[data-chart-menu]')).toHaveAttribute('aria-expanded', String(menuOpen))
       await expect(grid.locator('[data-card="chart:outdoor"] .chart-ends li').first()).toBeVisible()
       await expect.poll(() => grid.evaluate(element => {
         const slots = Array.from(element.querySelectorAll<HTMLElement>(':scope > .slot'))
         const findings: string[] = []
         const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
         const tile = (key: string) => slots.find(slot => slot.dataset.card === key)!
-        const water = tile('hot_water').querySelector('article')!
+        const water = tile('hot_water').querySelector('.card-body > .card')!
         const last = water.lastElementChild!.getBoundingClientRect()
         if (water.getBoundingClientRect().bottom - last.bottom > 2 * rem) findings.push('empty space below the hot water reading')
         const outdoor = tile('chart:outdoor')
@@ -1720,19 +1735,19 @@ test('F32 readings stay compact and chart legends and edit controls stay inside 
               findings.push(slot.dataset.card + ' overlaps ' + slots[previous].dataset.card)
             }
           }
-          for (const child of slot.querySelectorAll<HTMLElement>(':scope > .card, :scope > .edit, :scope > .chart-frame > .chart, :scope > .chart, .chart-ends li, :scope > [data-chart-grip]')) {
+          for (const child of slot.querySelectorAll<HTMLElement>(':scope > .card-body, :scope > .card-heading, .card-body .chart, .chart-ends li, [data-chart-grip]')) {
             const part = child.getBoundingClientRect()
             if (part.height && (part.bottom > box.bottom + 1 || part.top < box.top - 1 || part.right > box.right + 1)) findings.push(slot.dataset.card + ': ' + child.className)
           }
         }
         return findings
       }), 'the visible cards contain their legends, handles and edit controls at ' + width + 'px').toEqual([])
-      if (editing) await page.locator('.edit-bar').getByRole('button', { name: 'Fertig' }).click()
+      if (menuOpen) await page.keyboard.press('Escape')
     }
   }
 })
 
-test('F32 charts, energy and settings fit a 320 px screen at double text size', async ({ page }) => {
+test('F32 charts, energy and settings fit a 320 px screen at double text size', async ({ page, browser }) => {
   await page.setViewportSize({ width: 320, height: 800 })
   await loggedIn(page, 'postgres')
   for (const { path, ready } of WIDE_PAGES.filter(({ path }) => ['/', '/settings', '/energy'].includes(path))) {
@@ -1742,6 +1757,14 @@ test('F32 charts, energy and settings fit a 320 px screen at double text size', 
     const widths = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.clientWidth])
     expect(widths[0], path).toBe(widths[1])
     if (path === '/') {
+      const header = page.locator('.slot[data-card="cost"] > .card-heading')
+      const targets = await header.locator(':scope > :is(.help, [data-chart-menu], [data-chart-grip])').evaluateAll(controls =>
+        controls.map(control => { const { left, right, width } = control.getBoundingClientRect(); return { left, right, width } }))
+      expect(targets).toHaveLength(2)
+      for (const [index, target] of targets.entries()) {
+        expect(target.width, 'card controls remain touch targets').toBeGreaterThanOrEqual(44)
+        if (index) expect(target.left, 'adjacent card controls have separate targets').toBeGreaterThanOrEqual(targets[index - 1].right)
+      }
       const legend = page.locator('[data-card="chart:timeline"] .chart-ends .series-value')
       await expect(legend.first()).toBeVisible({ timeout: 60_000 })
       const clippedValues = await legend.evaluateAll(values => values.flatMap(value => {
@@ -1762,6 +1785,23 @@ test('F32 charts, energy and settings fit a 320 px screen at double text size', 
       await expect(page.getByRole('dialog')).toBeVisible()
       await page.keyboard.press('Escape')
     }
+  }
+  const live = await browser.newPage({ viewport: { width: 320, height: 800 }, locale: 'de-CH' })
+  try {
+    await loggedIn(live, 'live')
+    await live.evaluate(() => { document.documentElement.style.fontSize = '200%' })
+    const note = card(live, 'cost').locator('.context')
+    await expect(note).toHaveText(german['energy.inactive_no_database'])
+    const fit = await note.evaluate(element => {
+      const range = document.createRange()
+      range.selectNodeContents(element)
+      const card = element.closest('.slot')!.getBoundingClientRect()
+      return [...range.getClientRects()].every(r => r.left >= card.left - 1 && r.right <= card.right + 1)
+    })
+    expect(fit, 'the recorder hint fits the cost card').toBe(true)
+    expect(await live.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
+  } finally {
+    await live.close()
   }
 })
 

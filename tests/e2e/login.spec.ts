@@ -29,6 +29,26 @@ test('F2 a refused login shows the reason and stays on the login', async ({ page
   await expect(page.getByLabel('Passwort')).toHaveValue('wrong-password')
 })
 
+test('F2 a protected address opens the login without a generic sign-in alert', async ({ page }) => {
+  await holdTimers(page)
+  const address = `${base('live')}/unit/1007/1`
+  await page.goto(address)
+  const signIn = page.getByRole('button', { name: 'Anmelden' })
+  await expect(signIn).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await page.getByLabel('Benutzername').fill(username())
+  await page.getByLabel('Passwort', { exact: true }).fill(password())
+  await signIn.click()
+  await expect(page.locator('tr[data-datapoint="1049"] .reading')).toBeVisible()
+  await expect(page).toHaveURL(address)
+
+  await page.context().clearCookies()
+  await page.getByRole('button', { name: 'Alle Werte neu lesen' }).click()
+  await expect(signIn).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await expect(page).toHaveURL(address)
+})
+
 test('F2 an unreachable device leaves the typed login in the form', async ({ page }) => {
   await page.setExtraHTTPHeaders({ 'X-Forwarded-For': `192.0.2.${Math.floor(Math.random() * 250) + 1}, test-${Date.now()}` })
   await login(page, 'down', 'typed-secret-1')
@@ -128,6 +148,86 @@ test('F10 a certificate that does not match the trust is named', async ({ page }
 const texts = (code: string): Record<string, string> => JSON.parse(readFileSync(`crates/i18n/${code}.json`, 'utf8'))
 const controllerNames: { subsystem: number | null, id: number, name: string }[] = JSON.parse(readFileSync('crates/catalogue/datapoints.json', 'utf8'))
 const identity = controllerNames.find((d) => d.subsystem === null && d.id === 1101)!.name
+
+test('F11 the language field stays recognisable and keyboard accessible on a narrow screen', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 })
+  await page.goto(base('live'))
+  const assertPicker = async (name: string) => {
+    const field = page.locator('.language-field').filter({ has: page.locator(`select[name="${name}"]`) })
+    const picker = field.getByRole('combobox')
+    await expect(picker).toHaveAccessibleName(/.+/)
+    await expect(field.locator('svg[aria-hidden="true"]')).toHaveCount(2)
+    await expect(picker.locator('option')).toHaveText(['Deutsch', 'Français', 'Italiano', 'English'])
+    await picker.focus()
+    await expect(picker).toBeFocused()
+    const bounds = await picker.boundingBox()
+    expect(bounds!.height).toBeGreaterThanOrEqual(44)
+    expect(bounds!.x).toBeGreaterThanOrEqual(0)
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(320)
+    return picker
+  }
+  const loginPicker = await assertPicker('language-login')
+  const heading = page.getByRole('heading', { name: 'SmartGuard' })
+  await expect(loginPicker).toHaveAccessibleName('Sprache')
+  await expect(page.getByText('Sprache', { exact: true })).toBeHidden()
+  const titleBox = (await heading.boundingBox())!
+  const pickerBox = (await loginPicker.boundingBox())!
+  expect(pickerBox.x).toBeGreaterThanOrEqual(titleBox.x + titleBox.width)
+  expect(Math.abs(titleBox.y + titleBox.height / 2 - pickerBox.y - pickerBox.height / 2)).toBeLessThan(2)
+  await loginPicker.press('End')
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+  await page.getByLabel(texts('en')['login.username']).fill(username())
+  await page.getByLabel(texts('en')['login.password'], { exact: true }).fill(password())
+  await page.getByRole('button', { name: texts('en')['login.submit'] }).click()
+  const account = await accountMenu(page)
+  const accountPicker = await assertPicker('language-menu')
+  await expect(accountPicker).toHaveValue('en')
+  await expect(accountPicker).toHaveAccessibleName('Language')
+  await expect(account.getByText('Language', { exact: true })).toBeHidden()
+  await page.goto(`${base('live')}/settings`)
+  const settingsPicker = await assertPicker('language-settings')
+  await settingsPicker.selectOption('it')
+  await page.reload()
+  await expect(page.locator('html')).toHaveAttribute('lang', 'it')
+  await expect(settingsPicker).toHaveValue('it')
+})
+
+test('F11 startup and login follow ordered browser languages until the user chooses one', async ({ page }) => {
+  await page.addInitScript(() => {
+    const preferences = JSON.parse(sessionStorage.getItem('test.languages') ?? '["nl-BE","fr-CA","it-CH"]')
+    Object.defineProperty(navigator, 'languages', { configurable: true, get: () => preferences })
+    Object.defineProperty(navigator, 'language', { configurable: true, get: () => sessionStorage.getItem('test.primary') ?? 'en-NZ' })
+  })
+  async function open(code: string) {
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/pkg/frontend.js', async route => {
+      await held
+      await route.continue()
+    }, { times: 1 })
+    const text = texts(code)
+    try {
+      await page.goto(base('live'), { waitUntil: 'commit' })
+      await expect(page.locator('#startup-status')).toHaveText(text['app.starting'])
+      await expect(page.locator('html')).toHaveAttribute('lang', code)
+    } finally {
+      release()
+    }
+    await expect(page.getByRole('combobox', { name: text['ui.nav.language'] })).toHaveValue(code)
+    await expect(page.getByRole('button', { name: text['login.submit'] })).toBeVisible()
+  }
+
+  await open('fr')
+  await page.evaluate(() => sessionStorage.setItem('test.languages', '["nl","it-CH","fr-CH"]'))
+  await open('it')
+  await page.evaluate(() => sessionStorage.setItem('test.languages', '[]'))
+  await open('en')
+  await page.evaluate(() => sessionStorage.setItem('test.primary', 'nl-BE'))
+  await open('de')
+  await page.getByRole('combobox', { name: 'Sprache' }).selectOption('fr')
+  await page.evaluate(() => sessionStorage.setItem('test.languages', '["it-CH"]'))
+  await open('fr')
+})
 
 for (const [locale, code] of [['fr-CH', 'fr'], ['it-CH', 'it']] as const) {
   test(`F11 the browser language ${locale} picks its language, and the selector translates the login and a data page`, async ({ browser }) => {

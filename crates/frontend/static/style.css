@@ -1,8 +1,32 @@
 /* The rules of the pages of this application. The tokens, the header, the cards, the charts and
    the popovers come from ui-kit.css, which index.html links first. */
 
+/* This shell is part of the first HTML response, before WebAssembly and the session are ready. */
+#startup:not([hidden]) {
+  display: grid;
+  min-block-size: 100svh;
+  padding: var(--gap);
+  place-items: center;
+}
+.startup-content { display: grid; gap: var(--gap); justify-items: center; max-inline-size: 30rem; text-align: center; }
+#startup-name { display: flex; align-items: center; gap: 0.65em; margin: 0; font-size: clamp(1.65rem, 4vw, 2.2rem); font-weight: 700; }
+.startup-mark { display: grid; place-items: center; inline-size: 1.65em; aspect-ratio: 1; border-radius: 0.4em; background: var(--brand-gradient); color: var(--on-accent); }
+.startup-mark svg { inline-size: 65%; block-size: 65%; }
+.startup-track { overflow: hidden; inline-size: min(100%, 10rem); block-size: 0.2rem; border-radius: 1rem; background: var(--line); }
+.startup-track::after { content: ""; display: block; inline-size: 40%; block-size: 100%; background: var(--brand-gradient); }
+@media (prefers-reduced-motion: no-preference) {
+  .startup-track::after { animation: startup-progress 1.5s ease-in-out infinite alternate; }
+  @keyframes startup-progress { to { transform: translateX(150%); } }
+}
+#startup-status { margin: 0; color: var(--text-quiet); }
+.startup-retry { margin: 0; visibility: hidden; animation: startup-offer-retry 0s 12s forwards; }
+@keyframes startup-offer-retry { to { visibility: visible; } }
+#startup[data-state="failed"] .startup-track { display: none; }
+#startup[data-state="failed"] .startup-retry { visibility: visible; animation: none; }
+@media (scripting: none) { #startup:not([hidden]) { display: none; } }
+
 /* the short text under the title of a page wraps into columns, so it fills the width beside it */
-:is(.login, .shift-page, .changes-page, .errors-page, .operating-page, .energy-page) > h1 + p { color: var(--text-quiet); column-width: 36rem; column-gap: var(--wide); }
+:is(.shift-page, .changes-page, .errors-page, .operating-page, .energy-page) > h1 + p { color: var(--text-quiet); column-width: 36rem; column-gap: var(--wide); }
 .energy-settings-group > h2 + p { max-inline-size: 78ch; color: var(--text-quiet); }
 
 .circuit-preferences, .inactive-preferences > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: var(--gap); }
@@ -115,6 +139,11 @@ main.login {
   border-radius: var(--radius);
 }
 .login form { display: grid; gap: 0.75rem; margin: var(--gap) 0; }
+.login-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--short); }
+.login-heading h1 { margin: 0; }
+.login-heading .language-field { flex-basis: 8rem; inline-size: 8rem; }
+.login-heading select { padding-inline: 1.85rem 1.5rem; }
+.login-heading + p:not(.message) { color: var(--text-quiet); }
 .login form label { display: grid; gap: var(--close); }
 .login .hint { color: var(--text-quiet); font-size: var(--size-small); }
 
@@ -151,9 +180,13 @@ col.col-user { width: 14%; }
 
 /* the row a link of a help text led to: an accent bar at its start for two seconds */
 tr[data-revealed] > :first-child { box-shadow: inset 0.25rem 0 0 var(--accent); }
-.datapoints th .name { display: block; }
-.datapoints th .id, .datapoints th .address { color: var(--text-muted); font-size: var(--size-small); font-weight: 400; font-variant-numeric: tabular-nums; }
-.datapoints th .address { display: block; overflow-wrap: anywhere; }
+@media screen {
+  .datapoints th .name:not(:focus) + .abbr-definitions { display: none; }
+}
+.point-label { display: inline-flex; align-items: baseline; max-inline-size: 100%; }
+.point-label > span { min-inline-size: 0; }
+.datapoints th .point-reference { display: flex; flex-wrap: wrap; gap: var(--close); color: var(--text-muted); font-size: var(--size-small); font-weight: 400; font-variant-numeric: tabular-nums; }
+.datapoints th .address { overflow-wrap: anywhere; }
 .datapoints td.range { color: var(--text-quiet); font-size: var(--size-small); }
 .datapoints .raw { display: block; color: var(--text-muted); font-family: ui-monospace, monospace; font-size: var(--size-caption); overflow-wrap: anywhere; }
 /* the value of a datapoint and, at the end of its cell, «Bearbeiten» and «Verlauf»; a line about
@@ -282,21 +315,14 @@ header.with-help h3 { margin: 0; }
 fieldset.range { display: flex; flex-wrap: wrap; align-items: center; gap: var(--close); border: 0; padding: 0; margin: 0; }
 fieldset.range legend { float: left; margin-right: var(--short); padding: 0.375rem 0; color: var(--text-quiet); font-size: var(--size-small); }
 fieldset.range button { padding: 0.25rem 0.625rem; font-size: var(--size-small); }
-.level-hint { margin: 0 0 var(--gap); color: var(--text-quiet); font-size: var(--size-small); }
-.level-hint button { margin-left: var(--short); }
 
 /* Overview controls occupy one band. The readings below remain independent of the selected
    history range, apart from the outdoor minimum and maximum. */
 /* Live readings elsewhere on a tall overview must not scroll a pressed chart control out from under the pointer. */
 html:has(.overview .slot[data-chart-press]) { overflow-anchor: none; }
-.overview .slot[data-chart-press]::before { content: ""; grid-area: 1 / 1; block-size: var(--press-height); }
-.overview .slot[data-chart-press] > :is(.chart-frame, .chart) {
-  position: absolute;
-  left: var(--press-left);
-  top: var(--press-top);
-  width: var(--press-width);
-  height: var(--press-height);
-  box-sizing: border-box;
+.overview .slot[data-chart-press] {
+  position: relative;
+  translate: var(--chart-press-shift, none);
   z-index: 1;
 }
 .overview .page-head {
@@ -310,39 +336,72 @@ html:has(.overview .slot[data-chart-press]) { overflow-anchor: none; }
 }
 .overview .page-head h1 { grid-area: title; }
 .overview .page-head .source { grid-area: source; }
-.overview .range {
-  grid-area: period;
+fieldset.period-control {
+  display: flex;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  box-sizing: border-box;
+  gap: var(--short);
   padding: var(--close);
   border: var(--hairline) solid var(--line);
   border-radius: var(--radius);
   background: var(--surface);
 }
-.overview .range legend { padding-inline: var(--short); margin: 0; }
-.overview .range button { border-color: transparent; box-shadow: none; }
-.overview .customize { grid-area: arrange; display: inline-flex; align-items: center; gap: var(--short); justify-self: end; }
-.overview .customize .icon, .metric-symbol .icon { inline-size: 1.15em; block-size: 1.15em; flex: none; }
-.overview .level-hint { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--short); }
-.overview .level-hint button { margin: 0; }
-.overview .board-row {
-  display: flex;
-  align-items: center;
-  gap: var(--gap);
-  color: var(--text);
-  font-size: 1rem;
-}
-.overview .board-row::after { content: ""; flex: 1; border-block-start: var(--hairline) solid var(--line); }
+.overview .period-control { grid-area: period; }
+.period-presets, .period-navigation { display: flex; align-items: center; flex-wrap: wrap; max-inline-size: 100%; }
+.period-presets { gap: var(--close); }
+.period-navigation { flex-wrap: nowrap; }
+.period-control button { border-color: transparent; box-shadow: none; white-space: nowrap; }
+.period-control .period-date { padding-inline: var(--close); font-variant-numeric: tabular-nums; }
+.metric-symbol .icon { inline-size: 1.15em; block-size: 1.15em; flex: none; }
 
 /* Cards follow their saved order. Charts share the width of two small tiles. */
 .overview { position: relative; container: overview-page / inline-size; }
 .overview .board { display: grid; gap: var(--gap); }
 .board-tools { grid-area: arrange; justify-self: end; display: flex; align-items: center; gap: var(--short); }
 .chart-add { display: inline-grid; place-items: center; inline-size: 2.75rem; block-size: 2.75rem; min-inline-size: 0; padding: 0; border-radius: var(--radius-control); font-size: 1.25rem; }
-.board .slot[data-plot] { display: grid; grid-template: auto / minmax(0, 1fr); }
-.slot[data-plot] > .chart-frame > .chart { flex: 1 0 auto; }
-.board .slot:not([data-plot]) { position: relative; }
-.board .slot:not([data-plot]) > .chart-grip { position: absolute; inset-block-start: var(--gap); inset-inline-end: var(--gap); margin: 0; }
-.board .slot:not([data-plot]) > article.card > header { padding-inline-end: 2.75rem; }
-.slot[data-plot] > :is(.chart-frame, .chart, .chart-grip, .chart-rename) { grid-area: 1 / 1; }
+.board .dashboard-card {
+  display: grid;
+  container: dashboard-tile / inline-size;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  min-inline-size: 0;
+  padding: var(--gap);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--elevation-rest);
+}
+.card-heading { display: flex; align-items: flex-start; gap: var(--close); }
+.card-heading h3 { order: 1; flex: 1; min-inline-size: 0; margin: 0; }
+.card-heading .metric-symbol { order: 0; }
+:is(.card-heading, .unit-title) .card-name { display: block; text-align: start; font: inherit; color: inherit; hyphens: auto; overflow-wrap: break-word; padding: .35rem 0; background: transparent; border: 0; box-shadow: none; }
+.card-heading .card-name { font-weight: 650; }
+.unit-title .card-name { padding: 0; }
+.unit-title .chart-rename { margin: 0; max-inline-size: 32rem; }
+:is(.card-heading, .unit-title) .card-name:is(:hover, :focus-visible) { color: var(--accent-strong); }
+.board .card-heading :is(.chart-menu-button, .board-grip) { flex: none; margin: 0; }
+.board .card-heading .board-grip { order: 4; }
+.board .card-heading .chart-menu-button { order: 3; }
+.board .card-heading .chart-rename { margin: 0; }
+.board .card-body, .board .card-body > * { min-inline-size: 0; }
+.board .card-body > .card, .board .card-body > .chart, .board .card-body > .chart-frame > .chart {
+  margin: 0; padding: 0; border: 0; border-radius: 0; box-shadow: none;
+}
+.board .card-body { grid-area: 2 / 1; }
+.board .dashboard-card > .chart-options { min-block-size: 0; }
+.board .card-body .chart-frame { margin: 0; }
+/* The drawing uses 260 units at a 16-unit root font. Reserve its space during the first read. */
+.board .chart-history-loading,
+.overview[data-first-live-round] .board [data-awaiting-series] {
+  box-sizing: border-box;
+  min-block-size: 16.25rem;
+  margin-block: 0;
+}
+/* Keep the handle under a resting pointer when incoming readings resize earlier rows. */
+.board:has(.board-grip:hover) .slot:not(:has(.board-grip:hover)),
+.slot:has(.board-grip:hover) > :not(header),
+.slot:has(.board-grip:hover) header > :not(.board-grip) { overflow-anchor: none; }
 .chart-grip {
   z-index: 1;
   place-self: start end;
@@ -362,10 +421,34 @@ html:has(.overview .slot[data-chart-press]) { overflow-anchor: none; }
 }
 .chart-grip svg { inline-size: 1rem; block-size: 1.25rem; }
 .chart-grip:is(:hover, :focus-visible) { color: var(--accent-strong); background: var(--hover); }
-[data-dragging] .chart-grip { cursor: grabbing; }
-.slot[data-drop-target] { outline: calc(2 * var(--hairline)) solid var(--accent); border-radius: var(--radius); }
+.chart-editor-selected .board-grip { margin: 0; }
+.board:has(.slot[data-dragging]) .plot-grid { overflow: clip; cursor: grabbing; grid-template-rows: var(--board-drag-rows, none); }
+.plot-grid:has(> .slot[data-dragging]) > .slot:not([data-dragging]) { max-block-size: 100%; overflow: clip; }
+.chart-editor-selected > li[data-dragging] { background: var(--surface); }
+:is(.slot, li[data-chosen-series])[data-dragging] {
+  position: relative;
+  z-index: 4;
+  translate: var(--board-drag-x, 0%) var(--board-drag-y, 0%);
+  opacity: .84;
+  border-radius: var(--radius);
+  box-shadow: 0 var(--short) var(--gap) var(--line-strong);
+}
+:is(.slot, li[data-chosen-series])[data-dragging], :is(.slot, li[data-chosen-series])[data-dragging] * { pointer-events: none; }
+:is(.slot, li[data-chosen-series])[data-dragging]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  translate: calc(0% - var(--board-drag-x, 0%)) calc(0% - var(--board-drag-y, 0%));
+  border: var(--hairline) dashed var(--line-strong);
+  border-radius: var(--radius);
+}
+:is(.slot, li[data-chosen-series])[data-dragging] .board-grip { cursor: grabbing; }
+:is(.slot, li[data-chosen-series])[data-drop-target] { outline: calc(2 * var(--hairline)) solid var(--accent); border-radius: var(--radius); }
 .slot[data-drop-target="before"] { box-shadow: calc(-1 * var(--close)) 0 var(--accent); }
 .slot[data-drop-target="after"] { box-shadow: var(--close) 0 var(--accent); }
+:is(.slot, li[data-chosen-series])[data-drop-axis="block"][data-drop-target="before"] { box-shadow: 0 calc(-1 * var(--close)) var(--accent); }
+:is(.slot, li[data-chosen-series])[data-drop-axis="block"][data-drop-target="after"] { box-shadow: 0 var(--close) var(--accent); }
 .chart-rename {
   position: relative; z-index: 2; align-self: start; display: flex;
   margin: var(--short); margin-inline-end: 6.5rem; min-inline-size: 0;
@@ -377,25 +460,15 @@ html:has(.overview .slot[data-chart-press]) { overflow-anchor: none; }
 .overview .plot-grid > .slot[data-plot] { align-self: stretch; }
 @container overview-page (min-width: 41rem) {
   .overview .plot-grid { --tile-columns: 2; }
-  .overview .plot-grid > .slot[data-size="m"],
-  .overview .plot-grid > .slot[data-size="s"]:has(> .card.circuit) { grid-column: span 2; }
-  .overview .plot-grid > .slot[data-size="l"] { grid-column: 1 / -1; }
+  .overview .plot-grid > .slot[data-plot] { grid-column: span 2; }
 }
 @container overview-page (min-width: 70rem) { .overview .plot-grid { --tile-columns: 4; } }
 @container overview-page (min-width: 126rem) { .overview .plot-grid { --tile-columns: 6; } }
 @container overview-page (min-width: 168rem) { .overview .plot-grid { --tile-columns: 8; } }
-.overview .slot:has(> article.card) { container: metric-card / inline-size; }
-.overview .slot > article.card {
-  --metric-ink: var(--accent);
-  padding: var(--gap);
-  background: var(--surface);
-  border: var(--hairline) solid var(--line);
-  box-shadow: var(--elevation-rest);
-}
-.overview .slot[data-card="hot_water"] > article { --metric-ink: color-mix(in oklab, var(--series-2) 60%, var(--text)); }
-.overview .slot[data-card="cost"] > article { --metric-ink: color-mix(in oklab, var(--series-7) 65%, var(--text)); }
-.overview .slot > article.pump { --metric-ink: color-mix(in oklab, var(--series-3) 60%, var(--text)); }
-.overview .card > header { position: relative; gap: var(--short); min-block-size: 2.5rem; margin: 0; }
+.dashboard-card { --metric-ink: var(--accent); }
+.dashboard-card[data-card="hot_water"] { --metric-ink: color-mix(in oklab, var(--series-2) 60%, var(--text)); }
+.dashboard-card[data-card="cost"] { --metric-ink: color-mix(in oklab, var(--series-7) 65%, var(--text)); }
+.dashboard-card:has(.pump) { --metric-ink: color-mix(in oklab, var(--series-3) 60%, var(--text)); }
 .metric-symbol {
   display: inline-grid;
   flex: none;
@@ -406,13 +479,16 @@ html:has(.overview .slot[data-chart-press]) { overflow-anchor: none; }
   color: var(--metric-ink);
   background: color-mix(in oklab, var(--metric-ink) 11%, var(--surface));
 }
-.overview .card[data-state] > header h3::before {
-  position: absolute;
-  inset-inline-start: 1.45rem;
-  inset-block-start: calc(50% + .4rem);
-  margin: 0;
+.card-heading .metric-symbol { position: relative; }
+.dashboard-card:has(.card-body > [data-state]) .metric-symbol::after {
+  content: ""; position: absolute; inset-inline-end: 0; inset-block-end: 0;
+  inline-size: .6em; block-size: .6em; border-radius: 50%;
+  background: var(--reading-state, var(--state-quiet));
   box-shadow: 0 0 0 var(--hairline) var(--surface);
 }
+.dashboard-card:has(.card-body > [data-state="ok"]) { --reading-state: var(--state-success); }
+.dashboard-card:has(.card-body > :is([data-state="warning"], [data-state="stale"])) { --reading-state: var(--state-warning); }
+.dashboard-card:has(.card-body > [data-state="error"]) { --reading-state: var(--state-error); }
 .overview .card h3 a { color: var(--text); text-decoration: none; }
 .overview .card h3 a:is(:hover, :focus-visible) { color: var(--accent); text-decoration: underline; }
 .overview .card.figure .value { margin: var(--gap) 0 var(--close); overflow-wrap: anywhere; white-space: normal; }
@@ -420,7 +496,7 @@ html:has(.overview .slot[data-chart-press]) { overflow-anchor: none; }
 .overview .metric-link { color: inherit; text-decoration-color: var(--text-quiet); text-underline-offset: .16em; }
 .overview .metric-link:is(:hover, :focus-visible) { color: var(--accent); text-decoration-color: currentColor; }
 .overview .metric-unit { color: var(--text-quiet); font-size: var(--size-small); font-weight: 400; padding-inline-start: .15em; }
-.overview .card.figure .context { margin: 0; }
+.overview .card.figure .context { margin: 0; overflow-wrap: anywhere; }
 .overview .temperature-range {
   grid-column: 1 / -1;
   display: flex;
@@ -442,7 +518,7 @@ html:has(.overview .slot[data-chart-press]) { overflow-anchor: none; }
 .overview .temperature-range dd { color: var(--text); font-variant-numeric: tabular-nums; }
 .overview .card.figure .cost-breakdown { grid-column: 1 / -1; font-size: var(--size-small); }
 .overview .card.figure .actions { display: flex; flex-wrap: wrap; gap: var(--short) var(--gap); grid-column: 1 / -1; margin: var(--short) 0 0; font-size: var(--size-small); }
-.overview .card.figure .actions a { min-inline-size: 0; max-inline-size: 100%; overflow-wrap: anywhere; hyphens: auto; }
+.overview .card .actions a { min-inline-size: 0; max-inline-size: 100%; overflow-wrap: anywhere; hyphens: auto; }
 .overview .card > dl { grid-template-columns: minmax(0, 1fr); gap: 0; margin-top: var(--short); }
 .overview .metric-pair { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(60%); gap: var(--short); align-items: baseline; padding-block: var(--close); }
 .overview .metric-pair + .metric-pair { border-block-start: var(--hairline) solid var(--line); }
@@ -467,7 +543,7 @@ html:has(.overview .slot[data-chart-press]) { overflow-anchor: none; }
 .overview .circuit .metric-pair:first-child dd { font-size: var(--size-figure); }
 .overview .circuit .metric-pair dt { color: var(--text-muted); }
 .overview .circuit .actions { margin-top: auto; padding-top: var(--short); }
-.overview .circuit .actions a { display: inline-flex; align-items: center; gap: var(--short); text-underline-offset: .2em; }
+.overview .circuit .actions a { display: inline-block; text-underline-offset: .2em; }
 .overview .card.grid { display: flex; }
 /* Arrange the heading by its own space at the reader's chosen text size. */
 @container overview-controls (max-width: 52rem) {
@@ -476,45 +552,32 @@ html:has(.overview .slot[data-chart-press]) { overflow-anchor: none; }
   .overview .page-head .source { grid-area: 2 / 1 / 3 / -1; }
   .overview .range { grid-area: 3 / 1 / 4 / -1; justify-self: start; margin-top: var(--short); }
 }
-@container overview-page (max-width: 34rem) {
-  .overview .board-cards > [data-size="s"] { grid-column: 1 / -1; }
-  .overview .card.figure { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: var(--short); }
-  .overview .board .slot > .card.figure > header { grid-column: 1; padding-inline-end: 0; }
-  .overview .card.figure .value { grid-column: 2; grid-row: 1; margin: 0 2.75rem 0 0; text-align: end; }
-  .overview .card.figure .context { grid-column: 1 / -1; margin-top: var(--short); }
-}
 @container overview-controls (max-width: 34rem) {
   .overview fieldset.range { inline-size: 100%; min-inline-size: 0; box-sizing: border-box; display: flex; }
   .overview .range button { flex: 1 0 auto; padding-inline: var(--close); }
 }
 @container overview-controls (max-width: 21rem) {
-  .overview fieldset.range { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .overview .customize { justify-content: center; min-inline-size: 2.75rem; min-block-size: 2.75rem; }
-  .overview .customize-label { display: none; }
+  .overview .period-control .period-presets { flex: 1 1 100%; }
 }
-/* A title, its help control and the full reading no longer fit side by side. */
-@media (max-width: 23rem) {
-  .overview .card.figure { grid-template-columns: minmax(0, 1fr); }
-  .overview .board .slot > .card.figure > header { padding-inline-end: 2.75rem; }
-  .overview .card.figure .value { grid-column: 1; grid-row: 2; margin: var(--short) 0 0; text-align: start; }
+@container overview-page (max-width: 22rem) {
+  .board .dashboard-card { padding: var(--short); }
+  .overview .metric-pair { grid-template-columns: minmax(0, 1fr) auto; }
 }
-/* At large text sizes a small card has room for one name or reading per line. */
-@container metric-card (max-width: 15rem) {
-  .overview .slot > article.card { padding-inline: var(--short); }
-  .overview .card > header { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
-  .overview .card > header h3 { grid-row: 2; grid-column: 1 / -1; hyphens: auto; }
-  .overview .card[data-state] > header h3::before { inset-block-start: 1.45rem; }
-  .overview .card.figure { display: flex; align-items: stretch; }
-  .overview .card.figure .value { margin-block-start: var(--short); text-align: start; }
-  .overview .card.figure .context, .overview .circuit .actions a { hyphens: auto; overflow-wrap: anywhere; }
-  .overview .circuit .actions a { display: inline; }
-  .overview .card.circuit dl, .overview .metric-pair { grid-template-columns: minmax(0, 1fr); }
-  .overview .metric-pair { gap: 0; }
-  .overview .metric-pair dd { text-align: start; hyphens: auto; }
-  .overview .metric-quantity { white-space: normal; overflow-wrap: anywhere; }
+/* The controls keep their touch targets. A narrow tile gives the name the full next line. */
+@container dashboard-tile (max-width: 20rem) {
+  .board .card-heading { display: grid; grid-template-columns: 1fr auto auto; }
+  .board .card-heading h3 { grid-column: 1 / -1; grid-row: 2; }
+  .board .card-heading .chart-menu-button { grid-column: 2; }
+  .board .card-heading .board-grip { grid-column: 3; }
 }
-@container overview-controls (max-width: 15rem) {
-  .overview fieldset.range { grid-template-columns: repeat(auto-fit, minmax(min(100%, 6rem), 1fr)); }
+@container dashboard-tile (max-width: 12rem) {
+  .board .card-heading { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .board .card-heading :is(.metric-symbol, .chart-menu-button, .board-grip) {
+    max-inline-size: 100%;
+    min-inline-size: 0;
+    padding-inline: 0;
+  }
+  .board .card-heading .metric-symbol { block-size: auto; aspect-ratio: 1; }
 }
 @container overview-page (max-width: 12rem) {
   .overview .page-head { grid-template: "title" auto "arrange" auto "period" auto "source" auto / minmax(0, 1fr); }
@@ -525,7 +588,8 @@ html:has(.overview .slot[data-chart-press]) { overflow-anchor: none; }
 }
 @media print {
   .chart-grip, .chart-add, .chart-rename { display: none; }
-  .overview .slot > article.card { break-inside: avoid; box-shadow: none; }
+  .overview .dashboard-card { break-inside: avoid; box-shadow: none; }
+  .overview .dashboard-card:has([data-print-table]) { display: block; break-inside: auto; }
 }
 
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 30rem), 1fr)); gap: var(--gap); }
@@ -557,11 +621,11 @@ details.model summary { cursor: pointer; }
 /* energy costs: the report, and the tariff periods of the settings each on a panel */
 .energy-page { container: energy-page / inline-size; overflow-wrap: anywhere; hyphens: auto; }
 @container energy-page (max-width: 24rem) {
-  .energy-toolbar fieldset.range { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .energy-toolbar fieldset.range button { white-space: normal; min-inline-size: 0; overflow-wrap: anywhere; }
+  .energy-page .period-control { inline-size: 100%; }
+  .energy-page .period-presets button { white-space: normal; }
+  .energy-page .energy-picker { justify-content: start; }
 }
-.energy-toolbar { margin: var(--short) 0 var(--gap); }
-.energy-picker { display: flex; flex-wrap: wrap; align-items: end; gap: var(--short); }
+.energy-picker { display: flex; flex-wrap: wrap; justify-content: end; align-items: end; gap: var(--short); margin-block-end: var(--gap); }
 .energy-picker .field { display: grid; grid-template-columns: minmax(0, 1fr); min-inline-size: 0; max-inline-size: 100%; gap: var(--close); }
 .energy-picker input { box-sizing: border-box; min-inline-size: 0; max-inline-size: 100%; }
 .energy-picker .field > span { color: var(--text-quiet); font-size: var(--size-small); }
@@ -573,13 +637,8 @@ details.model summary { cursor: pointer; }
 .energy-amount .note { display: block; white-space: normal; overflow-wrap: anywhere; }
 table.energy-grid { table-layout: fixed; }
 table.energy-grid :is(thead, tbody, tfoot) th:first-child { width: 24%; }
-.energy-model-label { display: block; margin-block-start: var(--close); color: var(--text-quiet); font-size: var(--size-small); font-weight: 500; }
 table.energy-grid caption { caption-side: top; text-align: start; color: var(--text-quiet); font-size: var(--size-small); padding-bottom: var(--close); }
 .energy-group { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--close) var(--short); width: 100%; box-sizing: border-box; margin-block-start: var(--short); padding: var(--short); background: var(--surface); border-inline-start: 0.2rem solid var(--accent); color: var(--text); }
-.energy-group .group-amount { font-variant-numeric: tabular-nums; }
-.energy-group [data-field$="_share"] { color: var(--text-quiet); }
-.energy-group [data-field="kwh"], .energy-group [data-field="chf"] { font-weight: 600; }
-.energy-group .note { flex-basis: 100%; }
 .energy-breakdown { margin-block: var(--short); }
 table.energy-grid .num { text-align: right; font-variant-numeric: tabular-nums; }
 table.energy-grid tfoot th, table.energy-grid tfoot td { font-weight: 600; border-top: 0.125rem solid var(--line-strong); border-bottom: 0; }
@@ -684,7 +743,7 @@ fieldset.energy-group, fieldset.energy-period[data-section] { container-type: in
    first, the cells under it, each cell named by its `data-label` where the row does not say what
    it is; a datapoint row puts its range under its name, then the value with the editor */
 @media (max-width: 30em) {
-  main.login { margin: var(--gap); }
+  main.login { margin: var(--gap) auto; max-inline-size: min(calc(100% - 2 * var(--gap)), 26rem); padding: var(--gap); }
   :is(table.datapoints-table, table.units, table.changes, table.problems) { min-width: 0; }
   :is(table.datapoints-table, table.units, table.changes, table.problems) :is(thead, colgroup) { display: none; }
   :is(table.datapoints-table, table.units, table.changes, table.problems),
@@ -702,7 +761,7 @@ fieldset.energy-group, fieldset.energy-period[data-section] { container-type: in
   table.datapoints-table td.range { order: 1; margin-top: 0; }
   table.datapoints-table td.value { order: 2; }
   .filters label { flex: 1 1 100%; }
-  fieldset.range { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  fieldset.range:not(.period-control) { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
   fieldset.range legend { float: none; padding: 0 0 var(--close); }
   fieldset.range button { padding-inline: var(--close); }
 }

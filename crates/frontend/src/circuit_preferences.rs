@@ -1,6 +1,6 @@
 //! Personal names of installation units and display choices for the heating and cooling circuits.
 
-use crate::format::{default_unit_name, technical_unit_name};
+use crate::format::{default_unit_name, unit_designation};
 use crate::state::{configured_unit_label, t, units};
 use catalogue::{Unit, UnitKind};
 use leptos::prelude::*;
@@ -83,6 +83,28 @@ fn change(unit: Unit, edit: impl FnOnce(&mut CircuitPreference)) {
     });
 }
 
+fn set_name(unit: Unit, entered: String) {
+    if entered == untrack(|| name(unit)).unwrap_or_default() { return; }
+    if unit.kind() == UnitKind::Circuit {
+        change(unit, |p| p.name = entered);
+    } else {
+        update_layout(|view| {
+            if entered.is_empty() { view.unit_names.remove(&unit.key()); }
+            else { view.unit_names.insert(unit.key(), entered); }
+        });
+    }
+}
+
+#[component]
+pub fn UnitHeading(unit: Unit) -> impl IntoView {
+    let title = Signal::derive(move || crate::format::unit_name(unit));
+    let save = Callback::new(move |value: String| {
+        if value == title.get_untracked() { return; }
+        set_name(unit, if value == untrack(|| default_unit_name(unit)) { String::new() } else { value });
+    });
+    view! { <h1 class="unit-title"><ui_kit::board::EditableTitle value=title save=save /></h1> }
+}
+
 #[component]
 fn UnitName(unit: Unit) -> impl IntoView {
     let field = NodeRef::<leptos::html::Input>::new();
@@ -96,15 +118,7 @@ fn UnitName(unit: Unit) -> impl IntoView {
     let flush = move || {
         let Some(input) = field.get_untracked() else { return };
         let entered = input.value().trim().to_owned();
-        if entered == untrack(|| name(unit)).unwrap_or_default() { return; }
-        if unit.kind() == UnitKind::Circuit {
-            change(unit, |p| p.name = entered);
-        } else {
-            update_layout(|view| {
-                if entered.is_empty() { view.unit_names.remove(&unit.key()); }
-                else { view.unit_names.insert(unit.key(), entered); }
-            });
-        }
+        set_name(unit, entered);
     };
     Effect::new(move |_| {
         let saved = name(unit).unwrap_or_default();
@@ -126,9 +140,10 @@ fn preferences_for(unit: Unit) -> impl IntoView {
         <fieldset data-circuit-preference=(unit.kind() == UnitKind::Circuit).then(|| unit.key())>
             <legend>{move || {
                 let device = default_unit_name(unit);
-                let technical = technical_unit_name(unit);
-                if device == technical || device.starts_with(&format!("{technical} · ")) { device }
-                else { format!("{device} · {technical}") }
+                match unit_designation(unit, &device) {
+                    Some(kind) => format!("{device} · {kind}"),
+                    None => device,
+                }
             }}</legend>
             <label>{t("circuit.name")}<UnitName unit=unit /></label>
             {(unit.kind() == UnitKind::Circuit).then(|| view! {

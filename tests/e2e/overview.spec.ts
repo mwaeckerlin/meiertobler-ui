@@ -4,7 +4,7 @@ import { clippedFindings, contrastFindings, smallestText, tickProblems } from '.
 
 test.beforeEach(async () => { await reset() })
 
-const timeline = (page: Page) => page.locator('figure[data-chart="timeline"]')
+const timeline = (page: Page) => card(page, 'chart:timeline')
 
 async function timelineTableNames (figure: Locator): Promise<string[]> {
   await openChartTable(figure)
@@ -20,7 +20,7 @@ async function overviewReady (page: Page): Promise<void> {
 
 /** The rows of the card «Stromnetz», once the device has answered both of its signals. */
 async function gridRows (page: Page): Promise<Array<{ name: string, value: string, small: string }>> {
-  await expect(card(page, 'grid').locator('article.card.grid')).not.toHaveAttribute('data-state', 'loading')
+  await expect(card(page, 'grid').locator('.card.grid')).not.toHaveAttribute('data-state', 'loading')
   return cardRows(card(page, 'grid'))
 }
 
@@ -39,6 +39,38 @@ async function changeStates (page: Page): Promise<void> {
 }
 
 const fontSize = (locator: ReturnType<Page['locator']>): Promise<string> => locator.evaluate((e) => getComputedStyle(e).fontSize)
+
+test('the overview arrows request the previous history window and clicking its end date restores today', async ({ page }) => {
+  await loggedIn(page, 'postgres')
+  const controls = page.locator('.overview .page-head .period-control')
+  const endDate = controls.locator('.period-date')
+  const day = (offset: number) => new Intl.DateTimeFormat('de-CH', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Europe/Zurich' }).format(Date.now() + offset * 86_400_000)
+  const requested = (offset: number) => page.waitForRequest(request => {
+    const url = new URL(request.url())
+    const end = Number(url.searchParams.get('to'))
+    return url.pathname.endsWith('/api/history') && Math.abs(end - Date.now() / 1000 - offset * 86_400) < 60
+  })
+  await expect(endDate).toHaveText(day(0))
+  await controls.getByRole('button', { name: '7 Tage' }).click()
+  const previous = requested(-7)
+  const energy = page.waitForResponse(response => {
+    const url = new URL(response.url())
+    return url.pathname === '/api/energy/report' && url.searchParams.get('step') === 'day' &&
+      Math.abs(Number(url.searchParams.get('until')) - Date.now() / 1000 + 7 * 86_400) < 60
+  })
+  await controls.getByRole('button', { name: 'Früher' }).click()
+  const window = new URL((await previous).url()).searchParams
+  expect(Number(window.get('to')) - Number(window.get('from'))).toBe(7 * 86_400 + 1)
+  const { report } = await (await energy).json()
+  expect(report.rows[0].start).toBe(Number(window.get('from')))
+  expect(report.rows.at(-1).end).toBe(Number(window.get('to')) - 1)
+  await expect(endDate).toHaveText(day(-7))
+  const current = requested(0)
+  await endDate.click()
+  await current
+  await expect(endDate).toHaveText(day(0))
+  await expect(controls.getByRole('button', { name: '7 Tage' })).toHaveAttribute('aria-pressed', 'true')
+})
 
 test('F28 F30 the first daily energy report preserves a press on the chart menu at phone width', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
@@ -112,7 +144,7 @@ for (const [source, action] of [['grid reading', 'open'], ['grid reading', 'drag
       await loggedIn(page, 'postgres')
       await received
       const operatingMode = card(page, 'grid').getByText('Betriebsart von SmartGuard', { exact: true })
-      const costs = card(page, 'cost').locator('article')
+      const costs = card(page, 'cost').locator('.card-body > .card')
       const alarm = page.locator('.overview .alarm')
       if (source === 'grid reading') await expect(operatingMode).toBeVisible()
       if (source === 'cost report') await expect(costs).toHaveAttribute('data-state', 'loading')
@@ -125,7 +157,9 @@ for (const [source, action] of [['grid reading', 'open'], ['grid reading', 'drag
       const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
       await page.mouse.move(point.x, point.y)
       await page.mouse.down()
+      await expect(series).toHaveAttribute('data-chart-press', '')
       const pressed = (await summary.boundingBox())!
+      expect(Math.abs(pressed.y - box.y)).toBeLessThan(1)
       const delivery = page.waitForResponse(response => match(new URL(response.url())))
       release()
       const response = await delivery
@@ -144,6 +178,7 @@ for (const [source, action] of [['grid reading', 'open'], ['grid reading', 'drag
       expect(await summary.evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), point)).toBe(true)
       if (action === 'drag away') await page.mouse.move(2, 2)
       await page.mouse.up()
+      await expect(series).not.toHaveAttribute('data-chart-press', '')
       await expect(summary).toHaveAttribute('aria-expanded', String(action === 'open'))
       if (action === 'open') await expect(series.getByRole('switch', { name: /Vorlauftemperatur IST/ })).toBeVisible()
     } finally {
@@ -226,21 +261,21 @@ test('F6 F3 a state the device names in English reads in the words of the user: 
 test('F6 F3 F27 the lock signal reads Deaktiviert in the form the device sends it, with its plain line and no warning', async ({ page }) => {
   await loggedIn(page, 'live')
   await overviewReady(page)
-  const grid = card(page, 'grid').locator('article.card.grid')
-  await expect(grid.locator('h3')).toHaveText('Stromnetz')
+  const grid = card(page, 'grid').locator('.card.grid')
+  await expect(card(page, 'grid').getByRole('heading')).toHaveText('Stromnetz')
   const lock = (await gridRows(page)).find((r) => r.name === 'EVU-Sperre Status')
   expect(lock, 'the row of 2053 in the card «Stromnetz»').toEqual({ name: 'EVU-Sperre Status', value: 'Deaktiviert', small: '' })
   // no note of the type the device sent, and the card is in order
   await expect(grid.locator('.note')).toHaveCount(0)
   await expect(grid).toHaveAttribute('data-state', 'ok')
   // the marker of the card has the colour of success
-  const colours = await grid.locator('h3').evaluate((h3) => {
+  const colours = await card(page, 'grid').locator('.card-heading .metric-symbol').evaluate((symbol) => {
     const probe = document.createElement('div')
     probe.style.background = 'var(--state-success)'
     document.body.append(probe)
     const success = getComputedStyle(probe).backgroundColor
     probe.remove()
-    return { marker: getComputedStyle(h3, '::before').backgroundColor, success }
+    return { marker: getComputedStyle(symbol, '::after').backgroundColor, success }
   })
   expect(colours.marker).toBe(colours.success)
   await page.goto(`${base('live')}/controller`)
@@ -397,7 +432,7 @@ test('F30 the state timeline draws only the rows that changed, folds the others,
 test('F7 the ticks of every axis differ from each other', async ({ page }) => {
   await loggedIn(page, 'live')
   await overviewReady(page)
-  await expect(page.locator('figure.chart').filter({ has: page.getByRole('heading', { name: '50 FBH Haus: Vorlauf in Abhängigkeit von der Aussentemperatur' }) }).locator('circle.dot').first()).toBeVisible()
+  await expect(card(page, 'chart:curve:1/1').locator('circle.dot').first()).toBeVisible()
   expect(await tickProblems(page)).toEqual([])
 })
 
@@ -512,7 +547,7 @@ test('F3 F6 F7 nothing of the overview and the data pages is cut off or scrolls 
 test('F3 F28 current readings, circuit settings and full values fit their cards at double text size', async ({ page }) => {
   await loggedIn(page, 'postgres')
   await cardsReady(page)
-  const cards = page.locator('.overview .slot > article.card')
+  const cards = page.locator('.overview .slot .card-body > .card')
   const circuitLink = cards.locator('.actions a').first()
   for (const [width, percent] of [[320, 200], [390, 100], [1280, 100]]) {
     await page.setViewportSize({ width, height: 900 })

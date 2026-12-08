@@ -440,6 +440,7 @@ test('F34 a single area is one JSON file without the others, and the time series
   }
   expect(csvRecords(files.get('history_raw.csv')!)[0]).toEqual(['series', 't', 't_iso', 'v'])
   expect(csvRecords(files.get('energy_quarter.csv')!)[0]).toEqual(['bucket', 'bucket_iso', 'consumer', 'amount', 'amount_unit', 'covered'])
+  expect(csvRecords(files.get('energy_pause.csv')!)[0]).toEqual(['t', 't_iso', 'a', 'b', 'c'])
   expect(csvRecords(files.get('energy_model_topology.csv')!)[0]).toEqual(['signature', 'since_time'])
   // the log with the time series and CSV stays in the JSON file
   await choose(page, 'log')

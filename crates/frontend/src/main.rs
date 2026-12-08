@@ -11,6 +11,7 @@ mod format;
 mod operating;
 mod overview;
 mod pages;
+mod period;
 mod shift;
 mod state;
 mod status;
@@ -40,8 +41,25 @@ struct AuthAnswer {
     mode: String,
 }
 
+/// Connects the header refresh control to the page currently on screen.
+#[derive(Clone, Copy)]
+struct ActivePageRefresh(RwSignal<Option<RwSignal<u32>>>);
+
+fn page_refresh() -> RwSignal<u32> {
+    let refresh = RwSignal::new(0);
+    let active = expect_context::<ActivePageRefresh>().0;
+    active.set(Some(refresh));
+    on_cleanup(move || {
+        if active.try_get_untracked() == Some(Some(refresh)) {
+            let _ = active.try_set(None);
+        }
+    });
+    refresh
+}
+
 #[component]
 fn Navigation() -> impl IntoView {
+    let active_refresh = expect_context::<ActivePageRefresh>().0;
     let logout = move |_: ()| {
         spawn_local(async move {
             let answer = post::<LogoutAnswer>("/api/logout", &json!({})).await;
@@ -100,7 +118,14 @@ fn Navigation() -> impl IntoView {
             user=Signal::derive(|| session().map(|s| s.username).unwrap_or_default())
             settings=Signal::derive(|| NavLink { label: t("nav.all_settings"), href: url(&format!("settings?{}", operating::SHOW_ALL)), icon: Some(Icon::Settings) })
             on_logout=Callback::new(logout)
-        />
+        >
+            {move || active_refresh.get().map(|refresh| view! {
+                <button type="button" class="refresh-unit" aria-label=move || t("unit.refresh")
+                    title=move || t("unit.refresh") on:click=move |_| refresh.update(|n| *n += 1)>
+                    {ui_kit::icons::icon(Icon::Refresh)}
+                </button>
+            })}
+        </Header>
     }
 }
 
@@ -124,7 +149,9 @@ fn take_login_error() {
 
 #[component]
 fn App() -> impl IntoView {
+    provide_context(ActivePageRefresh(RwSignal::new(None)));
     let checked = RwSignal::new(false);
+    let startup_failure = RwSignal::new(None::<Failure>);
     let online = window_event_listener(leptos::ev::online, |_| state::check_connection());
     let offline = window_event_listener(leptos::ev::offline, |_| state::check_connection());
     on_cleanup(move || { online.remove(); offline.remove(); });
@@ -140,6 +167,9 @@ fn App() -> impl IntoView {
                 load_units(false);
             }
             Err(Failure::Api { body, .. }) if body.code == "session_expired" => set_login_reason(Some(body.code)),
+            Err(failure) if failure.is_connection_loss() || matches!(failure, Failure::Api { status: 500..=599, .. }) => {
+                startup_failure.set(Some(failure));
+            }
             Err(_) => {}
         }
         checked.set(true);
@@ -166,19 +196,40 @@ fn App() -> impl IntoView {
         }
     });
     let view_ready = Memo::new(move |_| ui_kit::view::stored().is_some());
+    let opening = Memo::new(move |_| !checked.get() || startup_failure.get().is_some()
+        || (session().is_some() && (!units_arrived.get() || !view_ready.get())));
+    // Keep the brand and progress indicator from the first browser paint through the first API reads.
+    Effect::new(move |_| {
+        let Some(document) = web_sys::window().and_then(|window| window.document()) else { return };
+        let Some(shell) = document.get_element_by_id("startup") else { return };
+        if !opening.get() {
+            let _ = shell.set_attribute("hidden", "");
+            return;
+        }
+        let _ = shell.remove_attribute("hidden");
+        let failure = startup_failure.get();
+        if let Some(status) = document.get_element_by_id("startup-status") {
+            let (state, role, label) = match failure {
+                Some(failure) => ("failed", "alert", format::failure_text(&failure)),
+                None => ("loading", "status", t("app.starting")),
+            };
+            let _ = shell.set_attribute("data-state", state);
+            let _ = status.set_attribute("role", role);
+            status.set_text_content(Some(&label));
+        }
+        if let Ok(Some(retry)) = shell.query_selector("button") {
+            retry.set_text_content(Some(&t("ui.view.retry")));
+        }
+    });
     let router_base = base().trim_end_matches('/').to_owned();
     view! {
         <Router base=router_base>
             {move || {
-                if !checked.get() {
-                    return view! { <p class="message info" role="status">{t("app.starting")}</p> }.into_any();
+                if opening.get() {
+                    return ().into_any();
                 }
                 if session().is_none() {
                     return view! { <pages::Login /> }.into_any();
-                }
-                // Wait for the initial component list and user view before showing the header.
-                if !units_arrived.get() || !view_ready.get() {
-                    return view! { <p class="message info" role="status">{t("app.starting")}</p> }.into_any();
                 }
                 view! {
                     <Navigation />

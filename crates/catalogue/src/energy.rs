@@ -8,7 +8,7 @@
 //! the consumer the heat pump served at its start, by the rules of `assign`.
 
 use crate::graphs::{
-    CIRCUIT_STATE, HEATER_BUFFER, HEATER_HOT_WATER, HEAT_PUMP_HOT_WATER, HEAT_PUMP_STATUS, POWER_ELECTRICAL, TANK_TEMPERATURE,
+    CIRCUIT_STATE, FLOW, RETURN, HEATER_BUFFER, HEATER_HOT_WATER, HEAT_PUMP_HOT_WATER, HEAT_PUMP_STATUS, POWER_ELECTRICAL, POWER_HEATING, TANK_TEMPERATURE,
     Timings,
 };
 pub use crate::projection::{Context, Method, Projection};
@@ -17,6 +17,10 @@ use crate::{Catalogue, FIXED_UNITS, HEAT_PUMP_INSTANCES, Unit, UnitKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+mod circuit_weights;
+
+/// End of a completed compressor pause and the circuit supply cooling rates in K/h.
+pub type PauseRate = (i64, [Option<f64>; 3]);
 
 /// Length of one stored energy bucket in seconds, the same as the history aggregates.
 pub const QUARTER: i64 = 900;
@@ -216,6 +220,11 @@ impl Consumer {
             Consumer::Circuit3 => Some(Unit::sub(1, 3)),
             _ => None,
         }
+    }
+
+    /// A destination that could have received heat while the pump's operating mode was unknown.
+    pub fn individual_pump_use(self) -> bool {
+        self == Self::HotWater || self.circuit().is_some()
     }
 
     pub fn code(self) -> &'static str {
@@ -920,7 +929,7 @@ pub fn candidate_series() -> Vec<String> {
     for subsystem in catalogue.heat_pump_subsystems() {
         for instance in HEAT_PUMP_INSTANCES {
             let unit = Unit::sub(subsystem, instance);
-            for id in [POWER_ELECTRICAL, HEAT_PUMP_STATUS, HEAT_PUMP_HOT_WATER] {
+            for id in [POWER_ELECTRICAL, POWER_HEATING, HEAT_PUMP_STATUS, HEAT_PUMP_HOT_WATER] {
                 if catalogue.find(unit, id).is_some() {
                     keys.push(format!("{}/{id}", unit.key()));
                 }
@@ -928,7 +937,7 @@ pub fn candidate_series() -> Vec<String> {
         }
     }
     for unit in FIXED_UNITS.into_iter().filter(|u| u.kind() == UnitKind::Circuit) {
-        for id in [CIRCUIT_STATE] {
+        for id in [CIRCUIT_STATE, FLOW, RETURN].into_iter().chain(circuit_weights::flow_meter(unit).map(|(id, _)| id)) {
             keys.push(format!("{}/{id}", unit.key()));
         }
     }
@@ -975,6 +984,47 @@ fn circuit_bit(c: Consumer) -> u8 {
     match c { Consumer::Circuit1 => 1, Consumer::Circuit2 => 2, Consumer::Circuit3 => 4, _ => 0 }
 }
 
+/// Older buckets may only retain the operating purpose and its eligible circuits.
+/// Use their historical mask when present, or the known plant topology for the oldest format.
+/// A zero mask explicitly records that all circuits were inactive.
+pub fn allocate_archived(rows: Vec<EnergyRow>, known: &[Unit]) -> Vec<EnergyRow> {
+    if !rows.iter().any(|r| matches!(r.consumer, Consumer::Heating | Consumer::Cooling)) { return rows; }
+    let topology = known.iter().filter_map(|&u| Consumer::of_circuit(u)).fold(0, |mask, c| mask | circuit_bit(c));
+    allocate_masks(rows, |r| r.candidates.unwrap_or(topology))
+}
+
+/// Library callers may supply archive rows directly, and a calibrated model for a given bucket.
+pub(crate) fn allocate_recorded_candidates<'a>(rows: &'a [EnergyRow], context: Option<&Context>) -> std::borrow::Cow<'a, [EnergyRow]> {
+    let mask = |r: &EnergyRow| match r.consumer {
+        Consumer::Heating if context.and_then(|c| c.circuit_model_at(r.bucket)).is_none() => r.candidates.unwrap_or(0),
+        Consumer::Cooling => r.candidates.unwrap_or(0),
+        _ => 0,
+    };
+    if rows.iter().any(|r| mask(r) != 0) {
+        std::borrow::Cow::Owned(allocate_masks(rows.iter().cloned(), mask))
+    } else {
+        std::borrow::Cow::Borrowed(rows)
+    }
+}
+
+fn allocate_masks(rows: impl IntoIterator<Item = EnergyRow>, mask_for: impl Fn(&EnergyRow) -> u8) -> Vec<EnergyRow> {
+    let mut result = BTreeMap::<(i64, Consumer, Option<u8>), EnergyRow>::new();
+    for row in rows {
+        let mask = if matches!(row.consumer, Consumer::Heating | Consumer::Cooling) { mask_for(&row) } else { 0 };
+        let mut insert = |consumer, candidates, amount| {
+            let entry = result.entry((row.bucket, consumer, candidates)).or_insert(EnergyRow { consumer, amount: 0.0, candidates, ..row });
+            entry.amount += amount;
+            entry.covered = entry.covered.max(row.covered);
+        };
+        if mask == 0 { insert(row.consumer, row.candidates, row.amount); continue; }
+        let each = row.amount / f64::from(mask.count_ones());
+        for consumer in [Consumer::Circuit1, Consumer::Circuit2, Consumer::Circuit3] {
+            if mask & circuit_bit(consumer) != 0 { insert(consumer, None, each); }
+        }
+    }
+    result.into_values().collect()
+}
+
 /// What the calculation needs besides the samples.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
@@ -985,19 +1035,20 @@ pub struct Plan {
     pub rise: f64,
     /// Known potentially active circuits, including parts without a usable state sample.
     pub circuits: Vec<Unit>,
+    /// Enabled heat pumps whose compressor pauses must coincide.
+    pub pumps: Vec<Unit>,
 }
 
 impl Plan {
     pub fn new(assignment: &Assignment, timings: Timings, now: i64) -> Plan {
-        Plan { timings, now, rise: assignment.hot_water_rise, circuits: Vec::new() }
+        Plan { timings, now, rise: assignment.hot_water_rise, circuits: Vec::new(), pumps: Vec::new() }
     }
 
     /// How far before and after a stretch of buckets the samples are read: a sample holds into the
     /// stretch from up to the longest hold before it, defrosting looks back to the change into it,
     /// at most `DEFROST_LOOKBACK`, and to the status held up to there, at most that hold earlier,
-    /// and the rise and the next sample lie within that after it. Every rule
-    /// of `assign` looks no further, so a stretch computed alone gives what it gives within a
-    /// longer one.
+    /// and the rise and the next sample lie within that after it. Earlier completed heating
+    /// pauses are supplied separately as calibration history.
     pub fn margin(&self) -> i64 {
         2 * self.timings.longest_hold() + DEFROST_LOOKBACK.max(RISE_HALF_WINDOW)
     }
@@ -1021,6 +1072,7 @@ fn sample_at(series: &[(i64, Option<f64>)], t: i64, plan: &Plan) -> Option<(i64,
 /// The series of one heat pump the calculation reads.
 struct Pump<'a> {
     power: &'a [(i64, Option<f64>)],
+    heat: Option<&'a [(i64, Option<f64>)]>,
     status: Option<&'a [(i64, Option<f64>)]>,
     hot_water: Option<&'a [(i64, Option<f64>)]>,
 }
@@ -1030,6 +1082,9 @@ struct Circuit<'a> {
     unit: Unit,
     /// The current state 5003: 1 heating, 2 cooling.
     state: Option<&'a [(i64, Option<f64>)]>,
+    supply: Option<&'a [(i64, Option<f64>)]>,
+    returning: Option<&'a [(i64, Option<f64>)]>,
+    volume_flow: Option<(&'a [(i64, Option<f64>)], f64)>,
 }
 
 fn possible_circuits(purpose: Consumer, circuits: &[Circuit], time: i64, plan: &Plan) -> Option<u8> {
@@ -1068,7 +1123,8 @@ const CIRCUIT_HEATING: i64 = 1;
 /// The state 5003 of a circuit that cools.
 const CIRCUIT_COOLING: i64 = 2;
 
-/// One active circuit receives the energy; several active circuits remain unassigned.
+/// One active circuit identifies the consumer. Simultaneous operation identifies the purpose
+/// whose energy will be apportioned between the corresponding circuits.
 fn by_active(active: &[(Consumer, &Circuit, i64)]) -> Vec<(Consumer, f64)> {
     let consumer = match active {
         [] => Consumer::Other,
@@ -1081,8 +1137,8 @@ fn by_active(active: &[(Consumer, &Circuit, i64)]) -> Vec<(Consumer, f64)> {
 }
 
 /// Assigns integrated electrical power using the recorded operating states.
-/// A single matching circuit receives the energy. Several matching circuits have no measured
-/// shares: temperatures without volume flow cannot establish their energy consumption.
+/// A single matching circuit receives the energy. When multiple circuits match, the caller
+/// calculates their shares separately from the hydraulic readings or recent heating pauses.
 /// Status 1154 identifies heating, hot water or cooling; its pool state names no circuit.
 /// Defrosting retains the interrupted state for at most `DEFROST_LOOKBACK`.
 /// Without that status, the configured hot-water temperature rise is an estimate.
@@ -1202,7 +1258,7 @@ fn assignment_changes(plan: &Plan, pump: &Pump, tank: Option<&[(i64, Option<f64>
         add(water, &[-RISE_HALF_WINDOW, RISE_HALF_WINDOW]);
     }
     for circuit in circuits {
-        for series in [circuit.state].into_iter().flatten() {
+        for series in [circuit.state, circuit.supply, circuit.returning, circuit.volume_flow.map(|(s, _)| s)].into_iter().flatten() {
             add(series, &[0]);
         }
     }
@@ -1214,15 +1270,23 @@ fn assignment_changes(plan: &Plan, pump: &Pump, tank: Option<&[(i64, Option<f64>
 /// assignment may change, so the result is the same as when every reading was stored, also with
 /// rounds further apart than the interval.
 pub fn compute(samples: &Samples, plan: &Plan, a: i64, b: i64) -> Vec<EnergyRow> {
+    compute_with_pauses(samples, plan, a, b, &[]).0
+}
+
+/// Earlier archived pauses provide calibration across raw-retention and report boundaries.
+pub fn compute_with_pauses(samples: &Samples, plan: &Plan, a: i64, b: i64, archived: &[PauseRate]) -> (Vec<EnergyRow>, Vec<PauseRate>) {
     let series = |unit: Unit, id: u32| samples.get(&format!("{}/{id}", unit.key())).map(Vec::as_slice);
     let mut pumps: Vec<Pump> = Vec::new();
+    let mut expected_pumps: BTreeSet<Unit> = plan.pumps.iter().copied().collect();
     let mut circuit_units: BTreeSet<Unit> = plan.circuits.iter().copied().filter(|unit| unit.kind() == UnitKind::Circuit).collect();
     for key in samples.keys() {
         let Some((unit_key, id)) = key.rsplit_once('/') else { continue };
         let (Some(unit), Ok(id)) = (Unit::parse(unit_key), id.parse::<u32>()) else { continue };
+        if unit.kind() == UnitKind::HeatPump { expected_pumps.insert(unit); }
         match (unit.kind(), id) {
             (UnitKind::HeatPump, POWER_ELECTRICAL) => pumps.push(Pump {
                 power: samples[key].as_slice(),
+                heat: series(unit, POWER_HEATING),
                 status: series(unit, HEAT_PUMP_STATUS),
                 hot_water: series(unit, HEAT_PUMP_HOT_WATER),
             }),
@@ -1237,15 +1301,26 @@ pub fn compute(samples: &Samples, plan: &Plan, a: i64, b: i64) -> Vec<EnergyRow>
         .map(|unit| Circuit {
             unit,
             state: series(unit, CIRCUIT_STATE),
+            supply: series(unit, FLOW),
+            returning: series(unit, RETURN),
+            volume_flow: circuit_weights::flow_meter(unit).and_then(|(id, factor)| Some((series(unit, id)?, factor))),
         })
         .collect();
     let tank = series(HOT_WATER_TANK, TANK_TEMPERATURE);
     let heater_windows = heater_rise_windows(series(HEATER_HOT_WATER.0, HEATER_HOT_WATER.1).unwrap_or_default(), plan);
+    let observed = if pumps.len() == expected_pumps.len() {
+        circuit_weights::Pauses::read(&pumps, &circuits, plan, tank).0
+    } else { Vec::new() };
+    if a >= b { return (Vec::new(), observed); }
+    let mut merged: BTreeMap<i64, [Option<f64>; 3]> = archived.iter().copied().collect();
+    merged.extend(observed.iter().copied());
+    let pauses = circuit_weights::Pauses(merged.into_iter().collect());
     let mut energy: BTreeMap<(i64, Consumer, Option<u8>), f64> = BTreeMap::new();
     let mut covered: Vec<BTreeMap<i64, i64>> = Vec::new();
     for pump in &pumps {
         let mut seconds: BTreeMap<i64, i64> = BTreeMap::new();
         let mut changes = assignment_changes(plan, pump, tank, &circuits);
+        changes.extend(pauses.ends());
         changes.extend(heater_windows.iter().flat_map(|&(start, end)| [start, end]));
         for (i, (t, value)) in pump.power.iter().enumerate() {
             let Some(kw) = value else { continue };
@@ -1261,7 +1336,14 @@ pub fn compute(samples: &Samples, plan: &Plan, a: i64, b: i64) -> Vec<EnergyRow>
                 if to <= from {
                     continue;
                 }
-                let shares = if *kw > 0.0 { assign(plan, pump, tank, &circuits, &heater_windows, *point) } else { Vec::new() };
+                let mut shares = if *kw > 0.0 { assign(plan, pump, tank, &circuits, &heater_windows, *point) } else { Vec::new() };
+                if let [(purpose, _)] = shares.as_slice() {
+                    let mask = if purpose.circuit().is_some() { Some(circuit_bit(*purpose)) }
+                        else { possible_circuits(*purpose, &circuits, *point, plan) };
+                    if let Some(mask) = mask.filter(|mask| *mask != 0) {
+                        shares = circuit_weights::weights(*purpose, mask, &circuits, &pauses, *point, plan);
+                    }
+                }
                 per_bucket(from, to, |bucket, duration| {
                     *seconds.entry(bucket).or_default() += duration;
                     for (consumer, share) in &shares {
@@ -1305,7 +1387,7 @@ pub fn compute(samples: &Samples, plan: &Plan, a: i64, b: i64) -> Vec<EnergyRow>
         rows.extend(on.into_iter().map(|(bucket, (hours, seconds))| EnergyRow { bucket, consumer, candidates: None, amount: hours, covered: seconds }));
     }
     rows.sort_by(|x, y| (x.bucket, x.consumer).cmp(&(y.bucket, y.consumer)));
-    rows
+    (rows, observed)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1477,6 +1559,14 @@ pub struct ReportRow {
     pub assumed: bool,
 }
 
+impl ReportRow {
+    pub fn has_unknown_pump_use(&self, projected: bool) -> bool {
+        self.consumers.get(Consumer::Other.code()).is_some_and(|cost| {
+            (if projected { cost.projected_kwh } else { cost.kwh }) > 0.0
+        })
+    }
+}
+
 fn is_shared(consumer: Consumer) -> bool {
     matches!(consumer, Consumer::Heating | Consumer::Cooling | Consumer::Pool)
 }
@@ -1548,22 +1638,24 @@ pub struct Report {
 }
 
 impl Report {
-    /// A listed circuit has no assigned energy while common energy remains unassigned.
-    /// Its internal zero records no allocation, not proof of zero consumption.
-    pub fn circuit_allocation_missing(&self, consumer: Consumer) -> bool {
-        consumer.circuit().is_some() && self.total.consumers.get(consumer.code()).is_none_or(|c| c.kwh == 0.0 && c.projected_kwh == 0.0)
-            && (self.row_circuit_allocation_missing(&self.total, consumer, false) || self.row_circuit_allocation_missing(&self.total, consumer, true))
+    /// A consumer with no assigned energy may still have received heat during an unresolved interval.
+    pub fn allocation_missing(&self, consumer: Consumer) -> bool {
+        self.total.consumers.get(consumer.code()).is_none_or(|c| c.kwh == 0.0 && c.projected_kwh == 0.0)
+            && (self.row_allocation_missing(&self.total, consumer, false) || self.row_allocation_missing(&self.total, consumer, true))
     }
 
     /// The same distinction for one chart interval, preserving gaps beside known allocations.
-    pub fn row_circuit_allocation_missing(&self, row: &ReportRow, consumer: Consumer, projected: bool) -> bool {
+    pub fn row_allocation_missing(&self, row: &ReportRow, consumer: Consumer, projected: bool) -> bool {
         let amount = |cost: &ConsumerCost| if projected { cost.projected_kwh } else { cost.kwh };
         let possible = row.consumers.get(consumer.code()).is_some_and(|cost| {
             (if projected { cost.projected_possible_kwh } else { cost.possible_kwh }) > 0.0
         });
-        let unknown = possible || unassigned_energy(row).any(|cost| amount(cost) != 0.0) || (!projected && row.seconds > 0 && row.covered == 0);
-        consumer.circuit().is_some() && unknown
-            && row.consumers.get(consumer.code()).is_none_or(|cost| amount(cost) == 0.0)
+        let unknown = if consumer == Consumer::HotWater {
+            row.has_unknown_pump_use(projected)
+        } else {
+            consumer.circuit().is_some() && (possible || unassigned_energy(row).any(|cost| amount(cost) != 0.0) || (!projected && row.seconds > 0 && row.covered == 0))
+        };
+        unknown && row.consumers.get(consumer.code()).is_none_or(|cost| amount(cost) == 0.0)
     }
 
     /// Known money remains displayable without power coverage, including allocated fixed fees.
@@ -1572,7 +1664,7 @@ impl Report {
         let value = if projected { cost.projected_chf } else { cost.chf };
         let projection = row.projected_seconds > 0 || row.forecast_seconds > 0 || row.projected_kwh != 0.0;
         let known = if projected { projection } else { row.covered > 0 || row.kwh != 0.0 || projection };
-        (value != 0.0 || (known && !self.row_circuit_allocation_missing(row, consumer, projected))).then_some(value)
+        (value != 0.0 || (known && !self.row_allocation_missing(row, consumer, projected))).then_some(value)
     }
 
     /// Fixed fees without a consumer remain known even without a power-based forecast.
@@ -1761,7 +1853,12 @@ pub fn report_projected(rows: &[EnergyRow], settings: &EnergySettings, from_day:
 /// the rows are cut at the full hours, so a start or an end inside an hour gives a partial first or
 /// last row. `rows` holds the quarter hours from the one of `start` on, as `clip` gives them.
 pub fn report_window(rows: &[EnergyRow], settings: &EnergySettings, start: i64, end: i64, now: i64, context: &Context) -> Report {
-    costs(rows, settings, &Range::window(start, end), now, Some(context))
+    report_interval(rows, settings, start..end, Step::Hour, now, context)
+}
+
+/// Report an exact interval, clipping the first and last local hour, day, month or year.
+pub fn report_interval(rows: &[EnergyRow], settings: &EnergySettings, interval: std::ops::Range<i64>, step: Step, now: i64, context: &Context) -> Report {
+    costs(rows, settings, &Range::window(interval.start, interval.end, step), now, Some(context))
 }
 
 /// The quarter hour cut by the start or the end of a stretch.
@@ -1815,10 +1912,21 @@ impl Range {
         Range { start: zurich::midnight(from_day), end: zurich::midnight(to_day + 1), from_day, to_day, step, bounds: row_bounds(from_day, to_day, step) }
     }
 
-    fn window(start: i64, end: i64) -> Range {
+    fn window(start: i64, end: i64, step: Step) -> Range {
         let end = end.max(start);
         let last = if end > start { end - 1 } else { start };
-        Range { start, end, from_day: zurich::local_day(start), to_day: zurich::local_day(last), step: Step::Hour, bounds: hour_bounds(start, end) }
+        let (from_day, to_day) = (zurich::local_day(start), zurich::local_day(last));
+        let bounds = if start == end {
+            Vec::new()
+        } else if step == Step::Hour {
+            hour_bounds(start, end)
+        } else {
+            let mut bounds = row_bounds(from_day, to_day, step);
+            if let Some(first) = bounds.first_mut() { first.0 = start; }
+            if let Some(last) = bounds.last_mut() { last.1 = end; }
+            bounds
+        };
+        Range { start, end, from_day, to_day, step, bounds }
     }
 }
 
@@ -1835,6 +1943,7 @@ fn costs(rows: &[EnergyRow], settings: &EnergySettings, range: &Range, now: i64,
     let mut present: BTreeSet<Consumer> = [Consumer::HotWater].into_iter().collect();
     let mut used_models = BTreeMap::new();
     let mut circuits: BTreeSet<Consumer> = context.iter().flat_map(|c| c.circuits.iter().filter_map(|u| Consumer::of_circuit(*u))).collect();
+    let rows = allocate_recorded_candidates(rows, context);
     let selected = rows.iter().filter(|row| row.bucket < range.end && row.bucket.saturating_add(QUARTER) > range.start);
     for row in selected.clone() {
         if row.consumer.circuit().is_some() { circuits.insert(row.consumer); }
@@ -2648,6 +2757,69 @@ mod tests {
     }
 
     #[test]
+    fn only_completed_heating_pauses_of_ten_minutes_supply_weights_even_after_raw_retention() {
+        let start = 3000 * QUARTER;
+        let off = start + 300;
+        for (minutes, expected) in [(9, 0.5), (10, 2.0 / 3.0)] {
+            let on = off + minutes * 60;
+            let end = on + 600;
+            let supply = |rate: f64| every_minute(start, end, |t| Some(40.0 - rate * (t - off).clamp(0, on - off) as f64 / 60.0));
+            let power = |kw| every_minute(start, end, |t| Some(if (off..on).contains(&t) { 0.0 } else { kw }));
+            let heating = every_minute(start, end, |_| Some(1.0));
+            let mut s = samples(&[
+                ("1007/1/1049", power(4.5)), ("1007/1/1050", power(13.5)),
+                ("1/1/5003", heating.clone()), ("1/2/5003", heating),
+                ("1/1/1001", supply(0.2)), ("1/2/1001", supply(0.1)),
+            ]);
+            let profile = plan(None);
+            let (before, _) = compute_with_pauses(&s, &profile, start, off, &[]);
+            assert!(close(sum(&before, Consumer::Circuit1), 0.1875));
+            let (after, history) = compute_with_pauses(&s, &profile, on, end, &[]);
+            assert!(close(sum(&after, Consumer::Circuit1), 0.75 * expected));
+            assert!(close(sum(&after, Consumer::Circuit2), 0.75 * (1.0 - expected)));
+            assert_eq!(history.len(), usize::from(minutes == 10));
+            if let Some((time, rates)) = history.first() {
+                assert_eq!(*time, on);
+                assert!(close(rates[0].unwrap(), 12.0));
+                assert!(close(rates[1].unwrap(), 6.0));
+                let mut second_pump = profile.clone();
+                second_pump.pumps.push(Unit::sub(1007, 2));
+                let mut other_observations = s.clone();
+                other_observations.insert("1007/2/1050".into(), power(10.0));
+                for (data, inventory) in [(&s, &second_pump), (&other_observations, &profile)] {
+                    let (rows, pauses) = compute_with_pauses(data, inventory, on, end, &[]);
+                    assert!(pauses.is_empty());
+                    assert!(close(sum(&rows, Consumer::Circuit1), 0.375));
+                    assert!(close(sum(&rows, Consumer::Circuit2), 0.375));
+                }
+            }
+            for values in s.values_mut() { values.retain(|(t, _)| *t >= on); }
+            let archived = compute_with_pauses(&s, &profile, on, end, &history).0;
+            assert_eq!(after, archived);
+        }
+    }
+
+    #[test]
+    fn standby_power_before_a_pause_does_not_establish_a_heating_cycle() {
+        let start = 3000 * QUARTER;
+        let off = start + 300;
+        let on = off + 600;
+        let end = on + 300;
+        let profile = plan(None);
+        for prior_status in [0.0, 1.0, 2.0] {
+            let s = samples(&[
+                ("1004/1/1049", every_minute(start, end, |t| Some(if (off..on).contains(&t) { 0.0 } else { 0.3 }))),
+                ("1004/1/1154", every_minute(start, end, |t| Some(if t < off { prior_status } else if t < on { 0.0 } else { 2.0 }))),
+                ("1/1/5003", constant(start, end, 1.0)), ("1/2/5003", constant(start, end, 1.0)),
+                ("1/1/1001", every_minute(start, end, |t| Some(45.0 - (t - off).clamp(0, 600) as f64 / 600.0))),
+                ("1/2/1001", every_minute(start, end, |t| Some(30.0 - (t - off).clamp(0, 600) as f64 / 600.0))),
+            ]);
+            let (_, pauses) = compute_with_pauses(&s, &profile, on, end, &[]);
+            assert_eq!(pauses.len(), usize::from(prior_status == 2.0));
+        }
+    }
+
+    #[test]
     fn gaps_stay_gaps_and_missing_values_count_nothing() {
         let start = 1000 * QUARTER;
         // 4 kW for an hour, then nothing recorded for an hour, then a missing value for a quarter
@@ -2686,8 +2858,8 @@ mod tests {
             ("1/2/1002", spread(30.0)),
         ]);
         let rows = compute(&s, &plan(Some("1/2")), start, end);
-        assert!(close(sum(&rows, Consumer::Circuit1), 6.0), "{}", sum(&rows, Consumer::Circuit1));
-        assert!(close(sum(&rows, Consumer::Heating), 6.0), "{}", sum(&rows, Consumer::Heating));
+        assert!(close(sum(&rows, Consumer::Circuit1), 9.0));
+        assert!(close(sum(&rows, Consumer::Circuit2), 3.0));
         // the rise is measured over ten minutes, so five minutes at each end of the charge count as other
         let (hot_water, other) = (sum(&rows, Consumer::HotWater), sum(&rows, Consumer::Other));
         assert!((4.5..=6.0).contains(&hot_water), "{hot_water}");
@@ -2704,9 +2876,9 @@ mod tests {
         let status = every_minute(start, end, |t| Some(if t < start + 1200 { 3.0 } else if t < start + 1800 { 10.0 } else { 4.0 }));
         let s = samples(&[("1004/1/1049", every_minute(start, end, |_| Some(3.0))), ("1004/1/1154", status), ("1/1/5003", every_minute(start, end, |_| Some(1.0)))]);
         let rows = compute(&s, &plan(None), start, end);
-        assert!(close(sum(&rows, Consumer::Heating), 1.5), "{}", sum(&rows, Consumer::Heating));
+        assert!(close(sum(&rows, Consumer::Circuit1), 1.5));
         assert!(close(sum(&rows, Consumer::HotWater), 1.5));
-        assert!(close(sum(&rows, Consumer::Circuit1), 0.0), "the circuit state does not override the status");
+        assert!(close(sum(&rows, Consumer::Heating), 0.0));
     }
 
     #[test]
@@ -2732,9 +2904,9 @@ mod tests {
             assert!(close(sum(&whole, consumer), sum(&split, consumer)), "{consumer:?}: {} against {}", sum(&whole, consumer), sum(&split, consumer));
         }
         assert_eq!(whole, split, "every bucket alike");
-        // The defrosting at the second stretch retains the earlier unassigned heating.
+        // Defrosting retains the previous heating assignment across the bucket boundary.
         let second = compute(&s, &p, defrost, defrost + 1200);
-        assert!(close(sum(&second, Consumer::Heating), 4.0 * 1200.0 / 3600.0), "{}", sum(&second, Consumer::Heating));
+        assert!(close(sum(&second, Consumer::Circuit1), 4.0 * 1200.0 / 3600.0));
         assert!(close(sum(&second, Consumer::Other), 0.0));
     }
 
@@ -2907,7 +3079,7 @@ mod tests {
     }
 
     #[test]
-    fn simultaneous_circuits_keep_their_combined_energy_unassigned_even_with_known_temperatures() {
+    fn simultaneous_circuits_share_electrical_energy_by_their_measured_temperature_differences() {
         let start = 5000 * QUARTER;
         let end = start + HOUR;
         let c = |v| constant(start, end, v);
@@ -2917,9 +3089,12 @@ mod tests {
         for cooling in [false, true] {
             list[1].1 = c(if cooling { 2.0 } else { 1.0 });
             list[2].1 = list[1].1.clone();
+            list[4].1 = c(if cooling { 40.0 } else { 30.0 });
+            list[6].1 = c(if cooling { 36.0 } else { 30.0 });
             let rows = compute(&samples(&list), &plan(None), start, end);
-            assert!(close(sum(&rows, if cooling { Consumer::Cooling } else { Consumer::Heating }), 6.0));
-            assert!(close(sum(&rows, Consumer::Circuit1) + sum(&rows, Consumer::Circuit2), 0.0));
+            assert!(close(sum(&rows, Consumer::Circuit1), 3.75));
+            assert!(close(sum(&rows, Consumer::Circuit2), 2.25));
+            assert!(close(rows.iter().map(|r| r.amount).sum(), 6.0));
         }
         list[1].1 = c(1.0);
         list[2].1 = c(0.0);
@@ -2959,7 +3134,7 @@ mod tests {
     }
 
     #[test]
-    fn only_measured_exclusive_operation_identifies_a_circuit_regardless_of_topology_or_setpoints() {
+    fn missing_branch_measurements_share_energy_only_among_running_circuits_regardless_of_setpoints() {
         let start = 3200 * QUARTER;
         let end = start + HOUR;
         for count in 1..=3 {
@@ -2983,18 +3158,13 @@ mod tests {
                     let rows = compute(&readings, &plan, start, end);
                     let context = Context { circuits: plan.circuits, ..Default::default() };
                     let result = report_window(&rows, &settings(vec![period("1970-01-01",25.)]), start, end, end, &context);
-                    let shared = simultaneous && count > 1;
                     assert!(close(result.total.kwh, 8.) && close(result.total.chf, 2.));
-                    assert!(close(result.total.shared_kwh, if shared { 8. } else { 0. }));
+                    assert!(close(result.total.shared_kwh, 0.));
                     for &unit in &context.circuits {
                         let cost = &result.total.consumers[Consumer::of_circuit(unit).unwrap().code()];
-                        let direct = !shared && unit == Unit::sub(1,only);
-                        if direct {
-                            assert!(close(cost.kwh, 8.) && close(cost.chf, 2.));
-                        } else {
-                            assert_eq!((cost.kwh, cost.chf), (0., 0.));
-                        }
-                        assert_eq!(serde_json::to_value(cost).unwrap()["unresolved"],json!({"kwh":shared,"chf":shared}));
+                        let kwh = if simultaneous { 8. / f64::from(count) } else if unit == Unit::sub(1,only) { 8. } else { 0. };
+                        assert!(close(cost.kwh, kwh) && close(cost.chf, 0.25 * kwh));
+                        assert_eq!(serde_json::to_value(cost).unwrap()["unresolved"],json!({"kwh":false,"chf":false}));
                     }
                     let json = serde_json::to_value(result).unwrap();
                     assert!(json.get("circuit_models").is_none() && json.get("circuit_model").is_none());
@@ -3006,7 +3176,7 @@ mod tests {
     }
 
     #[test]
-    fn unresolved_energy_and_cost_follow_each_intervals_eligible_circuits_and_signed_tariff() {
+    fn archived_heating_uses_only_its_eligible_circuits_and_its_signed_tariff() {
         let start = at("2026-03-05",0,0);
         let end = start + 2 * QUARTER;
         let mut t = period("1970-01-01",0.);
@@ -3019,18 +3189,20 @@ mod tests {
         for price in [20.,-20.] {
             t.components[0].price = price;
             let report = report_window(&rows,&settings(vec![t.clone()]),start,end,end,&Context::default());
-            assert!(close(report.total.shared_chf,0.03*price));
-            for (name, chf) in [("circuit_1_1",false),("circuit_1_2",true),("circuit_1_3",true)] {
-                assert_eq!(serde_json::to_value(&report.total.consumers[name]).unwrap()["unresolved"],json!({"kwh":true,"chf":chf}));
+            assert!(close(report.total.chf,0.03*price) && close(report.total.shared_chf,0.));
+            for (name, kwh, chf) in [("circuit_1_1",1.,0.),("circuit_1_2",2.5,0.015*price),("circuit_1_3",1.5,0.015*price)] {
+                let cost = &report.total.consumers[name];
+                assert!(close(cost.kwh,kwh) && close(cost.energy_chf,chf));
+                assert_eq!(cost.unresolved.unwrap_or_default(), Unresolved::default());
             }
         }
         let unpriced = report_window(&rows,&EnergySettings::default(),start,end,end,&Context::default());
         assert_eq!(unpriced.total.untariffed_kwh,5.);
-        assert_eq!(serde_json::to_value(&unpriced.total.consumers["circuit_1_1"]).unwrap()["unresolved"],json!({"kwh":true,"chf":true}));
+        assert_eq!(unpriced.total.consumers["circuit_1_1"].untariffed_kwh,1.);
     }
 
     #[test]
-    fn circuit_bounds_follow_the_candidates_in_each_interval_and_keep_shared_energy_once_in_the_total() {
+    fn archived_and_live_circuit_costs_agree_when_the_active_set_changes_inside_a_quarter() {
         let day = local_day(1_700_000_000);
         let start = midnight(day);
         let end = start + 1800;
@@ -3041,6 +3213,15 @@ mod tests {
             ("1/2/5003", switched(true)), ("1/3/5003", switched(false)),
         ]);
         let rows = compute(&series, &plan(None), start, end);
+        assert!(close(sum(&rows, Consumer::Circuit1), 3.));
+        assert!(close(sum(&rows, Consumer::Circuit2), 1.));
+        assert!(close(sum(&rows, Consumer::Circuit3), 2.));
+        // Older persisted rows retain the recorded candidate set and signed costs.
+        let rows = [
+            EnergyRow { bucket: start, consumer: Consumer::Heating, candidates: Some(3), amount: 2., covered: QUARTER },
+            EnergyRow { bucket: start, consumer: Consumer::Heating, candidates: Some(5), amount: 1., covered: QUARTER },
+            EnergyRow { bucket: start + QUARTER, consumer: Consumer::Heating, candidates: Some(5), amount: 3., covered: QUARTER },
+        ];
         let shared: Vec<_> = rows.iter().filter(|r| r.consumer == Consumer::Heating).collect();
         assert!(shared.iter().any(|r| r.storage_code() == "heating@3"));
         assert!(shared.iter().any(|r| r.storage_code() == "heating@5"));
@@ -3050,17 +3231,17 @@ mod tests {
         let context = Context { circuits: vec![Unit::sub(1,1), Unit::sub(1,2), Unit::sub(1,3)], ..Context::default() };
         let priced = settings(vec![period("1970-01-01", 10.0)]);
         let result = report_window(&rows, &priced, start, end, end, &context);
-        assert!(close(result.total.kwh, 6.0) && close(result.total.shared_kwh, 6.0));
-        assert!(close(result.total.chf, 0.6) && close(result.total.shared_chf, 0.6));
+        assert!(close(result.total.kwh, 6.0) && close(result.total.shared_kwh, 0.0));
+        assert!(close(result.total.chf, 0.6) && close(result.total.shared_chf, 0.0));
         assert!(!result.consumers.contains(&Consumer::Heating) && !result.total.consumers.contains_key("heating"));
-        for (key, kwh) in [("circuit_1_1", 6.0), ("circuit_1_2", 2.0), ("circuit_1_3", 4.0)] {
+        for (key, kwh) in [("circuit_1_1", 3.0), ("circuit_1_2", 1.0), ("circuit_1_3", 2.0)] {
             let cost = &result.total.consumers[key];
-            assert!(close(cost.kwh, 0.0) && close(cost.possible_kwh, kwh));
-            assert!(close(cost.possible_chf, 0.1 * kwh));
+            assert!(close(cost.kwh, kwh) && close(cost.possible_kwh, 0.));
+            assert!(close(cost.energy_chf, 0.1 * kwh));
         }
         let negative = report_window(&rows, &settings(vec![period("1970-01-01", -10.0)]), start, end, end, &context);
         let second = &negative.total.consumers["circuit_1_2"];
-        assert!(close(second.possible_negative_chf, -0.20) && close(second.possible_chf, 0.0));
+        assert!(close(second.energy_chf, -0.10) && close(second.possible_negative_chf, 0.0));
         assert!(close(negative.total.chf, -0.60));
     }
 
@@ -3091,8 +3272,10 @@ mod tests {
                 let mut plan = plan(None);
                 plan.circuits = vec![Unit::sub(1, 1), Unit::sub(1, 2)];
                 let energy = compute(&samples(&rows), &plan, start, end);
-                assert!(close(sum(&energy, Consumer::Circuit1), 0.0) && close(sum(&energy, Consumer::Circuit2), 0.0));
-                assert!(close(sum(&energy, if status { Consumer::Heating } else { Consumer::Other }), 6.0));
+                for c in [Consumer::Circuit1, Consumer::Circuit2] {
+                    assert!(close(sum(&energy, c), if status { 3.0 } else { 0.0 }));
+                }
+                assert!(close(sum(&energy, Consumer::Other), if status { 0.0 } else { 6.0 }));
                 assert!(close(energy.iter().map(|row| row.amount).sum(), 6.0));
             }
         }
@@ -3118,10 +3301,10 @@ mod tests {
         let near = |a: [f64; 6], b: [f64; 6]| a.iter().zip(b).all(|(x, y)| close(*x, y));
         // An old pool setting does not remove an active circuit from the shared energy.
         let pool = energy(&s, &plan(Some("1/3")));
-        assert!(near(pool, [0.0, 2.0, 0.0, 0.0, 2.0, 0.0]), "{pool:?}");
+        assert!(near(pool, [1.0, 2.0, 1.0, 0.0, 0.0, 0.0]), "{pool:?}");
         // The result is the same without a historical pool setting.
         let shared = energy(&s, &plan(None));
-        assert!(near(shared, [0.0, 2.0, 0.0, 0.0, 2.0, 0.0]), "{shared:?}");
+        assert!(near(shared, [1.0, 2.0, 1.0, 0.0, 0.0, 0.0]), "{shared:?}");
         // A single matching circuit receives its energy under its actual circuit identifier.
         let alone = samples(&[("1004/1/1049", c(4.0)), ("1004/1/1154", status.clone()), ("1/1/5003", c(0.0)), ("1/2/5003", c(2.0)), ("1/3/5003", c(1.0))]);
         let pool_alone = energy(&alone, &plan(Some("1/3")));
@@ -3264,9 +3447,10 @@ mod tests {
     fn a_recorded_winter_day_without_return_temperatures_projects_its_year_by_degree_hours_at_its_tariff() {
         let w = winter_day();
         let recorded: f64 = w.minutes.iter().sum::<f64>() / 60.0;
-        // no share of a circuit is measured: no circuit gets one
-        assert!(close(sum(&w.rows, Consumer::Circuit1), 0.0) && close(sum(&w.rows, Consumer::Circuit2), 0.0), "{} {}", sum(&w.rows, Consumer::Circuit1), sum(&w.rows, Consumer::Circuit2));
-        assert!(near(sum(&w.rows, Consumer::Heating), recorded), "{} against {recorded}", sum(&w.rows, Consumer::Heating));
+        let circuit1 = sum(&w.rows, Consumer::Circuit1);
+        let circuit2 = sum(&w.rows, Consumer::Circuit2);
+        assert!(circuit1 > 0.0 && circuit2 > 0.0 && near(circuit1 + circuit2, recorded));
+        assert_eq!(sum(&w.rows, Consumer::Heating), 0.0);
         // the factor of the heating degree hours through the origin, from the recorded hours alone
         let degree = |t: f64| if t <= 15.0 { 18.0 - t } else { 0.0 };
         let per_hour: Vec<(f64, f64)> = (0..13)
@@ -3274,8 +3458,10 @@ mod tests {
             .collect();
         let factor = per_hour.iter().map(|(e, _)| e).sum::<f64>() / per_hour.iter().map(|(_, d)| d).sum::<f64>();
         let year = report_projected(&w.rows, &w.settings, day("2026-01-01"), day("2026-12-31"), Step::Month, w.now, &w.context);
-        assert_eq!(year.projection.methods["heating"], Method::DegreeHoursHeating, "{:?}", year.projection.methods);
-        assert!(close(year.total.consumers["circuit_1_1"].kwh, 0.0) && close(year.total.consumers["circuit_1_2"].kwh, 0.0), "{:?}", year.total.consumers);
+        for (name, kwh) in [("circuit_1_1", circuit1), ("circuit_1_2", circuit2)] {
+            assert_eq!(year.projection.methods[name], Method::DegreeHoursHeating);
+            assert!(near(year.total.consumers[name].kwh, kwh));
+        }
         assert!(near(year.total.kwh, recorded), "{}", year.total.kwh);
         // every month: the hours without a recording at the climate normal of its month; December
         // also after now, up to the end of the year
@@ -3285,7 +3471,8 @@ mod tests {
             let hours = (midnight(first + zurich::days_in_month(2026, month)) - midnight(first)) as f64 / HOUR as f64;
             let projected_hours = if month == 12 { hours - 13.0 } else { hours };
             let expected = factor * degree(crate::projection::NORMALS[index]) * projected_hours;
-            assert!(near(row.shared_projected_kwh, expected), "{}: {} against {expected}", row.label, row.shared_projected_kwh);
+            assert!(near(row.projected_kwh, expected), "{}: {} against {expected}", row.label, row.projected_kwh);
+            assert_eq!(row.shared_projected_kwh, 0.0);
             // the projected energy costs the tariff: before its first period at that period's prices
             assert!(near(row.projected_chf, row.projected_kwh * WINTER_PRICE), "{}: {} CHF for {} kWh", row.label, row.projected_chf, row.projected_kwh);
             assert!(near(row.chf, row.kwh * WINTER_PRICE), "{}", row.label);
@@ -3303,14 +3490,14 @@ mod tests {
     }
 
     #[test]
-    fn the_report_marks_prices_assumed_before_the_first_period_and_the_circuits_without_a_share() {
+    fn the_report_marks_prices_assumed_before_the_first_period_and_allocates_heating_to_both_circuits() {
         let w = winter_day();
         let year = report_projected(&w.rows, &w.settings, day("2026-01-01"), day("2026-12-31"), Step::Month, w.now, &w.context);
         assert_eq!(year.assumed_from.as_deref(), Some("2026-12-01"));
         // January to November are priced with the period's prices, apart from the summer months without any energy or cost
         assert!(year.rows[..11].iter().all(|r| r.assumed == (r.projected_kwh != 0.0)) && year.rows[0].assumed && !year.rows[11].assumed, "{:?}", year.rows.iter().map(|r| r.assumed).collect::<Vec<_>>());
         assert!(!year.total.partial && close(year.total.projected_untariffed_kwh, 0.0), "assumed prices are prices");
-        assert!(year.circuits_unknown);
+        assert!(!year.circuits_unknown);
         // the time after now is projected, apart from the past time without a recording
         let december = &year.rows[11];
         assert_eq!(december.forecast_seconds, midnight(day("2027-01-01")) - w.now);
@@ -3396,6 +3583,20 @@ mod tests {
         report_window(&window_rows(&w.samples, &w.samples, &w.plan, start, end), &w.settings, start, end, w.now, &w.context)
     }
 
+    #[test]
+    fn a_dashboard_interval_keeps_both_partial_days_across_the_clock_change() {
+        let sunday = zurich::parse_date("2026-10-25").unwrap();
+        let sunday_start = zurich::midnight(sunday);
+        let monday_start = zurich::midnight(sunday + 1);
+        let start = zurich::midnight(sunday - 1) + 13 * HOUR + 123;
+        let end = monday_start + 4 * HOUR + 345;
+        let report = report_interval(&[], &EnergySettings::default(), start..end, Step::Day, end, &Context::default());
+        let bounds: Vec<_> = report.rows.iter().map(|row| (row.start, row.end)).collect();
+        assert_eq!(bounds, [(start, sunday_start), (sunday_start, monday_start), (monday_start, end)]);
+        assert_eq!(report.rows[1].seconds, 25 * HOUR);
+        assert_eq!(report.total.seconds, end - start);
+    }
+
     /// Every row's coverage stays inside the row.
     fn inside(report: &Report) -> bool {
         report.rows.iter().chain([&report.total]).all(|r| r.covered <= r.seconds && r.covered >= 0)
@@ -3451,23 +3652,28 @@ mod tests {
                 assert!(!r.total.consumers.contains_key(consumer.code()));
             }
             assert!(close(r.total.kwh, 10.0) && close(r.total.chf, 1.0));
-            assert!(r.circuit_allocation_missing(Consumer::Circuit1) && r.circuit_allocation_missing(Consumer::Circuit2));
-            assert!(!r.circuit_allocation_missing(consumer) && !r.circuit_allocation_missing(Consumer::HotWater));
+            assert!(r.allocation_missing(Consumer::Circuit1) && r.allocation_missing(Consumer::Circuit2));
+            assert!(!r.allocation_missing(consumer));
+            assert_eq!(r.allocation_missing(Consumer::HotWater), consumer == Consumer::Other);
+            assert!(!r.allocation_missing(Consumer::HeaterHotWater));
         }
         let priced = settings(vec![period("2026-01-01", 10.0)]);
         let zero = report_projected(&[heating(bucket, 0.0)], &priced, d, d, Step::Day, bucket + QUARTER, &context);
-        assert!(!zero.circuit_allocation_missing(Consumer::Circuit1) && !zero.circuit_allocation_missing(Consumer::Circuit2), "known zero power has no unassigned energy");
+        let standby = [EnergyRow { bucket, consumer: Consumer::Other, candidates: None, amount: 0.0, covered: QUARTER }];
+        let idle = report_projected(&standby, &priced, d, d, Step::Day, bucket + QUARTER, &context);
+        assert!(!idle.allocation_missing(Consumer::HotWater));
+        assert!(!zero.allocation_missing(Consumer::Circuit1) && !zero.allocation_missing(Consumer::Circuit2), "known zero power has no unassigned energy");
         let mixed = vec![heating(bucket, 10.0), EnergyRow { bucket, consumer: Consumer::Circuit1, candidates: None, amount: 2.0, covered: QUARTER }];
         let r = report_projected(&mixed, &priced, d, d, Step::Day, bucket + QUARTER, &context);
-        assert!(!r.circuit_allocation_missing(Consumer::Circuit1) && r.circuit_allocation_missing(Consumer::Circuit2));
+        assert!(!r.allocation_missing(Consumer::Circuit1) && r.allocation_missing(Consumer::Circuit2));
         assert!(close(r.total.kwh, 12.0) && close(r.total.chf, 1.2));
         let separate = vec![EnergyRow { bucket, consumer: Consumer::Circuit1, candidates: None, amount: 2.0, covered: QUARTER }, heating(bucket + HOUR, 10.0)];
         let r = report_projected(&separate, &priced, d, d, Step::Hour, bucket + HOUR + QUARTER, &context);
         let assigned = r.rows.iter().find(|row| row.start == bucket).unwrap();
         let shared = r.rows.iter().find(|row| row.start == bucket + HOUR).unwrap();
-        assert!(!r.row_circuit_allocation_missing(assigned, Consumer::Circuit1, false));
-        assert!(r.row_circuit_allocation_missing(shared, Consumer::Circuit1, false), "a later unknown interval remains a chart gap despite the known total");
-        assert!(!r.circuit_allocation_missing(Consumer::Circuit1));
+        assert!(!r.row_allocation_missing(assigned, Consumer::Circuit1, false));
+        assert!(r.row_allocation_missing(shared, Consumer::Circuit1, false), "a later unknown interval remains a chart gap despite the known total");
+        assert!(!r.allocation_missing(Consumer::Circuit1));
     }
 
     #[test]
@@ -3509,7 +3715,7 @@ mod tests {
         for allocation in [FeeAllocation::None, FeeAllocation::Energy, FeeAllocation::Fixed { shares: [("circuit_1_1".into(), 100.0)].into_iter().collect() }] {
             s.fee_allocation = allocation;
             let r = report_projected(&[], &s, d, d, Step::Hour, at("2026-02-02", 12, 0), &context);
-            assert!(r.circuit_allocation_missing(Consumer::Circuit1));
+            assert!(r.allocation_missing(Consumer::Circuit1));
             assert_eq!((r.total.covered, r.total.projected_seconds, r.total.forecast_seconds), (0, 0, 0));
             for projected in [false, true] {
                 let chart: f64 = r.rows.iter().map(|row| r.row_cost(row, Consumer::Circuit1, projected).unwrap_or(0.0) + r.row_unallocated_cost(row, projected).unwrap_or(0.0)).sum();

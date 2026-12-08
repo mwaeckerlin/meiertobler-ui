@@ -1,3 +1,18 @@
+- 2026-12-08 **1.0.15**
+    - Move any dashboard card by its handle. The card follows the pointer and the dashboard saves its new position when you release it.
+    - Click a card title to rename it. Choose Edit in its menu to select readings by circuit or reorder them by their handles. The default title follows the selection until you give it a name.
+    - Reading and chart cards share the Table, Edit and Remove actions. Select a reading on the card to open its datapoint.
+    - Choose current readings or a time chart when adding or editing a card. Current-reading cards can also show daily highs and lows. The editor displays the latest reading alongside each datapoint.
+    - Use the arrows on the overview and energy report to move through the recording. The date shows the last day in view. Select it to return to today.
+    - Compare electricity consumption and cost per heating circuit. Shared operation uses circuit flow and temperature readings, recent compressor pauses or equal shares, depending on the available measurements.
+    - Time-series exports include the cooling rate of each circuit during compressor pauses. When tariff prices cover only part of a period, the energy report shows the known cost.
+    - The hot water row distinguishes zero consumption from an unknown share of heat pump electricity. It includes the immersion heater’s contribution when available.
+    - The loading screen follows your browser’s preferred language and offers a retry if the application fails to load. Set a different language on the login form or in the account menu.
+    - Find circuits by number or name. Beginner and Standard hide readings confirmed missing for the selected period. Expert can select them.
+    - Click a component name to use your own label throughout the application. Clearing the name restores the label supplied by SmartGuard.
+    - Refresh the readings from the header. Each datapoint has its help beside its name. Expert view also shows the datapoint number.
+    - The browser test now keeps the Save button at the lower window edge while checking the position of its confirmation on desktop and phone.
+
 - 2026-12-08 **1.0.14**
     - The release job takes the digest from each successful Docker push. It can verify and publish both architectures without pulling the images again.
 

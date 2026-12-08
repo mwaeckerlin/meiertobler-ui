@@ -693,6 +693,19 @@ async fn energy_costs_per_consumer_from_the_history_through_the_api() {
     assert!(near(&heating["energy_chf"], 2.40) && near(&heating["fee_chf"], 1.0) && near(&total["chf"], 3.40), "{total}");
     assert_eq!(total["covered"], 7200, "{total}");
     assert_eq!(stored["report"]["rows"].as_array().map(Vec::len), Some(24));
+    // A dashboard selection can cut both end quarters. Its daily rows contain only the
+    // selected seconds, even after the raw samples have been rolled into quarter hours.
+    let (since, until) = (start + 7 * 60, start + 94 * 60);
+    let exact = format!("/api/energy/report?since={since}&until={until}&step=day");
+    let (status, partial) = call(&state, &cookie, &csrf, "GET", &exact, None).await;
+    assert_eq!(status, StatusCode::OK, "{partial}");
+    let r = &partial["report"];
+    assert_eq!(r["step"], "day");
+    assert_eq!(r["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(r["rows"][0]["start"], since);
+    assert_eq!(r["rows"][0]["end"], until);
+    assert_eq!(r["total"]["covered"], until - since);
+    assert!(near(&r["total"]["kwh"], 8.7), "{partial}");
     let (_, daily) = report("/api/energy/report?from=2026-01-01&to=2026-01-31").await;
     assert_eq!((daily["report"]["step"].as_str(), daily["report"]["rows"].as_array().map(Vec::len)), (Some("day"), Some(31)), "a month is shown per day");
 
@@ -714,6 +727,10 @@ async fn energy_costs_per_consumer_from_the_history_through_the_api() {
     for until in ["5", "abc"] {
         let (status, body) = call(&state, &cookie, &csrf, "GET", &format!("/api/energy/report?until={until}"), None).await;
         assert_eq!((status, body["code"].as_str()), (StatusCode::BAD_REQUEST, Some("energy_bad_range")), "{until}: {body}");
+    }
+    for query in ["since=12345", "since=12345&until=12345", "since=12345&until=12344"] {
+        let (status, body) = call(&state, &cookie, &csrf, "GET", &format!("/api/energy/report?{query}"), None).await;
+        assert_eq!((status, body["code"].as_str()), (StatusCode::BAD_REQUEST, Some("energy_bad_range")), "{query}: {body}");
     }
 
     // a refused value names its place, and nothing is stored
@@ -1671,6 +1688,46 @@ async fn energy_at(store: &Store, now: i64, day: i64) -> meiertobler_ui::energy:
 }
 
 #[tokio::test]
+async fn a_completed_pause_survives_retention_and_weights_raw_and_stored_intervals_equally() {
+    let store = Store::connect(&url()).await.unwrap();
+    store.clear().await.unwrap();
+    let first = 330 * DAY;
+    let heating = |power, temp1, temp2| vec![
+        ("1007/1/1049".into(), Some(power)), ("1/1/5003".into(), Some(1.0)), ("1/2/5003".into(), Some(1.0)),
+        ("1/1/1001".into(), Some(temp1)), ("1/2/1001".into(), Some(temp2)),
+    ];
+    for i in 0..20 {
+        let duration = (i - 4_i64).clamp(0, 10) as f64;
+        let power = if (4..14).contains(&i) { 0.0 } else { 6.0 };
+        store.insert(first + 60 * i, &heating(power, 40.0 - 0.2 * duration, 30.0 - 0.1 * duration)).await.unwrap();
+    }
+    // Run normal maintenance after the calibration readings have aged past retention.
+    let live = first + 3 * DAY;
+    store.maintain(live, Some(days(1)), None, TIMING).await.unwrap();
+    assert!(store.energy_samples(&["1/1/1001".into()], first, live).await.unwrap().is_empty());
+    let archived = sqlx::query("SELECT t, a, b FROM energy_pause ORDER BY t").fetch_all(&raw_database().await).await.unwrap();
+    assert_eq!(archived.len(), 1);
+    assert_eq!(archived[0].get::<i64, _>(0), first + 14 * 60);
+    assert!((archived[0].get::<f64, _>(1) - 12.0).abs() < 1e-8);
+    assert!((archived[0].get::<f64, _>(2) - 6.0).abs() < 1e-8);
+    for i in 0..60 {
+        store.insert(live + 60 * i, &heating(6.0, 40.0, 30.0)).await.unwrap();
+    }
+    let end = live + 3600;
+    for now in [end, end + 3 * 3600] {
+        store.advance_energy(now, TIMING).await.unwrap();
+        for offset in [0, 7 * 60] {
+            let report = store.energy_report_window(live + offset..end, meiertobler_ui::energy::Step::Hour, now, TIMING, &[]).await.unwrap();
+            let hours = (3600 - offset) as f64 / 3600.0;
+            assert!((report.total.consumers["circuit_1_1"].kwh - 4.0 * hours).abs() < 1e-8);
+            assert!((report.total.consumers["circuit_1_2"].kwh - 2.0 * hours).abs() < 1e-8);
+            assert!((report.total.kwh - 6.0 * hours).abs() < 1e-8);
+        }
+    }
+    store.clear().await.unwrap();
+}
+
+#[tokio::test]
 async fn the_energy_of_samples_stored_on_change_equals_that_of_every_reading() {
     use meiertobler_ui::energy::zurich::{local_day, midnight};
     let store = Store::connect(&url()).await.expect("database");
@@ -1747,6 +1804,49 @@ async fn with_a_reading_a_day_no_bucket_after_the_settled_time_becomes_final() {
 }
 
 #[tokio::test]
+async fn changing_the_hot_water_rise_rebuilds_retained_compressor_pauses() {
+    use meiertobler_ui::energy::Consumer;
+    let (_fake, state, cookie, csrf) = logged_in(&[]).await;
+    let store = state.store.as_ref().unwrap();
+    let now = unix_now();
+    let start = (now - 4 * 3600).div_euclid(BUCKET) * BUCKET;
+    for minute in 0_i64..=60 {
+        let pause = (4..14).contains(&minute);
+        let elapsed = (minute - 4).clamp(0, 10) as f64;
+        store.insert(start + minute * 60, &[
+            ("1007/1/1049".into(), Some(if pause { 0. } else { 6. })),
+            ("1/1/5003".into(), Some(1.)), ("1/2/5003".into(), Some(1.)),
+            ("1/1/1001".into(), Some(45. - 0.2 * elapsed)), ("1/2/1001".into(), Some(35. - 0.1 * elapsed)),
+            ("3/1/1001".into(), Some(40. + 0.04 * elapsed)),
+        ]).await.unwrap();
+    }
+    store.advance_energy(now, EVERY_ROUND).await.unwrap();
+    let db = sqlx::AnyPool::connect(&url()).await.unwrap();
+    let pause_end = start + 14 * 60;
+    assert_eq!(sqlx::query("SELECT t FROM energy_pause").fetch_one(&db).await.unwrap().get::<i64, _>(0), pause_end);
+    // This pause has no remaining raw readings. Its two equal rates must survive.
+    let older = start - DAY;
+    statement(&db, &format!("INSERT INTO energy_pause (t, a, b, c) VALUES ({older}, 1, 1, NULL)")).await;
+    let mut settings = tariff(None);
+    settings["assignment"]["hot_water_rise"] = json!(2.0);
+    let (status, response) = call(&state, &cookie, &csrf, "POST", "/api/energy/settings", Some(settings)).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while store.energy.recalculating.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(count_of(&db, "energy_pause").await, 1);
+    assert_eq!(sqlx::query("SELECT t FROM energy_pause").fetch_one(&db).await.unwrap().get::<i64, _>(0), older);
+    let rows = store.energy_rows(start + 1800, start + 2700).await.unwrap();
+    for circuit in [Consumer::Circuit1, Consumer::Circuit2] {
+        let amount: f64 = rows.iter().filter(|r| r.consumer == circuit).map(|r| r.amount).sum();
+        assert!((amount - 0.75).abs() < 1e-8, "{circuit:?}: {amount}");
+    }
+    store.clear().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_recalculation_waits_until_the_raw_retention_has_deleted_the_samples_whose_energy_it_stored() {
     use meiertobler_ui::energy::Consumer;
     let store = Store::connect(&url()).await.expect("database");
@@ -1817,10 +1917,9 @@ async fn the_circuits_get_their_energy_and_the_time_between_the_recordings_a_pro
     let report = energy_report(&state, &cookie, &csrf, first, first + 1).await;
     let total = &report["total"];
     let consumers = &total["consumers"];
-    // The entire 24 kWh remains shared: temperature differences give no measured circuit shares.
-    assert!(near(&total["shared_kwh"], 24.0) && consumers.get("heating").is_none(), "simultaneous circuits retain the complete shared 24 kWh: {total}");
-    assert!(near(&consumers["circuit_1_1"]["kwh"], 0.0) && near(&consumers["circuit_1_2"]["kwh"], 0.0), "no separate circuit amount was established: {total}");
-    assert_eq!(report["circuits_unknown"], true, "{report}");
+    assert!(near(&total["shared_kwh"], 0.0) && consumers.get("heating").is_none(), "{total}");
+    assert!(near(&consumers["circuit_1_1"]["kwh"], 15.0) && near(&consumers["circuit_1_2"]["kwh"], 9.0), "the measured spreads imply 5:3 at equal flow: {total}");
+    assert_eq!(report["circuits_unknown"], false, "{report}");
     let listed: Vec<&str> = report["consumers"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(listed.starts_with(&["circuit_1_1", "circuit_1_2"]) && !listed.contains(&"heating"), "{listed:?}");
     // Four recorded hours without heating degree hours: the shared mean power covers the remaining time.
@@ -1830,16 +1929,17 @@ async fn the_circuits_get_their_energy_and_the_time_between_the_recordings_a_pro
     assert_eq!(total["projected_seconds"].as_i64(), Some(missing), "{total}");
     let projection = &report["projection"];
     assert_eq!((projection["methods"]["circuit_1_1"].as_str(), projection["methods"]["circuit_1_2"].as_str()), (Some("mean"), Some("mean")), "{projection}");
-    assert_eq!(projection["methods"]["heating"].as_str(), Some("mean"), "{projection}");
-    assert!(near(&consumers["circuit_1_1"]["projected_kwh"], 0.0) && near(&consumers["circuit_1_2"]["projected_kwh"], 0.0), "{total}");
-    assert!(near(&total["shared_projected_kwh"], 6.0 * hours), "{total}");
+    assert!(near(&consumers["circuit_1_1"]["projected_kwh"], 3.75 * hours) && near(&consumers["circuit_1_2"]["projected_kwh"], 2.25 * hours), "{total}");
+    assert!(near(&total["shared_projected_kwh"], 0.0), "{total}");
     assert!(near(&total["projected_kwh"], 6.0 * hours), "{total}");
     assert!(near(&projection["share"], missing as f64 / seconds as f64), "{projection}");
     assert!(projection["range_kwh"].is_null() && projection["range_chf"].is_null(), "four hours give no uncertainty: {projection}");
     assert!(total["projected_chf"].as_f64().is_some_and(|chf| chf > 0.0) && near(&total["kwh"], 24.0), "{total}");
     // the costs stay those of the measured energy and the fees; the projected cost stands beside them
-    let energy_chf = total["shared_chf"].as_f64().unwrap() - total["shared_fee_chf"].as_f64().unwrap();
-    assert!(consumers.as_object().unwrap().values().all(|c| near(&c["energy_chf"], 0.0)), "all recorded energy costs remain with the shared energy: {total}");
+    let circuit1 = consumers["circuit_1_1"]["energy_chf"].as_f64().unwrap();
+    let circuit2 = consumers["circuit_1_2"]["energy_chf"].as_f64().unwrap();
+    assert!(circuit1 > 0.0 && (3.0 * circuit1 - 5.0 * circuit2).abs() < 1e-6);
+    let energy_chf = circuit1 + circuit2;
     assert!(energy_chf <= 24.0 * 0.30 + 1e-6 && near(&total["chf"], energy_chf + total["fees_chf"].as_f64().unwrap()), "{total}");
     store.clear().await.unwrap();
 }
@@ -1872,7 +1972,7 @@ async fn the_signed_in_overview_and_cost_report_assign_only_measured_circuit_ope
         let keys: Vec<_> = states.iter().map(|(address, _)| format!("1/{address}/5003")).collect();
         state.recorder_status.lock().unwrap().series = keys.clone();
         let enabled: Vec<_> = states.iter().map(|&(address, _)| Unit::sub(1,address)).collect();
-        store.note_energy_circuits(&enabled);
+        store.note_energy_units(&enabled);
         let power = format!("{model}/1/1049");
         for t in (start..start + 900).step_by(60) {
             let mut values = vec![(power.clone(), Some(6.0))];
@@ -1888,19 +1988,17 @@ async fn the_signed_in_overview_and_cost_report_assign_only_measured_circuit_ope
             let report = &response["report"];
             let total = &report["total"];
             assert!(near(&total["kwh"], 1.5), "6 kW for fifteen minutes: {total}");
-            let shared = if possible.is_empty() { 0.0 } else { 1.5 };
-            assert!(near(&total["shared_kwh"], shared), "model {model}, {states:?}: {total}");
+            assert!(near(&total["shared_kwh"], 0.0), "model {model}, {states:?}: {total}");
             let other = total["consumers"]["other"]["kwh"].as_f64().unwrap_or_default();
             let purpose_unknown = owner.is_none() && possible.is_empty();
             assert!((other - if purpose_unknown { 1.5 } else { 0.0 }).abs() < 1e-9, "model {model}, {states:?}: {total}");
             assert!(report.get("circuit_model").is_none() && report.get("circuit_models").is_none());
             for &(address, _) in states {
                 let amount = &total["consumers"][format!("circuit_1_{address}")];
-                let assigned = if owner == Some(address) { 1.5 } else { 0.0 };
-                let upper = if possible.contains(&address) { 1.5 } else { 0.0 };
+                let assigned = if owner == Some(address) { 1.5 } else if possible.contains(&address) { 1.5 / possible.len() as f64 } else { 0.0 };
                 assert!(near(&amount["kwh"], assigned), "{states:?}: {amount}");
                 let possible_kwh = amount["possible_kwh"].as_f64().unwrap_or_default();
-                assert!((possible_kwh - upper).abs() <= f64::EPSILON * upper, "{states:?}: {amount}");
+                assert_eq!(possible_kwh, 0.0, "{states:?}: {amount}");
                 assert!(amount.get("modelled_kwh").is_none() && amount.get("modelled_chf").is_none());
             }
         }
@@ -1997,9 +2095,13 @@ async fn the_stored_energy_is_computed_again_once_and_buckets_without_samples_ke
     assert!(store.upgrade_energy(TIMING, now).await.unwrap(), "the buckets of the older version are computed again");
     assert_eq!(calculation_version().await, Some(ENERGY_CALCULATION));
     assert!((recent_kwh(Consumer::Circuit1).await - 12.0).abs() < 1e-6 && recent_kwh(Consumer::Heating).await == 0.0);
-    // the buckets whose samples are gone keep heating and cooling, and the report shows them
+    // Old-format buckets retain the operating purpose in storage. The report can still
+    // apportion the energy across both known circuits in the absence of historical measurements.
     let report = energy_report(&state, &cookie, &csrf, local_day(old), local_day(old)).await;
-    assert!(near(&report["total"]["shared_kwh"], 2.0), "{report}");
+    assert!(near(&report["total"]["shared_kwh"], 0.0), "{report}");
+    for circuit in ["circuit_1_1", "circuit_1_2"] {
+        assert!(near(&report["total"]["consumers"][circuit]["kwh"], 1.0), "{report}");
+    }
     assert!((stored_kwh(store, old, old + 900, Consumer::Heating).await - 1.5).abs() < 1e-6);
     assert!((stored_kwh(store, old, old + 900, Consumer::Cooling).await - 0.5).abs() < 1e-6);
     // a later start finds the version and computes nothing again
@@ -2067,7 +2169,7 @@ async fn the_energy_settings_list_real_circuits_and_shared_energy_remains_unassi
     let empty = energy_report(&state, &cookie, &csrf, day, day).await;
     let empty: meiertobler_ui::energy::Report = serde_json::from_value(empty).unwrap();
     assert_eq!((empty.total.covered, empty.total.projected_seconds), (0, 0));
-    assert!(empty.circuit_allocation_missing(Consumer::Circuit1));
+    assert!(empty.allocation_missing(Consumer::Circuit1));
     assert_eq!(empty.row_cost(&empty.total, Consumer::Circuit1, false), Some(1.0));
     let chart: f64 = empty.rows.iter().filter_map(|row| empty.row_cost(row, Consumer::Circuit1, false)).sum();
     assert!((chart - empty.total.consumers["circuit_1_1"].chf).abs() < 1e-9);
@@ -2112,13 +2214,13 @@ async fn the_energy_settings_list_real_circuits_and_shared_energy_remains_unassi
     settings["fee_allocation"] = json!({ "mode": "energy" });
     let (status, view) = call(&state, &cookie, &csrf, "POST", "/api/energy/settings", Some(settings)).await;
     assert_eq!((status, &view["consumers"]), (StatusCode::OK, &circuits_known), "{view}");
-    // Sensor presence and temperature differences do not establish separate energy shares.
+    // The equal measured spreads give equal shares, regardless of pool-sensor configuration.
     let report = energy_report(&state, &cookie, &csrf, local_day(start), local_day(start)).await;
     let consumers = &report["total"]["consumers"];
-    assert!(near(&report["total"]["shared_kwh"], 6.0) && near(&consumers["circuit_1_1"]["possible_kwh"], 6.0) && near(&consumers["circuit_1_2"]["possible_kwh"], 6.0), "{report}");
-    assert_eq!(report["circuits_unknown"], true);
+    assert!(near(&report["total"]["shared_kwh"], 0.0) && near(&consumers["circuit_1_1"]["kwh"], 3.0) && near(&consumers["circuit_1_2"]["kwh"], 3.0), "{report}");
+    assert_eq!(report["circuits_unknown"], false);
     assert!(near(&report["total"]["kwh"], 6.0));
-    store.note_energy_circuits(&[Unit::sub(1, 1), Unit::sub(1, 2), Unit::sub(1, 3)]);
+    store.note_energy_units(&[Unit::sub(1, 1), Unit::sub(1, 2), Unit::sub(1, 3)]);
     let missing = energy_report(&state, &cookie, &csrf, local_day(start), local_day(start)).await;
     assert!(near(&missing["total"]["consumers"]["other"]["kwh"], 6.0), "a known third circuit without state prevents an exclusive assignment: {missing}");
     assert!(near(&missing["total"]["kwh"], 6.0));
@@ -2527,7 +2629,7 @@ async fn statement(database: &sqlx::AnyPool, sql: &str) {
     sqlx::query(AssertSqlSafe(sql.to_owned())).execute(database).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
 
-const SERIES_TABLES: [&str; 6] = ["history_raw", "history_aggregate", "history_meta", "recorder_timing", "energy_quarter", "energy_model_topology"];
+const SERIES_TABLES: [&str; 7] = ["history_raw", "history_aggregate", "history_meta", "recorder_timing", "energy_quarter", "energy_pause", "energy_model_topology"];
 const LOG_TABLES: [&str; 2] = ["settings_history", "change_log"];
 const CONFIG_TABLES: [&str; 3] = ["operating_settings", "energy_settings", "user_view"];
 
@@ -2554,6 +2656,7 @@ async fn filled(state: &Arc<AppState>, cookie: &str, csrf: &str, start: i64) {
     assert_eq!(status, StatusCode::OK, "{body}");
     let database = raw_database().await;
     statement(&database, "DELETE FROM energy_model_topology").await;
+    statement(&database, &format!("INSERT INTO energy_pause (t, a, b, c) VALUES ({start}, 1.5, 0.0, NULL)")).await;
     statement(&database, &format!("INSERT INTO energy_model_topology (id, signature, since_time) VALUES (1, 'test-circuit-configuration', {start})")).await;
     for (bucket, consumer, amount) in [(start, "hot_water", "0.25"), (start + 900, "circuit_1_1", "1.5"), (start + 900, "heater_hot_water", "0.5")] {
         statement(&database, &format!("INSERT INTO energy_quarter (bucket, consumer, amount, covered) VALUES ({bucket}, '{consumer}', {amount}, 900)")).await;
@@ -2638,6 +2741,13 @@ async fn the_time_series_hold_every_stored_row_with_their_units_and_their_explan
     assert!(raw.iter().any(|r| r["series"] == "1/1/1002" && r["v"].is_null()));
     // the energy rows name their unit: kWh for a heat pump consumer, hours for an immersion heater
     let energy = table_rows(&export, "series", "energy_quarter");
+    let pauses = table_rows(&export, "series", "energy_pause");
+    assert_eq!(pauses.len(), 1);
+    assert_eq!(pauses[0]["t"], start);
+    assert_eq!(pauses[0]["t_iso"], "2023-11-14T22:14:00+00:00");
+    assert_eq!(pauses[0]["a"], 1.5);
+    assert_eq!(pauses[0]["b"], 0.0);
+    assert!(pauses[0]["c"].is_null());
     let topology = table_rows(&export, "series", "energy_model_topology");
     assert_eq!(topology.len(), 1);
     assert_eq!(topology[0]["signature"], "test-circuit-configuration");
@@ -3028,6 +3138,14 @@ async fn the_time_series_with_csv_are_the_one_archive_and_the_log_stays_in_the_j
         let energy = csv_records(&files["energy_quarter.csv"]);
         assert_eq!(energy[0], vec!["bucket", "bucket_iso", "consumer", "amount", "amount_unit", "covered"]);
         assert!(energy.iter().any(|r| r[2] == "heater_hot_water" && r[4] == "h") && energy.iter().any(|r| r[2] == "hot_water" && r[4] == "kWh"));
+        let pauses = csv_records(&files["energy_pause.csv"]);
+        assert_eq!(pauses[0], vec!["t", "t_iso", "a", "b", "c"]);
+        let pause = &pauses[1];
+        assert_eq!(pause[0], start.to_string());
+        assert_eq!(pause[1], "2023-11-14T22:14:00+00:00");
+        assert_eq!(pause[2].parse::<f64>().unwrap(), 1.5);
+        assert_eq!(pause[3].parse::<f64>().unwrap(), 0.0);
+        assert!(pause[4].is_empty());
         // the archive as another program reads it: streamed entries have a data descriptor and the ZIP64 fields of their local header
         let bytes = &answer.bytes;
         assert_eq!(&bytes[..4], b"PK\x03\x04");

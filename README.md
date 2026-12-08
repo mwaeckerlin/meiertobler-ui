@@ -38,11 +38,11 @@ Language and Display are also in Settings; the login page has its own language c
 
 ### Overview and history
 
-The **Beginner** overview pairs each current temperature with its history. It shows the outdoor temperature, hot water temperature where available, and the measured flow temperature of each active heating or cooling circuit. Select a temperature to open its datapoint. The energy card shows today’s cost. Circuit names come from your controller or from the names you set in **Settings**.
+The **Beginner** overview pairs each current temperature with its history. It shows the outdoor temperature, hot water temperature where available, and the measured flow temperature of each active heating or cooling circuit. Select a temperature to open its datapoint. The energy card shows today’s electricity use in kilowatt-hours or its cost if a tariff is set. Circuit names come from your controller or from the names you set in **Settings**.
 
 **Standard** and **Expert** also show the following readings and charts.
 
-- The outdoor card shows the lowest and highest temperatures for the selected period. The electricity card shows consumption in kWh until you enter a tariff. Each heat pump shows its heating power, electrical power and the heat delivered per kilowatt of electricity (coefficient of performance, COP).
+- The outdoor card shows the lowest and highest temperatures in the last 24 hours. The electricity card shows consumption in kWh until you enter a tariff. Each heat pump shows its heating power, electrical power and the heat delivered per kilowatt of electricity (coefficient of performance, COP).
 - Each circuit card starts with its measured flow temperature and shows its operating state. Building circuits also show the room temperature target. Pool circuits show the pool water target and the flow temperature set for pool heating. Select the link on the card to adjust the temperature. **Expert** adds the heating correction and mode for building circuits and shows whether a pool temperature sensor is present for pool circuits.
 - Electricity grid shows the reported blocking and grid signals.
 
@@ -52,7 +52,9 @@ The charts show temperatures, electrical and heating power, COP, compressor runn
 
 The legend below each plot identifies the selected measurements by name, colour and unit. By default it shows their latest readings. Touch a line chart or point to it to read the values at a particular time. With the keyboard, focus the plot and use the arrow keys, Home or End. At a time when one sensor supplied no value, its entry reads *No reading*. The other sensors keep their own readings.
 
-Open the menu at the top right of a chart to choose data series or open its table. The table includes timestamps and readings for hidden series. On the state timeline it gives the start and end of each state. Escape closes the menu.
+Open the menu at the top right of a chart to switch series on or off. **Table** shows their timestamps and readings, including series you switched off. On the state timeline it gives the start and end of each state. To close the menu, select its button again, click outside it or press Escape.
+
+Beginner and Standard hide series with no readings in the selected period. In Expert, a grey switch lets you select them. A recorded zero appears as a value at every level.
 
 - Dashed lines show reference values that stayed constant over the selected period. The menu lists limits outside the current scale. Choose **Show all limits** to include them.
 - Each circuit chart includes its measured flow temperature. To compare its curve with the heating or cooling room target, switch on the corresponding series in the menu.
@@ -60,15 +62,18 @@ Open the menu at the top right of a chart to choose data series or open its tabl
 
 #### Arrange your overview
 
-1. Select **+** to add a reading, a chart template or your own chart. For your own chart, give it a title, search by measurement name, component, unit or datapoint number, then select **Add chart**. Measurements with different units get separate scales. You can use the same measurement in several charts.
-2. Drag any tile by the handle at its top right to place a reading beside a chart or move it elsewhere on the overview. For keyboard control, focus the handle and use the arrow keys. Where space permits, a chart is two small tiles wide. Neighbouring charts align, and each reading tile uses the height its contents need.
-3. Select a chart title to rename it. Its menu lets you change the measurements, open the data table or remove the chart. Under **Customize overview**, you can hide or resize reading tiles. **Restore default** asks for confirmation before replacing your arrangement with the default for your display level.
+1. Select **+** to add a tile. Pick a template or build a **Custom tile**. To change an existing tile, open its menu and select **Edit**.
+2. Choose **Current readings** for the latest values or **History** for a chart. For current readings, **Daily minimum and maximum** adds the lowest and highest numeric values from the last 24 hours. The overview’s period selector sets the time span for charts.
+3. Open a component to pick individual readings, or tick its checkbox to select them all. The editor shows the latest value in both lists. You can search by reading, component, unit or datapoint number. Drag the selected readings into the order you want. Switching the display keeps your selection and its order.
+4. Select the tile’s title to rename it. Drag the handle at its top right to move the tile, or focus the handle and use the arrow keys. On wide screens a chart spans two reading tiles. On a phone all tiles fit one column.
+
+The tile menu also opens the **Table** of current values or timestamped readings. Choose **Remove** to take a tile off the overview. To restore the starting arrangement for your display level, select **+**, then **Restore default**, and confirm.
 
 These changes save as you make them. With a database, your arrangement follows your sign-in to other devices. Without one, it stays in this browser.
 
-| Read the curve legend | Choose which measurements to display | Arrange readings and charts |
+| Read the curve legend | Show or hide a curve | Edit a tile |
 | --- | --- | --- |
-| ![The time cursor and the readings for that time below the curve](doc/screenshots/chart-legend.png) | ![Chart menu with a switch beside each data series](doc/screenshots/chart-settings.png) | ![A circuit temperature chart beside current readings, with a move handle on each tile](doc/screenshots/overview-customize.png) |
+| ![The time cursor and the readings for that time below the curve](doc/screenshots/chart-legend.png) | ![Chart menu with a switch beside each data series](doc/screenshots/chart-settings.png) | ![Tile editor with the display options and the latest heating circuit readings](doc/screenshots/overview-customize.png) |
 
 | Temperatures | Heating curve |
 | --- | --- |
@@ -84,7 +89,7 @@ A change in the recording interval keeps the earlier readings visible. A break i
 
 ### Controller and system components
 
-Open a component to see its name on the controller and whether it is in use. **Readings** shows measurements such as the flow temperature. **States** shows conditions such as a heating request. **Settings** lists the values you can change. Each row identifies the datapoint and gives its value and documented range. **Refresh all values** reads them again.
+Open a component to see whether it is in use. **Readings** shows measurements such as the flow temperature. **States** shows conditions such as a heating request. **Settings** lists the values you can change. To read the controller or component again, select the refresh icon beside the connection status in the header.
 
 ![System component](doc/screenshots/unit.png)
 
@@ -92,7 +97,9 @@ The documented range describes the manufacturer's catalogue. The actual installa
 
 #### Building and swimming pool circuits
 
-The parts menu, dashboard and energy report use the names your SmartGuard returns. Under **Settings**, enter a personal name for a part to use it throughout your view. Clear the field to use the current device name again. **System** lists the original device labels and addresses.
+The parts menu, dashboard and energy report use the names your SmartGuard supplies. For example, a pump named **Panasonic** appears under that name. Its page also identifies the unit (**Heat pump 1**) and model (**Panasonic Aquarea**). If the name is empty, the interface shows the manufacturer’s designation for that address, or the address itself if it is absent from the catalogue. Heating circuits keep their number even when the controller omits it from the name. Addresses `1/1`, `1/2` and `1/3` identify circuits 50, 60 and 70. See pages 9–10 of [SmartGuard – Netzwerk und Datenzugangspunkte](https://dokumente.meiertobler.ch/files/product-assets/90355/lvxlo.pdf).
+
+Click a part’s page title or open **Settings** to rename it throughout your view. Clear the field to restore its default name. To rename a single dashboard card, click the card title. In the dashboard editor you can find readings by personal name, device name, model, circuit number or address. **System** lists the component addresses and the original names of parts you have renamed.
 
 Choose **Building** or **Swimming pool** under the settings for a heating circuit to select its controls. In Beginner and Standard views, building circuits show the room and heating-curve settings. Pool circuits show the pool heating settings. Expert shows every supported circuit parameter. These choices save automatically.
 
@@ -105,7 +112,7 @@ The automatic choice uses the installation label when it identifies the building
 | 5803 | Flow temperature for pool heating. This setting concerns the heating water that supplies the heat exchanger. |
 | 5804 | Whether the pool temperature sensor is present. |
 
-An external pool controller can enable heating through the contact marked N58M. With the pool sensor B58M fitted, SmartGuard can compare measured pool water temperature with its target. The optional return sensor B51M serves pump-speed control. On the Standard or Expert overview, **States → Operating states over time** shows the reported operating state of each circuit (5003). SmartGuard does not expose the switching times of N58M. Those require a separate recording of the pool controller’s heating output or the contact itself. If 5804 reads **No**, the flow temperature still describes the heating water. A stored pool target alone cannot establish the pool's water temperature or whether that target controls heating on this installation. [SmartGuard installation manual, section 3.6.7](https://assets.ctfassets.net/55zoubyadgjo/7y8aOEc5QZgti5w3YciPbD/d3afb5e5149db315427d6c2472ca5ccc/SmartGuard_2.0_-_Technische_Dokumentation_und_Installationsanleitung.pdf#page=34) · [SmartGuard datapoints, page 20](https://dokumente.meiertobler.ch/files/product-assets/90355/lvxlo.pdf#page=20)
+An external pool controller can enable heating through the contact marked N58M. With the pool sensor B58M fitted, SmartGuard can compare measured pool water temperature with its target. The optional return sensor B51M serves pump-speed control. On the Standard or Expert overview, the **Operating states over time** chart shows the reported operating state of each circuit (5003). SmartGuard does not expose the switching times of N58M. Those require a separate recording of the pool controller’s heating output or the contact itself. If 5804 reads **No**, the flow temperature still describes the heating water. A stored pool target alone cannot establish the pool's water temperature or whether that target controls heating on this installation. [SmartGuard installation manual, section 3.6.7](https://assets.ctfassets.net/55zoubyadgjo/7y8aOEc5QZgti5w3YciPbD/d3afb5e5149db315427d6c2472ca5ccc/SmartGuard_2.0_-_Technische_Dokumentation_und_Installationsanleitung.pdf#page=34) · [SmartGuard datapoints, page 20](https://dokumente.meiertobler.ch/files/product-assets/90355/lvxlo.pdf#page=20)
 
 ### Datapoint help
 
@@ -130,7 +137,7 @@ Confirmation, validation errors and write results appear in a popover at Save. A
 
 Room temperature adjusts the room temperature setpoint of each heating/cooling circuit in use. Heating (5203) and cooling (5204) have separate corrections from −5 to +5K. Plus raises the desired temperature; minus lowers it. Select −0.5K or +0.5K to change the proposed value, then Apply to write it. The service validates the value and reads it back after writing. The result at Apply distinguishes a confirmed value, a different read-back, a failed read-back and a rejected write. With a database configured, the change log records the setting change and its user. The reported value remains separate from the value being edited.
 
-Room temperature responds slowly. It can take around a day before the effect of an adjustment becomes clear. The information button on an overview circuit card explains its reported states; the card also links to the circuit page and to Room temperature.
+Room temperature responds slowly. It can take around a day before the effect of an adjustment becomes clear. On the overview, choose **Adjust room temperature** on a building circuit or **Adjust pool temperature** on a swimming pool circuit. Select a measured value to open its datapoint on the circuit page.
 
 ### Changes
 
@@ -152,17 +159,20 @@ Choose Day, Month, Year or Custom range. A day shows hours, a month shows days a
 
 #### Read the costs per circuit
 
-Select a circuit name to open its history for the same reporting period. Each change of operating state has a timestamp. The heat pump reports electrical power for the whole appliance. The recorder compares it with the operating states of the individual circuits.
+The table gives one electricity total in kWh and one cost in CHF per circuit. Select a circuit name to see when its operating state changed.
 
-- **One circuit active.** When one circuit reports the matching heating or cooling state and the other circuit states are known, SmartGuard assigns that electricity to it. The controller uses 0 for Standby, 1 for Heating and 2 for Cooling. Heat pump models 1004 and 1008 also report heating, cooling, hot water and defrosting. During defrosting the preceding assignment can apply for up to one hour. The heat pump's pool status alone identifies no circuit.
-- **Several circuits active.** The report shows their combined consumption and cost. A dash means the recordings cannot determine that circuit’s individual value. Flow temperature tells you how hot the water was. To measure how much heat a circuit delivered, you also need its water flow rate and return temperature.
-- **Cost range.** The breakdown shows which costs belong to an individual circuit and how much more it could have used during shared operation. The same shared electricity can contribute to the upper limit of several circuits. The total counts it once.
+When only one circuit can receive the heat, it receives the whole share. For shared operation SmartGuard uses the best available readings for each interval.
+
+1. **Flow and return temperatures and water flow rate.** Each circuit’s share follows its water flow rate multiplied by the temperature difference between flow and return. SmartGuard allocates the heat pump’s electricity in proportion to the heat delivered.
+2. **Both temperatures, without flow rates for every circuit.** SmartGuard assumes equal flow rates and uses the temperature differences alone.
+3. **Missing return temperatures.** SmartGuard compares how quickly the circuits’ flow temperatures fell during recent compressor pauses. Recent pauses count more. A faster drop gives that circuit a larger estimated share. The temperature drop also depends on thermal mass and circulation at the sensor.
+4. **No usable comparison.** The eligible circuits receive equal shares.
 
 #### Hot water and immersion heaters
 
 On a heat pump without a documented hot water status, SmartGuard estimates hot water production from the rise in tank temperature over ten minutes. If the tank's electric immersion heater also ran during that window, either appliance could have raised the temperature. The total includes the heat pump electricity for those minutes and shows how much could have supplied either the heating circuits or hot water. Panasonic model 1007 reports a numeric operating mode at datapoint 1114 without identifying the active consumer.
 
-SmartGuard estimates the electricity used by each immersion heater from its recorded on-time and rated power. If a heater ran and its rated power is missing, the cost card and report mark the total as incomplete. The report shows the heater's recorded on-time and links to the setting for the power on its rating plate. Fixed tariff fees are accounted for separately.
+SmartGuard estimates the electricity used by each immersion heater from its recorded on-time and rated power. Select the heater name to enter its rating if it ran before its power was configured. Its recorded on-time is available in the breakdown. Fixed tariff fees are accounted for separately.
 
 #### Recorded and projected consumption
 
@@ -235,7 +245,7 @@ The default download is one JSON file. Select **Time series** and **Include CSV 
 | Choice | Content |
 | --- | --- |
 | Current readings | Fresh reads of every readable catalogue point of the controller and discovered enabled parts. Includes raw JSON and response text with credentials redacted, interpreted values, per-request times and individual errors. The device identity and firmware/hardware/parameter version documents appear under `current.device`, each with its own times and error state. Labels, enablement and configuration failures are included in discovery. The separate `recorder_snapshot` keeps the earlier recorder round, age and stale flags. |
-| Time series | All retained rows from `history_raw`, `history_aggregate`, `energy_quarter`, `recorder_timing` and `history_meta`, with a dictionary of series and consumers. New 15-minute averages include details of any interruptions. |
+| Time series | All retained rows from `history_raw`, `history_aggregate`, `energy_quarter`, `energy_pause`, `energy_model_topology`, `recorder_timing` and `history_meta`, with a dictionary of series and consumers. New 15-minute averages include details of any interruptions. |
 | Log | Retained change events in `change_log`, including user, origin, sign-in method and previous, new and requested values; device-setting observation intervals in the separate `settings_history` table |
 | User configuration | Saved operating settings, effective values and their sources, all energy settings and tariff periods, and your own saved display level and overview layout. Includes the browser's current language and, when stored locally, its display level and overview layout. Supplied browser settings appear under `browser_preferences`; when none are supplied, this field reports `source: "not_provided"`. |
 
@@ -247,9 +257,9 @@ Any signed-in user can export. The log identifies who changed each setting. For 
 
 ### Operating settings
 
-Settings starts with Language and Display. Standard and Expert also show Overview, with your customization count, Customize overview and Restore default. Each signed-in user changes his own view.
+Settings starts with Language and Display. At Standard and Expert level, **Overview** also lets you add a tile or restore the default arrangement for your level.
 
-At Beginner, choose Standard or Expert in Display to reach the operating and energy settings. The account menu's All settings link reaches this page at every level.
+At Beginner, choose Standard or Expert in **Display** to reach the operating and energy settings. At every level, open the account menu and select **All settings** for the full settings page or **Sign out** to end your session.
 
 Open **All settings** in the account menu to change recording and settings-check intervals, retention, maximum chart points, the temperature difference allowed when combining hot water sensor curves, SmartGuard request timing or session timeouts. Each field shows the effective value and whether it comes from the dialog, an environment variable or the default. Its information button explains the purpose, format, range, default and when a change takes effect.
 

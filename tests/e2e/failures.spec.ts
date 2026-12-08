@@ -9,11 +9,17 @@ test('F10 an answer slower than the timeout is reported as such', async ({ page 
   await settled(page)
   await fake('faults', 'POST', { kind: 'slow', path: '/datapoints/1115' })
   const before = await page.locator('tr[data-datapoint="1115"] .reading').textContent()
-  await page.getByRole('button', { name: 'Alle Werte neu lesen' }).click()
+  const refresh = page.locator('header .status-area').getByRole('button', { name: 'Alle Werte neu lesen' })
+  await expect(refresh).toHaveText('')
+  await expect(refresh.locator('svg')).toBeVisible()
+  await expect(page.locator('main').getByRole('button', { name: 'Alle Werte neu lesen' })).toHaveCount(0)
+  await refresh.click()
   await expect(page.locator('tr[data-datapoint="1115"] .message.error')).toContainText('nicht innerhalb von 3 Sekunden geantwortet')
   await expect(page.locator('tr[data-datapoint="1115"] .reading[data-state="stale"]')).toHaveText(before ?? '')
   await expect(page.locator('tr[data-datapoint="1101"] .reading')).toHaveText('1007')
   await expect(page.locator('header.top button.status')).not.toContainText('offline')
+  await openPage(page, 'Übersicht')
+  await expect(refresh).toHaveCount(0)
 })
 
 test('F10 the age of the last known value grows on an open page, and the time of its read stays', async ({ page }) => {

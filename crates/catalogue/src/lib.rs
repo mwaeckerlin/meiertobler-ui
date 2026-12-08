@@ -167,6 +167,14 @@ impl Unit {
         }
     }
 
+    /// The numbered heating and cooling circuits in the manufacturer's subsystem 1 table.
+    pub fn circuit_number(&self) -> Option<u32> {
+        match self {
+            Unit::Sub { subsystem: 1, instance: instance @ 1..=3 } => Some(40 + 10 * instance),
+            _ => None,
+        }
+    }
+
     /// The device path below which the datapoints and the configuration of the unit lie.
     pub fn device_base(&self, serial: u64) -> String {
         match self {

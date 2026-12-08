@@ -44,7 +44,7 @@ Initialize the translation and persistence adapters before mounting the interfac
 3. Call `ui_kit::text::install_glossary(words)` with the abbreviations the texts show, as they stand there, such as `EVU` or `Max.`. Every dictionary holds the expansion of each word under `abbr.<word>`; see [Abbreviations](#abbreviations).
 4. Register the save callback with `ui_kit::view::install(save)`. It must report the actual persistence result as `Ok(())` or an error. Register the reload callback with `ui_kit::view::install_reload(load)`. After sign-in, call `ui_kit::view::loaded(stored)` with the saved view; the board and level controls wait for that value. If loading a server-stored view fails, pass a default view with the reason in `load_error`. While `load_error` is set, view changes are not saved. `SaveNote` below the header shows the reason and Try again, which calls the reload callback. After a failed save of a view already active on the page, `SaveNote` shows the reason and `retry()` saves the current view again. Call `ui_kit::view::forget()` on sign-out. The kit ignores save responses from before `forget()` or a later `loaded()` call. `local_load(key)` and `local_save(key, level, layout)` provide browser storage; `local_save` returns an error containing the text of `ui.view.browser_failed` if browser storage is unavailable or refuses the write.
 5. Create `Header` with the brand, home address, navigation, current-page callback, status, user name, settings link and sign-out callback.
-6. Pass the cards and default order for the selected level to `Board`. Every tile has a stable key and shares one grid with all other tiles. The `rows` input preserves the ordering of layouts saved before the single grid. Set `adding` to open the tile picker and `editing` to show the size and visibility controls. Supply a card for each chart in `ui_kit::view::layout().custom` with `CUSTOM_ROW` as its source.
+6. Pass the cards and default order for the selected level to `Board`. Every tile has a stable key and shares one grid with all other tiles. The `rows` input preserves the ordering of layouts saved before the single grid. Set `adding` to open the tile picker. Each tile has a menu and a move handle. Supply a card for each entry in `ui_kit::view::layout().custom` with `CUSTOM_ROW` as its source. A tile’s `display` preference selects current readings or history. The optional `daily_extrema` preference controls the 24-hour minimum and maximum beside current readings.
 7. Pass chart data to `LineChart`, `BarChart`, `Scatter`, `Timeline` or `StackedBarChart`. Give a `LineChart` a stable `chart` key to store its series visibility, Show separately and Show all limits choices with the user's overview.
 8. Implement `HelpLinks` to resolve the `[[kind:value]]` tokens in help text. Render the text with `Help`.
 
@@ -78,7 +78,6 @@ fn save(level: Level, layout: &Layout, done: Done) {
 
 #[component]
 fn App() -> impl IntoView {
-    let editing = RwSignal::new(false);
     let adding = RwSignal::new(false);
     let water = Card {
         key: "water".to_owned(),
@@ -87,7 +86,8 @@ fn App() -> impl IntoView {
         detail: "Wert".to_owned(),
         series: Vec::new(),
         size: Size::Small,
-        view: ViewFn::from(|| view! { <article class="card figure"><header><h3>"Wasser"</h3></header><p class="value">"27.5°C"</p></article> }.into_any()),
+        heading: None,
+        view: ViewFn::from(|| view! { <p class="value">"27.5 °C"</p> }.into_any()),
     };
     view! {
         <Header
@@ -102,12 +102,10 @@ fn App() -> impl IntoView {
         />
         <main>
             <button type="button" on:click=move |_| adding.set(true)>{move || t("ui.board.add_tile")}</button>
-            <button type="button" class="customize" on:click=move |_| editing.update(|e| *e = !*e)>{move || t("ui.board.customize")}</button>
             <Board
                 rows=Signal::derive(|| vec![Row { id: "now", title: "Jetzt".to_owned() }])
                 cards=Signal::derive(move || vec![water.clone()])
                 defaults=Signal::derive(|| vec!["water".to_owned()])
-                editing=editing
                 adding=adding
             />
         </main>
@@ -141,27 +139,24 @@ Provide these keys in every supported language. The library passes placeholder v
 | `ui.board.add_one` | | Add |
 | `ui.board.choose` | | Select a card |
 | `ui.board.cancel` | | Cancel |
-| `ui.board.custom` | | Custom chart |
+| `ui.board.custom` | | Custom tile |
 | `ui.board.add_tile` | | Add tile |
 | `ui.board.existing_tile` | | Readings and templates |
 | `ui.board.custom_pending` | | Loading readings. |
-| `ui.board.customize` | | Customize overview |
-| `ui.board.done` | | Done |
-| `ui.board.hide` | `name` | Hide {name} |
 | `ui.board.label` | | Overview cards |
-| `ui.board.missing` | `count` | {count} saved cards are currently unavailable. Their selection is kept. |
 | `ui.board.move_chart` | `name` | Move {name} (drag or use the arrow keys) |
-| `ui.board.new` | | new |
 | `ui.board.reset` | | Restore default |
 | `ui.board.reset_confirm` | | Replace |
 | `ui.board.reset_question` | `level` | Replace your layout with the default for {level}? |
-| `ui.board.size` | | Size |
 | `ui.board.size_full` | | Full width |
 | `ui.board.size_medium` | | Medium |
 | `ui.board.size_small` | | Small |
+| `ui.card.menu` | | Card menu |
+| `ui.card.rename` | | Rename |
+| `ui.card.configure` | | Edit |
+| `ui.card.remove` | | Remove |
 | `ui.chart.above` | | Above the scale: |
 | `ui.chart.below` | | Below the scale: |
-| `ui.chart.configure` | | Edit chart |
 | `ui.chart.day` | | Day |
 | `ui.chart.horizontal_axis` | | Horizontal |
 | `ui.chart.legend` | | Legend |
@@ -171,7 +166,6 @@ Provide these keys in every supported language. The library passes placeholder v
 | `ui.chart.none_selected` | | No series selected. |
 | `ui.chart.options` | | Chart options |
 | `ui.chart.period_totals` | | Total per series for the selected period |
-| `ui.chart.remove` | | Remove chart |
 | `ui.chart.select_series` | | Select data series |
 | `ui.chart.series` | | Data series |
 | `ui.chart.show_references` | | Show all limits |
@@ -184,11 +178,14 @@ Provide these keys in every supported language. The library passes placeholder v
 | `ui.editor.add` | | Add chart |
 | `ui.editor.available` | | Available series |
 | `ui.editor.close` | | Close |
+| `ui.editor.current` | | Current readings |
+| `ui.editor.daily_extrema` | | Daily minimum and maximum |
+| `ui.editor.display` | | Display |
 | `ui.editor.earlier` | `name` | Move {name} up |
-| `ui.editor.edit` | | Edit chart |
+| `ui.editor.history` | | History |
 | `ui.editor.later` | `name` | Move {name} down |
 | `ui.editor.no_results` | | No matching series. |
-| `ui.editor.no_selection` | | Select the series to show in this chart. |
+| `ui.editor.no_selection` | | No readings selected. |
 | `ui.editor.remove` | `name` | Remove {name} |
 | `ui.editor.search` | | Search series |
 | `ui.editor.selected` | | Selected series |
@@ -199,8 +196,6 @@ Provide these keys in every supported language. The library passes placeholder v
 | `ui.level.beginner_text` | | Outdoor, heating circuit and hot water temperatures with their history, plus energy costs. |
 | `ui.level.expert` | | Expert |
 | `ui.level.expert_text` | | Also specialist parameters, datapoint numbers, addresses and raw values. |
-| `ui.level.less` | `level` | Show less: {level} |
-| `ui.level.more` | `level` | Show more: {level} |
 | `ui.level.standard` | | Standard |
 | `ui.level.standard_text` | | Overview, charts, system components, changes and errors. |
 | `ui.level.switch_to` | `level` | Switch to {level} |
@@ -240,15 +235,15 @@ meiertobler-ui installs every word that has a key `abbr.<word>` in its dictionar
 - `format`: `number(value, decimals)` and `number_plain(value, decimals)` in the current language, the second without thousands separator; `age_text(seconds)`, such as «vor 3 Minuten»; `date_time(seconds)`; `time_of_day(seconds)`; `tick(seconds, step, span)`, the label of an axis tick; `local_day(seconds)`, `YYYY-MM-DD`; `day_label(day)`; `now_seconds()`.
 - `view`: `Level { Beginner, Standard, Expert }` with `ALL`, `code()`, `parse(code)` and `name()`; `Size { Small, Medium, Full }` with `ALL`, `code()` (`s`, `m`, `l`) and `name()`; `Layout`, the user's overview changes relative to the selected level's default (`version`, `order`, `size`, `hidden`, `added`, `custom`, `titles`, `chart_series`, `chart_groups`, `circuits`, `unit_names`, `series_off`, `series_on`, `single`, `references`, `known`, `visits`, `chosen`) with `changes()`, `changed()` and `reset()`; `LAYOUT_VERSION`; `Stored { on_server, user, level, layout, load_error }`; `Done = Box<dyn FnOnce(Result<(), String>)>`; `Save = fn(Level, &Layout, Done)`; `SaveState { pending, error }`; `install(save)`; `install_reload(load)`; `loaded(stored)`; `forget()`; `stored()`; `level()` and `level_untracked()`; `layout()`; `set_level(level)`; `update_layout(change)`; `commit(layout, done)`, which applies the layout after the save callback reports success; `save_state()`; `retry()`; `count_visit(until)`; `local_load(key)`; `local_save(key, level, layout) -> Result<(), String>`; components `LevelChoice { compact?, name, labelled_by?, value?, on_change? }`, the radios of the three levels with the ids `<name>-<code>`, and `SaveNote`, which `Header` shows below the header bar.
 - `icons`: `Icon` provides the brand, menu, close, account, chevron and page symbols based on Lucide icons. `icon(Icon)` returns decorative inline SVG that inherits the surrounding text colour.
-- `header`: `NavLink { label, href, icon }` with an optional `Icon` shown before the label in compact navigation and in other links that render it; `NavEntry::Link(NavLink)` and `NavEntry::Group { label, icon, links }`; `LAYOUTS` lists the values of `data-layout` in selection order: `wide` shows page links in one row; `compact` replaces them with «Menü» in one row. `Header` measures these candidates on resize and content changes, then falls back to the two-row `tight` layout with an account icon. Every layout shows the full user name in the account menu; `StatusRow { state, text }` with `state` one of `ok`, `info`, `warning`, `error` and `loading`; `StatusGroup { title, rows }`; `Status { state, text, groups, commands, links }`; components `Header { brand, home, nav, is_current, status, user, settings, on_logout }` and `LanguageChoice { name, labelled_by?, value?, on_change? }`, a labelled native select of the languages by their full names. `labelled_by` of `LanguageChoice` and `LevelChoice` names the id of a heading that labels the control instead of its own label or legend; `value` and `on_change` switch on the draft mode (see [Draft mode](#draft-mode)).
-- `charts`: `Line { key, label, short, slot, points, bounds, default_off, gaps, explicit_gaps }` with `Line::new(key, label, short, slot, points)`, where `gaps` contains the times at which the recording was interrupted. Set `explicit_gaps` when the source marks all breaks before reducing the number of points. Otherwise the chart also compares each interval with the intervals on either side; `Together { first, second, threshold }`; `unchanged(points, bounds, gaps, from, to)`, whether a series held one value through the chosen period; `pair(a, b)`; `nice_ticks(min, max, count)`; `narrow_window()`; `forget_pointers()`; `properties(values)`; `Segment { from, to, slot, label }`; `TimelineRow { label, segments, readings }`, `readings` the number of readings the segments come from; `Stack { label, slot, values, projected }`, where a projected stack keeps the colour of its `slot` with a light fill and a dashed outline; components `LineChart { title, unit, lines, note?, chart?, together?, facts?, series_open?, band?, selection_key?, range? }`, `range` the period the user chose, `BarChart { title, unit, bars, series }`, `Scatter { title, x_unit, y_unit, points, references, unit?, chart? }`, whose `chart` key keeps «Alle Grenzen zeigen» with the overview, `Timeline { title, rows, from, to }` and `StackedBarChart { title, unit, labels, stacks, decimals, empty, total }`. A `slot` from 1 to 11 selects `--series-<slot>`; 0 selects the reference colour.
-- `multi_chart`: `MultiUnitChart { title, chart, bands, range }` draws a common time span on a separate vertical scale for each unit. `Band { key, unit, lines }` contains the measurements for one scale. The card has one title, chart menu and data table.
+- `header`: `NavLink { label, href, icon }` with an optional `Icon` shown before the label in compact navigation and in other links that render it; `NavEntry::Link(NavLink)` and `NavEntry::Group { label, icon, links }`; `LAYOUTS` lists the values of `data-layout` in selection order: `wide` shows page links in one row; `compact` replaces them with «Menü» in one row. `Header` measures these candidates on resize and content changes, then falls back to the two-row `tight` layout with an account icon. Every layout shows the full user name in the account menu; `StatusRow { state, text }` with `state` one of `ok`, `info`, `warning`, `error` and `loading`; `StatusGroup { title, rows }`; `Status { state, text, groups, commands, links }`; components `Header { brand, home, nav, is_current, status, user, settings, on_logout }` and `LanguageChoice { name, compact?, labelled_by?, value?, on_change? }`, a labelled native select with each language written in its own language. The compact variant shows the language icon and keeps the translated field name for screen readers. `labelled_by` of `LanguageChoice` and `LevelChoice` names the id of a heading that labels the control instead of its own label or legend; `value` and `on_change` switch on the draft mode (see [Draft mode](#draft-mode)).
+- `charts`: `Line { key, label, short, slot, points, bounds, default_off, confirmed_empty, gaps, explicit_gaps }` with `Line::new(key, label, short, slot, points)`, where `confirmed_empty` records a successful query with no valid sample and `gaps` contains the times at which the recording was interrupted. Set `explicit_gaps` when the source marks all breaks before reducing the number of points. Otherwise the chart also compares each interval with the intervals on either side; `Together { first, second, threshold }`; `unchanged(points, bounds, gaps, from, to)`, whether a series held one value through the chosen period; `pair(a, b)`; `nice_ticks(min, max, count)`; `narrow_window()`; `forget_pointers()`; `properties(values)`; `Segment { from, to, slot, label }`; `TimelineRow { label, segments, readings }`, `readings` the number of readings the segments come from; `Stack { label, slot, values, projected }`, where a projected stack keeps the colour of its `slot` with a light fill and a dashed outline; components `LineChart { title, unit, lines, note?, chart?, together?, facts?, series_open?, band?, selection_key?, range? }`, `range` the period the user chose, `BarChart { title, unit, bars, series }`, `Scatter { title, x_unit, y_unit, points, references, unit?, chart? }`, whose `chart` key keeps «Alle Grenzen zeigen» with the overview, `Timeline { title, rows, from, to, band? }` and `StackedBarChart { title, unit, labels, stacks, decimals, empty, total }`. A `slot` from 1 to 11 selects `--series-<slot>`; 0 selects the reference colour.
+- `multi_chart`: `MultiUnitChart { title, chart, bands, states?, range }` draws a common time span on a separate vertical scale for each unit. `Band { key, unit, lines }` contains the measurements for one scale. Operating states share the time axis with numeric series. The chart menu opens the readings and the state intervals in one dialog.
 
-Each chart exposes its options at the top right. The legend displays every selected series below the plot. A pointer position or keyboard inspection updates the values for that time. The data table remains available from the menu. In an overview, provide `BoardChartActions(card_key)` for the card's rename, configure and remove actions. Standalone charts show the measurement controls. Keep each band's drawing key distinct and share the card's `selection_key` for its series switches.
+Each chart exposes its options at the top right. The legend displays every selected series below the plot. A pointer position or keyboard inspection updates the values for that time. The data table remains available from the menu. The board renders the title, menu and handle for each card. A chart adds its series and data table to that menu. Standalone charts render their own title and measurement controls. Keep each band's drawing key distinct and share the card's `selection_key` for its series switches.
 
-- `board`: `Row { id, title }`; `Card { key, row, name, detail, series, size, view }`; `SeriesOption { key, name, part, unit }`; `CUSTOM_ROW` (`custom`); component `Board { rows, cards, defaults, editing, adding, series? }`.
+- `board`: `Row { id, title }`; `Card { key, row, name, detail, series, size, view, heading }`; `SeriesOption { key, name, part, part_number, unit, current_value, numeric, search_aliases, no_reading }`; `CUSTOM_ROW` (`custom`); component `Board { rows, cards, defaults, adding, series?, value_series? }`.
 - `help`: `Block::{Paragraph, List}`; `blocks(text)`; `Inline::{Text, Link { kind, value }}`; `inlines(text)`; trait `HelpLinks { link(kind, value, close) -> Option<AnyView>, text(kind, value) -> Option<String> }`, where `text` returns `None` by default for a token the application does not know, which stays as written; component `Help { name, text, links?, brief?, facts? }`.
-- `popover`: component `Popover { anchor, open, on_dismiss, label, closable, top_layer?, children }`.
+- `popover`: component `Popover { anchor, open, on_dismiss, label, closable, top_layer?, hide_close_button?, children }`.
 - `editors`: components `NumberField { id, label, draft, unit, on_edit }`, `ChoiceField { id, label, draft, options, on_edit }` and `SwitchField { id, label, checked, text, on_edit }`; `split_unit(label)`, which turns «Preis (Rp./kWh)» into the name «Preis» and the unit «Rp./kWh» and leaves every other label whole; component `FormRow { label, unit?, control?, help?, after?, field?, children }`, one line of a form (see [Forms](#forms)).
 - `actions`: `Symbol::{Pencil, History}`; components `ActionButton { symbol, action, label, tip, expanded, on_click, anchor? }` and `ActionLink { symbol, action, href, label, tip }`, the small actions beside a value (see [Forms](#forms)).
 

@@ -52,7 +52,7 @@ if (codes.size < 15) problems.push(`only ${codes.size} error codes found in the 
 for (const code of [...codes, 'offline', 'service_unreachable']) if (!(`error.${code}` in de)) problems.push(`error code without text: ${code}`)
 const signIn = [...read('crates/server/src/oidc.rs').matchAll(/=> "(oidc_[a-z_]+)"/g)].map((m) => m[1])
 if (signIn.length < 5) problems.push(`only ${signIn.length} sign-in codes found in oidc.rs`)
-for (const code of ['no_session', 'session_expired', 'device_login_refused', ...signIn]) if (!(`reason.${code}` in de)) problems.push(`login reason without text: ${code}`)
+for (const code of ['session_expired', 'device_login_refused', ...signIn]) if (!(`reason.${code}` in de)) problems.push(`login reason without text: ${code}`)
 for (const reason of ['read_only', 'wrong_type', 'not_finite', 'below_minimum', 'above_maximum', 'not_an_option']) if (!(`refusal.${reason}` in de)) problems.push(`refusal without text: ${reason}`)
 for (const field of ['deviceType', 'globalDeviceId', 'serialNumber', 'hardware', 'firmware', 'parameters']) if (!(`field.${field}` in de)) problems.push(`field without text: ${field}`)
 for (const [code, table] of Object.entries(languages)) {

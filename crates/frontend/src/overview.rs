@@ -6,22 +6,67 @@
 use crate::energy::consumer_label;
 use crate::format::{datapoint_name, day_label, local_day, now_seconds, number, option_label, unit_href, unit_name, with_unit};
 use crate::state::{Discovery, Failure, get, read, t, tf, units, url};
-use crate::widgets::{ErrorBox, Help};
+use crate::widgets::ErrorBox;
 use catalogue::energy::{Consumer, Report, zurich};
 use catalogue::graphs::{self, Counter, Series, counter_parts, counter_value, recorded_series};
 use catalogue::{Catalogue, Reading, Unit, UnitKind, shift};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use ui_kit::board::{Board, Card, Row, SeriesOption};
 use ui_kit::charts::{BarChart, Line, LineChart, Scatter, Segment, Stack, StackedBarChart, Timeline, TimelineRow, Together, pair, unchanged_with_source};
 use ui_kit::icons::{Icon, icon};
 use ui_kit::multi_chart::{Band, MultiUnitChart};
 use ui_kit::text::abbreviated;
-use ui_kit::view::{Level, Size, count_visit, layout, level, set_level, stored};
+use ui_kit::view::{CardDisplay, Level, Size, layout, level};
 use wasm_bindgen::JsCast;
+
+/// Hold the native button at its document coordinates while live readings reflow the grid.
+/// The card stays in its grid cell, so scrolling and dragging the pointer away work normally.
+struct PressedChart {
+    slot: web_sys::HtmlElement,
+    control: web_sys::Element,
+    document_point: (f64, f64),
+    shift: (f64, f64),
+    frame: Option<AnimationFrameRequestHandle>,
+}
+
+impl PressedChart {
+    fn position(control: &web_sys::Element) -> (f64, f64) {
+        let rect = control.get_bounding_client_rect();
+        (rect.left() + window().scroll_x().unwrap_or_default(), rect.top() + window().scroll_y().unwrap_or_default())
+    }
+
+    fn track(pin: StoredValue<Option<Self>, LocalStorage>) {
+        let frame = request_animation_frame_with_handle(move || {
+            let tracking = pin.try_update_value(|pin| {
+                let Some(press) = pin else { return false };
+                if !press.control.is_connected() { return false; }
+                let (x, y) = Self::position(&press.control);
+                let (dx, dy) = (press.document_point.0 - x, press.document_point.1 - y);
+                if dx.abs() > 0.01 || dy.abs() > 0.01 {
+                    press.shift = (press.shift.0 + dx, press.shift.1 + dy);
+                    let _ = press.slot.style().set_property("--chart-press-shift", &format!("{}px {}px", press.shift.0, press.shift.1));
+                }
+                true
+            });
+            if tracking == Some(true) { Self::track(pin); }
+        });
+        if let Ok(frame) = frame {
+            pin.try_update_value(|pin| { if let Some(press) = pin { press.frame = Some(frame); } });
+        }
+    }
+
+    fn release(self) {
+        if let Some(frame) = self.frame { frame.cancel(); }
+        let _ = self.slot.remove_attribute("data-chart-press");
+        let _ = self.slot.style().remove_property("--chart-press-shift");
+    }
+}
+
+const CHART_CONTROL: &str = ".slot[data-plot] > .card-heading > [data-chart-menu], .slot[data-plot] :is(.chart, .chart-options) :is(button, label, input, summary)";
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 struct RecorderInfo {
@@ -47,6 +92,18 @@ struct HistoryAnswer {
     series: BTreeMap<String, Vec<HistoryPoint>>,
 }
 
+async fn read_history(series: &[String], from: i64, to: i64) -> Result<HistoryAnswer, Failure> {
+    let mut history = HistoryAnswer { resolution: String::from("raw"), explicit_gaps: true, series: BTreeMap::new() };
+    for batch in series.chunks(200) {
+        let url = format!("/api/history?series={}&from={from}&to={to}", batch.join(","));
+        let answer = get::<HistoryAnswer>(&url).await?;
+        history.explicit_gaps &= answer.explicit_gaps;
+        history.resolution = answer.resolution;
+        history.series.extend(answer.series);
+    }
+    Ok(history)
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 struct ReportAnswer {
     active: bool,
@@ -55,14 +112,115 @@ struct ReportAnswer {
 }
 
 type Points = BTreeMap<String, Vec<(f64, f64)>>;
-/// The lowest minimum and the highest maximum of the averages of each series.
 type Bounds = BTreeMap<String, (f64, f64)>;
 type Latest = BTreeMap<String, Result<Reading, Failure>>;
 
-const RANGES: [(f64, &str); 4] = [(86400.0, "range.day"), (7.0 * 86400.0, "range.week"), (30.0 * 86400.0, "range.month"), (365.0 * 86400.0, "range.year")];
+const DAY: f64 = 86_400.0;
 
-/// The visits of the overview during which the line that offers the levels stands.
-const LEVEL_HINT_VISITS: u32 = 5;
+fn is_quantity(series: Series) -> bool {
+    dp_of(series.unit, series.id).is_some_and(|dp| dp.labels.is_none()
+        && dp.data_type != catalogue::DataType::Boolean && !(series.unit.kind() == UnitKind::HeatPump && series.id == graphs::ALARM))
+}
+
+fn extrema(values: impl Iterator<Item = (f64, f64)>) -> Option<(f64, f64)> {
+    values.filter(|(lo, hi)| lo.is_finite() && hi.is_finite())
+        .reduce(|(lo, hi), (next_lo, next_hi)| (lo.min(next_lo), hi.max(next_hi)))
+}
+
+#[derive(Clone, Copy)]
+enum PumpFigure { Cop, Counter(Counter) }
+
+impl PumpFigure {
+    fn from_card(card: &str) -> Option<(Self, Unit)> {
+        let (kind, unit) = card.strip_prefix("chart:")?.split_once(':')?;
+        let metric = match kind {
+            "cop" => Self::Cop,
+            "hours" => Self::Counter(Counter::CompressorHours),
+            "cycles" => Self::Counter(Counter::CompressorCycles),
+            _ => return None,
+        };
+        Some((metric, Unit::parse(unit)?))
+    }
+
+    fn format(self, value: f64) -> String {
+        match self {
+            Self::Cop => number(value, 1),
+            Self::Counter(Counter::CompressorHours) => with_unit(value, Some("h")),
+            Self::Counter(Counter::CompressorCycles) => number(value, 0),
+        }
+    }
+
+    fn parts(self, pump: Unit) -> Vec<(u32, f64)> {
+        match self {
+            Self::Cop => vec![(graphs::POWER_HEATING, 1.0), (graphs::POWER_ELECTRICAL, 1.0)],
+            Self::Counter(counter) => counter_parts(Catalogue::embedded(), pump, counter),
+        }
+    }
+
+    fn value(self, parts: &[(u32, f64)], read: impl Fn(u32) -> Option<f64>) -> Option<f64> {
+        match self {
+            Self::Cop => {
+                let input = read(graphs::POWER_ELECTRICAL)?;
+                if input <= 0.0 { return None; }
+                Some(read(graphs::POWER_HEATING)? / input)
+            }
+            Self::Counter(_) => counter_value(parts, read),
+        }
+    }
+}
+
+/// The extrema of a ratio or split counter use only readings from the same sample.
+/// Extremes of its separate inputs may have occurred at different times.
+fn pump_extrema(bounds: &mut Bounds, samples: &Points) {
+    let pumps: BTreeSet<_> = samples.keys().filter_map(|key| Series::parse(key))
+        .map(|s| s.unit).filter(|unit| unit.kind() == UnitKind::HeatPump).collect();
+    for pump in pumps {
+        for (name, metric) in [("cop", PumpFigure::Cop), ("hours", PumpFigure::Counter(Counter::CompressorHours)), ("cycles", PumpFigure::Counter(Counter::CompressorCycles))] {
+            let parts = metric.parts(pump);
+            let inputs: BTreeMap<_, _> = parts.iter().filter_map(|(id, _)| samples.get(&key(pump, *id)).map(|values| (*id, values))).collect();
+            let Some(first) = parts.first().and_then(|(id, _)| inputs.get(id)) else { continue };
+            if inputs.len() != parts.len() { continue; }
+            let combined = first.iter().filter_map(|(time, _)| metric.value(&parts, |id| {
+                let values = inputs.get(&id)?;
+                let index = values.binary_search_by(|p| p.0.total_cmp(time)).ok()?;
+                Some(values[index].1)
+            }));
+            if let Some(range) = extrema(combined.map(|v| (v, v))) {
+                bounds.insert(format!("chart:{name}:{}", pump.key()), range);
+            }
+        }
+    }
+}
+
+fn recorded_extrema(answer: &HistoryAnswer, from: f64, to: f64) -> Bounds {
+    let mut bounds: Bounds = answer.series.iter().filter_map(|(key, points)| {
+        let samples = points.iter().filter(|p| p.t >= from && p.t < to)
+            .filter_map(|p| Some((p.min.or(p.v)?, p.max.or(p.v)?)));
+        extrema(samples).map(|bounds| (key.clone(), bounds))
+    }).collect();
+    if answer.resolution == "raw" {
+        let samples = answer.series.iter().filter(|(key, _)| Series::parse(key).is_some_and(|s| s.unit.kind() == UnitKind::HeatPump))
+            .map(|(key, values)| (key.clone(), values.iter().filter(|p| p.t >= from && p.t < to)
+                .filter_map(|p| p.v.map(|v| (p.t, v))).collect())).collect();
+        pump_extrema(&mut bounds, &samples);
+    } else {
+        // A single counter's stored min/max survive aggregation. A ratio or a split
+        // counter needs simultaneous samples which a rollup no longer contains.
+        for key in answer.series.keys() {
+            let Some(series) = Series::parse(key) else { continue };
+            if series.unit.kind() != UnitKind::HeatPump { continue; }
+            for (name, counter) in [("hours", Counter::CompressorHours), ("cycles", Counter::CompressorCycles)] {
+                let parts = counter_parts(Catalogue::embedded(), series.unit, counter);
+                if let [(id, factor)] = parts.as_slice() && *id == series.id
+                    && let Some((lo, hi)) = bounds.get(key).copied() {
+                    bounds.insert(format!("chart:{name}:{}", series.unit.key()), (lo * factor, hi * factor));
+                }
+            }
+        }
+    }
+    bounds
+}
+const RANGES: [(f64, &str); 4] = [(86400.0, "range.day"), (7.0 * 86400.0, "range.week"), (30.0 * 86400.0, "range.month"), (365.0 * 86400.0, "range.year")];
 
 fn key(unit: Unit, id: u32) -> String {
     Series::new(unit, id).key()
@@ -109,9 +267,23 @@ fn card_series(discovery: &Discovery) -> Vec<Series> {
     series
 }
 
-/// The series of the added value cards (`value:<series>`).
-fn added_series() -> Vec<Series> {
-    layout().added.iter().filter_map(|k| k.strip_prefix("value:")).filter_map(Series::parse).filter(|s| dp_of(s.unit, s.id).is_some()).collect()
+/// Extra live reads come from the displayed value cards, including their personal selection.
+fn added_series(discovery: &Discovery) -> Vec<Series> {
+    let saved = layout();
+    let mut series = BTreeSet::new();
+    let parts = value_parts(discovery);
+    // A chart switched to numbers needs live reads for its original selection as well.
+    let native = if saved.display.iter().any(|(key, mode)| key.starts_with("chart:") && *mode == CardDisplay::Values) {
+        chart_cards(&Data::empty(discovery.clone(), None)).into_iter().map(|card| (card.key, card.series)).collect()
+    } else { BTreeMap::new() };
+    for card in defaults(discovery, level()).iter().chain(&saved.added).chain(saved.custom.keys()) {
+        if saved.card_display(card) != CardDisplay::Values || saved.hidden.contains(card) { continue; }
+        let keys = saved.chart_series.get(card).or_else(|| saved.custom.get(card)).or_else(|| native.get(card));
+        for reading in keys.into_iter().flatten().map(String::as_str).chain(card.strip_prefix("value:")).filter_map(Series::parse) {
+            if parts.contains(&reading.unit) && dp_of(reading.unit, reading.id).is_some() { series.insert(reading); }
+        }
+    }
+    series.into_iter().collect()
 }
 
 fn daily_differences(values: &[(f64, f64)]) -> Vec<(String, f64)> {
@@ -181,6 +353,7 @@ fn segments(points: &[(f64, f64)], gaps: &[f64], end: f64, label: impl Fn(i64) -
 fn state_row(points: &Points, gaps: &Gaps, unit: Unit, id: u32, end: f64, prefix: Option<String>) -> Option<TimelineRow> {
     let dp = dp_of(unit, id)?;
     let values = points.get(&key(unit, id))?;
+    if values.is_empty() && level() != Level::Expert { return None; }
     let gaps: &[f64] = gaps.get(&key(unit, id)).map(Vec::as_slice).unwrap_or_default();
     let options: Vec<i64> = dp.options().into_iter().map(|(k, _)| k).collect();
     let label = |v: i64| {
@@ -212,6 +385,7 @@ fn value_text(latest: &Latest, unit: Unit, id: u32) -> Option<(String, &'static 
         Some(Err(failure)) if failure.is_connection_loss() && crate::state::offline_target().is_some() =>
             Some((t("value.no_reading"), "unavailable", None)),
         Some(Err(failure)) => Some((t("value.unavailable"), "error", Some(crate::format::failure_text(failure)))),
+        Some(Ok(Reading::Missing { .. } | Reading::Invalid { .. })) if level() != Level::Expert => None,
         Some(Ok(reading)) => {
             let (text, note, state) = crate::format::tile_text(dp, reading);
             // the shift reads with its sign, as on the page «Raumtemperatur»
@@ -237,25 +411,39 @@ fn worst(states: &[&'static str]) -> &'static str {
 
 /// What a card with one figure shows now: its value, its state and its context line.
 type FigureBody = Arc<dyn Fn() -> (String, &'static str, Option<String>) + Send + Sync>;
-/// Device readings link back to their source. A calculated value has no single datapoint.
-type RowsBody = Arc<dyn Fn() -> (Vec<(Option<u32>, String, String, Option<String>)>, &'static str) + Send + Sync>;
+type TableRows = Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>;
+type DailyRanges = Option<RwSignal<Bounds>>;
 
-/// The title of a card (a link where it has a page) with its help, drawn once: only the values
-/// below it follow the readings, so an open help stays open.
-fn card_header(symbol: Icon, title: String, href: Option<String>, help: Option<(String, Option<Unit>)>) -> AnyView {
-    let help_name = title.clone();
-    view! {
-        <header>
-            <span class="metric-symbol" aria-hidden="true">{icon(symbol)}</span>
-            <h3>{match href { Some(href) => view! { <a href=href>{abbreviated(&title)}</a> }.into_any(), None => abbreviated(&title) }}</h3>
-            {help.map(|(key, unit)| match unit {
-                Some(unit) => view! { <Help text_key=key name=Signal::derive(move || help_name.clone()) unit=unit /> }.into_any(),
-                None => view! { <Help text_key=key name=Signal::derive(move || help_name.clone()) /> }.into_any(),
-            })}
-        </header>
-    }
-    .into_any()
+fn daily_range(series: Series, ranges: DailyRanges) -> Option<AnyView> {
+    if !is_quantity(series) { return None; }
+    let unit = dp_of(series.unit, series.id)?.unit.as_deref();
+    range_view(series.key(), ranges, move |v| with_unit(v, unit))
 }
+
+fn range_view(key: String, ranges: DailyRanges, format: impl Fn(f64) -> String + Send + Sync + 'static) -> Option<AnyView> {
+    let ranges = ranges?;
+    Some((move || ranges.with(|bounds| bounds.get(&key).copied()).map(|(low, high)| view! {
+        <div class="temperature-range" data-extrema-for=key.clone()>
+            <span class="period">{t("overview.day_short")}</span>
+            <dl aria-label=t("overview.day_short")>
+                <div><dt><span aria-hidden="true">"↓"</span>{t("overview.minimum")}</dt><dd>{format(low)}</dd></div>
+                <div><dt><span aria-hidden="true">"↑"</span>{t("overview.maximum")}</dt><dd>{format(high)}</dd></div>
+            </dl>
+        </div>
+    })).into_any())
+}
+
+fn daily_table_rows(series: Series, ranges: DailyRanges) -> Vec<(String, String)> {
+    ranges.and_then(|ranges| ranges.with(|b| b.get(&series.key()).copied())).map(|(lo, hi)| {
+        let unit = dp_of(series.unit, series.id).and_then(|dp| dp.unit.as_deref());
+        [("overview.minimum", lo), ("overview.maximum", hi)].into_iter().map(|(label, value)| (
+            format!("{} · {}", t("overview.day_short"), t(label)), with_unit(value, unit)
+        )).collect()
+    }).unwrap_or_default()
+}
+/// Device readings link back to their source. A calculated value has no single datapoint.
+type RowsBody = Arc<dyn Fn() -> (Vec<(Option<Series>, String, String, Option<String>)>, &'static str) + Send + Sync>;
+
 
 /// Keep the quantity together when an incomplete reading also carries a qualification.
 fn metric_value(value: &str) -> AnyView {
@@ -291,44 +479,107 @@ fn linked_value(value: &str, name: &str, href: Option<&str>) -> AnyView {
     }
 }
 
-/// Its title opens the component. A measured value opens the specific datapoint.
-fn figure_card(symbol: Icon, title: String, href: String, datapoint: Option<u32>, help: Option<(String, Option<Unit>)>, body: FigureBody, action: Option<AnyView>) -> AnyView {
+fn value_table(rows: impl Fn() -> Vec<(String, String)> + Send + Sync + 'static) -> AnyView {
+    let rows = StoredValue::new(rows);
+    ui_kit::charts::value_card_table(move || view! {
+        <table>
+            <thead><tr><th scope="col">{t("table.label")}</th><th scope="col">{t("table.value")}</th></tr></thead>
+            <tbody>{move || rows.with_value(|read| read()).into_iter().map(|(name, value)| view! {
+                <tr><th scope="row">{abbreviated(&name)}</th><td>{metric_value(&value)}</td></tr>
+            }).collect_view()}</tbody>
+        </table>
+    }.into_any())
+}
+
+/// A measured value opens its datapoint. A calculated value opens its report.
+fn figure_card(title: String, href: String, body: FigureBody, action: Option<AnyView>, extra: Option<TableRows>) -> AnyView {
     let shown = Memo::new(move |_| body());
-    let value_href = datapoint.map(|id| format!("{href}#dp-{id}")).unwrap_or_else(|| href.clone());
+    let label = title.clone();
+    let table = value_table(move || {
+        let mut rows = vec![(label.clone(), shown.get().0)];
+        if let Some(more) = &extra { rows.extend(more()); }
+        rows
+    });
     view! {
-        <article class="card figure" data-state=move || shown.get().1>
-            {card_header(symbol, title.clone(), Some(href), help)}
-            <p class="value">{move || linked_value(&shown.get().0, &title, Some(&value_href))}</p>
+        <div class="card figure" data-state=move || shown.get().1>
+            <p class="value">{move || linked_value(&shown.get().0, &title, Some(&href))}</p>
             {move || shown.get().2.map(|c| view! { <p class="context">{abbreviated(&c)}</p> })}
             {action}
-        </article>
+            {table}
+        </div>
     }
     .into_any()
 }
 
+fn measured_figure(title: String, series: Series, body: FigureBody, daily: DailyRanges) -> AnyView {
+    let href = format!("{}#dp-{}", unit_href(series.unit), series.id);
+    figure_card(title, href, body, daily_range(series, daily), daily.map(|ranges| {
+        Arc::new(move || daily_table_rows(series, Some(ranges))) as TableRows
+    }))
+}
+
 /// A card of rows: name and value of each datapoint the device offers, and at most one action.
-fn rows_card(class: &'static str, symbol: Icon, title: String, unit: Unit, help: Option<(String, Option<Unit>)>, body: RowsBody, action: Option<AnyView>) -> AnyView {
+fn rows_card(class: &'static str, body: RowsBody, action: Option<AnyView>, ranges: DailyRanges, cop_of: Option<Unit>) -> AnyView {
     let shown = Memo::new(move |_| body());
+    let table = value_table(move || shown.get().0.into_iter().map(|(_, name, value, _)| (name, value)).collect());
     view! {
-        <article class=format!("card {class}") data-state=move || shown.get().1>
-            {card_header(symbol, title, Some(unit_href(unit)), help)}
+        <div class=format!("card {class}") data-state=move || shown.get().1>
             <dl>
                 {move || {
                     shown
                         .get()
                         .0
                         .into_iter()
-                        .map(|(id, name, value, small)| {
-                            let href = id.map(|id| format!("{}#dp-{id}", unit_href(unit)));
-                            view! { <div class="metric-pair"><dt>{abbreviated(&name)}</dt><dd>{linked_value(&value, &name, href.as_deref())}{small.map(|s| view! { <small>{abbreviated(&s)}</small> })}</dd></div> }
+                        .map(|(series, name, value, small)| {
+                            let href = series.map(|s| format!("{}#dp-{}", unit_href(s.unit), s.id));
+                            let day = match series {
+                                Some(s) => daily_range(s, ranges),
+                                None => cop_of.and_then(|pump| range_view(format!("chart:cop:{}", pump.key()), ranges, |v| PumpFigure::Cop.format(v))),
+                            };
+                            view! { <div class="metric-pair" data-series=series.map(|s| s.key())><dt>{abbreviated(&name)}</dt><dd>{linked_value(&value, &name, href.as_deref())}{small.map(|s| view! { <small>{abbreviated(&s)}</small> })}{day}</dd></div> }
                         })
                         .collect_view()
                 }}
             </dl>
             {action.map(|a| view! { <p class="actions">{a}</p> })}
-        </article>
+            {table}
+        </div>
     }
     .into_any()
+}
+
+fn selected_values(keys: &[String], latest: RwSignal<Latest>, ranges: DailyRanges) -> ViewFn {
+    let series = keys.iter().filter_map(|key| Series::parse(key)).collect::<Vec<_>>();
+    let mixed = series.iter().any(|s| series.first().is_some_and(|first| first.unit != s.unit));
+    let body: RowsBody = Arc::new(move || latest.with(|values| {
+        let mut rows = Vec::new();
+        let mut states = Vec::new();
+        for &s in &series {
+            let Some((value, state, note)) = value_text(values, s.unit, s.id) else { continue };
+            let name = label_of(s.unit, s.id);
+            let name = if mixed { format!("{} · {name}", unit_name(s.unit)) } else { name };
+            rows.push((Some(s), name, value, note));
+            states.push(state);
+        }
+        (rows, worst(&states))
+    }));
+    ViewFn::from(move || rows_card("readings", body.clone(), None, ranges, None))
+}
+
+fn pump_value(metric: PumpFigure, pump: Unit, title: String, card: String, latest: RwSignal<Latest>, ranges: DailyRanges) -> ViewFn {
+    let parts = metric.parts(pump);
+    ViewFn::from(move || {
+        let parts = parts.clone();
+        let body: FigureBody = Arc::new(move || latest.with(|readings| {
+            let states: Vec<_> = parts.iter().filter_map(|(id, _)| value_text(readings, pump, *id).map(|entry| entry.1)).collect();
+            let state = worst(&states);
+            let text = metric.value(&parts, |id| reading_of(readings, pump, id)).map(|v| metric.format(v))
+                .unwrap_or_else(|| if state == "loading" { t("value.loading") } else { String::from("—") });
+            (text, state, None)
+        }));
+        let range = range_view(card.clone(), ranges, move |v| metric.format(v));
+        figure_card(title.clone(), unit_href(pump), body, range, None)
+    })
 }
 
 /// The energy and the cost from a local midnight up to a time, from the reports of 24 hours that
@@ -342,6 +593,7 @@ struct Elapsed {
     kwh: f64,
     /// CHF and kWh by consumer. A shared amount makes the selected metric indeterminate.
     consumers: BTreeMap<String, Option<(f64, f64)>>,
+    unknown_pump_use: bool,
     /// A price is missing for part of the time: the costs leave it out (as «unvollständig» on
     /// the page «Energiekosten»).
     incomplete: bool,
@@ -361,6 +613,7 @@ impl Elapsed {
             let past = if spread > 0 { row.projected_seconds as f64 / spread as f64 } else { 1.0 };
             self.chf += row.chf + row.projected_chf * past;
             self.kwh += row.kwh + row.projected_kwh * past;
+            self.unknown_pump_use |= row.has_unknown_pump_use(false) || (past > 0.0 && row.has_unknown_pump_use(true));
             for (code, cost) in &row.consumers {
                 self.heater_unrated |= cost.hours.is_some_and(|h| h > 0.0) && report.heater_hours_without_power.contains_key(code);
                 if matches!(Consumer::parse(code), None | Some(Consumer::Other | Consumer::Heating | Consumer::Cooling | Consumer::Pool)) { continue }
@@ -413,9 +666,11 @@ struct CostToday {
     at: f64,
     tariffs: bool,
     today: f64,
+    today_kwh: f64,
     yesterday: f64,
     /// The consumers with the largest share of today, largest first.
     largest: Vec<(String, f64)>,
+    unknown_pump_use: bool,
     incomplete: bool,
     yesterday_incomplete: bool,
     heater_unrated: bool,
@@ -432,6 +687,10 @@ impl CostToday {
 
     fn needs_tariff(&self) -> bool {
         !self.tariffs || self.assumed_from.is_some()
+    }
+
+    fn consumer_amount(&self, code: &str, value: f64) -> String {
+        self.amount(value, self.unknown_pump_use && Consumer::parse(code).is_some_and(Consumer::individual_pump_use))
     }
 }
 
@@ -451,8 +710,10 @@ async fn cost_today(now: i64) -> Result<CostToday, String> {
         at: now as f64,
         tariffs: today.tariffs,
         today: pick((today.chf, today.kwh)),
+        today_kwh: today.kwh,
         yesterday: pick((yesterday.chf, yesterday.kwh)),
         largest,
+        unknown_pump_use: today.unknown_pump_use,
         incomplete: today.heater_unrated || (today.tariffs && today.incomplete),
         yesterday_incomplete: yesterday.heater_unrated || (today.tariffs && yesterday.incomplete),
         heater_unrated: today.heater_unrated || yesterday.heater_unrated,
@@ -466,6 +727,26 @@ fn per_day(report: &Report, money: bool) -> (Vec<String>, Vec<Stack>) {
     let labels: Vec<String> = report.rows.iter().map(|r| day_label(&r.label)).collect();
     let (cost, energy) = crate::energy::report_stacks(report);
     (labels, if money { cost } else { energy })
+}
+
+fn energy_history(report: Option<&Report>, money: bool, title: String) -> ViewFn {
+    let (labels, stacks) = report.map(|r| per_day(r, money)).unwrap_or_default();
+    let (unit, decimals) = if money { ("energy.unit_chf", 2) } else { ("energy.unit_kwh", 1) };
+    let empty = report.map_or_else(|| t("energy.no_data"), crate::energy::report_chart_empty);
+    ViewFn::from(move || view! { <StackedBarChart title=title.clone() unit=t(unit) labels=labels.clone() stacks=stacks.clone() decimals=decimals empty=empty.clone() total=t("energy.total") /> }.into_any())
+}
+
+fn energy_value(money: bool, title: String, cost: RwSignal<Option<Result<CostToday, String>>>) -> ViewFn {
+    ViewFn::from(move || {
+        let body: FigureBody = Arc::new(move || match cost.get() {
+            Some(Ok(c)) if !money => (with_unit(c.today_kwh, Some("kWh")), "ok", None),
+            Some(Ok(c)) if c.tariffs => (c.amount(c.today, c.incomplete), "ok", None),
+            Some(Ok(_)) => ("—".into(), "info", None),
+            Some(Err(reason)) => ("—".into(), "error", Some(reason)),
+            None => (t("value.loading"), "loading", None),
+        });
+        figure_card(title.clone(), url("energy"), body, None, None)
+    })
 }
 
 /// The short name of a series at the end of its line.
@@ -512,6 +793,10 @@ struct Data {
 }
 
 impl Data {
+    fn empty(discovery: Discovery, report: Option<Report>) -> Self {
+        Self { discovery, points: Points::new(), bounds: Bounds::new(), gaps: Gaps::new(), explicit_gaps: false, from: 0.0, to: 1.0, report }
+    }
+
     fn line(&self, unit: Unit, id: u32, prefix: &str, slot: usize) -> Line {
         let k = key(unit, id);
         Line {
@@ -520,6 +805,7 @@ impl Data {
             short: format!("{prefix}{}", short_of(unit, id)),
             slot,
             points: self.points.get(&k).cloned().unwrap_or_default(),
+            confirmed_empty: self.points.get(&k).is_some_and(Vec::is_empty),
             bounds: self.bounds.get(&k).copied(),
             default_off: false,
             gaps: self.gaps.get(&k).cloned().unwrap_or_default(),
@@ -558,6 +844,8 @@ fn cop_line(key: String, heating: &Line, electrical: &Line) -> Line {
         unpaired.push(time);
     }
     line.gaps.extend(unpaired);
+    line.confirmed_empty = line.points.is_empty() && (heating.confirmed_empty || electrical.confirmed_empty
+        || (!heating.points.is_empty() && !electrical.points.is_empty()));
     line.gaps.sort_unstable_by(f64::total_cmp);
     line.gaps.dedup();
     line
@@ -565,9 +853,10 @@ fn cop_line(key: String, heating: &Line, electrical: &Line) -> Line {
 
 /// Keep the first failed reading after each valid run, including while the browser has no database history.
 fn append_live((points, gaps): &mut (Points, Gaps), key: String, time: f64, value: Option<f64>) {
+    let readings = points.entry(key.clone()).or_default();
     if let Some(v) = value {
-        points.entry(key).or_default().push((time, v));
-    } else if let Some(&(last, _)) = points.get(&key).and_then(|series| series.last()) {
+        readings.push((time, v));
+    } else if let Some(&(last, _)) = readings.last() {
         let breaks = gaps.entry(key).or_default();
         if breaks.last().is_none_or(|at| *at < last) { breaks.push(time); }
     }
@@ -578,7 +867,7 @@ mod power_tests {
     use super::*;
 
     #[test]
-    fn f24_shared_heating_makes_the_daily_circuit_amount_unknown_even_if_it_also_heated_alone() {
+    fn f24_daily_circuit_totals_include_exclusive_and_shared_heating() {
         use catalogue::energy::{QUARTER, EnergyRow, EnergySettings, report_window};
         use catalogue::projection::Context;
 
@@ -596,8 +885,8 @@ mod power_tests {
         let mut day = Elapsed::default();
         day.add(&report, base, end);
         assert_eq!(day.kwh, 10.);
-        assert_eq!(day.consumers["circuit_1_1"], None);
-        assert_eq!(day.consumers["circuit_1_2"], None);
+        assert_eq!(day.consumers["circuit_1_1"], Some((0., 5.5)));
+        assert_eq!(day.consumers["circuit_1_2"], Some((0., 3.5)));
         assert_eq!(day.consumers["hot_water"], Some((0., 1.)));
     }
 
@@ -616,6 +905,45 @@ mod power_tests {
     }
 
     #[test]
+    fn availability_distinguishes_an_empty_series_from_an_unknown_one_and_accepts_zero() {
+        let points = Points::from([("1/1/1002".into(), vec![]), ("1/2/1002".into(), vec![(5.0, 0.0)])]);
+        assert!(missing_series(&points).contains("1/1/1002"));
+        assert!(!missing_series(&points).contains("1/2/1002"));
+        assert!(!missing_series(&points).contains("1/3/1002"));
+    }
+
+    #[test]
+    fn daily_extrema_use_only_the_window_and_preserve_recorded_minima_and_maxima() {
+        let point = |t, v, min, max| HistoryPoint { t, v, min, max };
+        let hours = key(Unit::sub(1007, 1), 1033);
+        let answer = HistoryAnswer { resolution: "hour".into(), explicit_gaps: true, series: BTreeMap::from([
+            (hours.clone(), vec![
+                point(0.0, Some(1.0), None, None),
+                point(1.0, Some(10.0), Some(8.0), Some(12.0)),
+                point(200.0, None, None, None),
+                point(DAY, Some(14.0), None, None),
+                point(DAY + 1.0, Some(99.0), None, None),
+            ]),
+        ]) };
+        let bounds = recorded_extrema(&answer, 1.0, DAY + 1.0);
+        assert_eq!(bounds[&hours], (8.0, 14.0));
+        assert_eq!(bounds["chart:hours:1007/1"], (8.0, 14.0));
+    }
+
+    #[test]
+    fn daily_cop_uses_paired_running_measurements_only() {
+        let points = |pairs: &[(f64, f64)]| pairs.iter().map(|&(t, v)| HistoryPoint { t, v: Some(v), min: None, max: None }).collect();
+        let pump = Unit::sub(1007, 1);
+        let mut answer = HistoryAnswer { resolution: "raw".into(), explicit_gaps: true, series: BTreeMap::from([
+            (key(pump, graphs::POWER_HEATING), points(&[(0., 100.), (10., 6.), (20., 10.), (30., 9.), (40., 99.)])),
+            (key(pump, graphs::POWER_ELECTRICAL), points(&[(0., 1.), (10., 2.), (20., 5.), (30., 0.), (41., 1.)])),
+        ]) };
+        assert_eq!(recorded_extrema(&answer, 1., 100.)["chart:cop:1007/1"], (2., 3.));
+        answer.resolution = "hour".into();
+        assert!(!recorded_extrema(&answer, 1., 100.).contains_key("chart:cop:1007/1"));
+    }
+
+    #[test]
     fn f30_live_gaps_survive_without_a_history_database() {
         let mut samples = (Points::new(), Gaps::new());
         for (time, value) in [(0.0, None), (3.0, Some(20.0)), (6.0, None), (9.0, None), (12.0, Some(21.0)), (15.0, None)] {
@@ -629,12 +957,26 @@ mod power_tests {
 /// The chart cards of the overview, the own charts of the user included. Each card draws its
 /// chart when the board shows it, from the data of its data.
 fn selected_chart(data: &Data, keys: &[String], title: String, card: String) -> ViewFn {
+    if !keys.is_empty() && keys.iter().filter_map(|key| Series::parse(key)).all(|s| !is_quantity(s))
+    {
+        let rows: Vec<_> = keys.iter().filter_map(|key| Series::parse(key))
+            .filter_map(|s| state_row(&data.points, &data.gaps, s.unit, s.id, data.to, Some(unit_name(s.unit)))).collect();
+        let (from, to) = (data.from, data.to);
+        return ViewFn::from(move || view! { <Timeline title=title.clone() rows=rows.clone() from=from to=to /> }.into_any());
+    }
     let mut bands: Vec<Band> = Vec::new();
+    let mut states = Vec::new();
     for (i, key) in keys.iter().enumerate() {
         let Some(series) = Series::parse(key) else { continue };
+        if !is_quantity(series) {
+            if let Some(row) = state_row(&data.points, &data.gaps, series.unit, series.id, data.to, Some(unit_name(series.unit))) {
+                states.push((key.clone(), row));
+            }
+            continue;
+        }
         let Some(dp) = dp_of(series.unit, series.id) else { continue };
         let unit = crate::format::unit_label(dp.unit.as_deref());
-        // Unitless state codes and counters have distinct meanings and can have unrelated ranges.
+        // Unitless counters can have unrelated ranges.
         let band_key = if unit.is_empty() { key.clone() } else { dp.unit.clone().unwrap_or_default() };
         let prefix = format!("{} · ", unit_name(series.unit));
         // Series colours 1–11 exist in both palettes. The legend identifies every series.
@@ -646,8 +988,15 @@ fn selected_chart(data: &Data, keys: &[String], title: String, card: String) -> 
             bands.push(Band { key: band_key, unit, lines: vec![line] });
         }
     }
+    if let Some(pump) = card.strip_prefix("pump:").and_then(Unit::parse)
+        && keys.len() == 2 && [graphs::POWER_HEATING, graphs::POWER_ELECTRICAL].iter().all(|id| keys.contains(&key(pump, *id))) {
+        let heat = data.line(pump, graphs::POWER_HEATING, "", 1);
+        let input = data.line(pump, graphs::POWER_ELECTRICAL, "", 2);
+        let cop = cop_line(format!("{}/cop", pump.key()), &heat, &input);
+        bands.push(Band { key: cop.key.clone(), unit: String::new(), lines: vec![cop] });
+    }
     let range = (data.from, data.to);
-    ViewFn::from(move || view! { <MultiUnitChart title=title.clone() chart=card.clone() bands=bands.clone() range=range /> }.into_any())
+    ViewFn::from(move || view! { <MultiUnitChart title=title.clone() chart=card.clone() bands=bands.clone() states=states.clone() range=range /> }.into_any())
 }
 
 fn chart_cards(data: &Data) -> Vec<Card> {
@@ -661,8 +1010,9 @@ fn chart_cards(data: &Data) -> Vec<Card> {
     let title_for = |key: &str, original: String| layout.titles.get(key).cloned().unwrap_or(original);
     let detail = t("board.detail_chart");
     let mut chart = |key: String, row: &'static str, name: String, size: Size, (series, native): (Vec<String>, ViewFn)| {
-        let view = layout.chart_series.get(&key).map_or_else(|| native, |selected| selected_chart(data, selected, name.clone(), key.clone()));
-        cards.push(Card { key, row, name, detail: detail.clone(), size, series, view });
+        let view = layout.chart_series.get(&key).filter(|selected| **selected != series)
+            .map_or_else(|| native, |selected| selected_chart(data, selected, name.clone(), key.clone()));
+        cards.push(Card { key, row, name, detail: detail.clone(), size, series, heading: None, view });
     };
     let range = (data.from, data.to);
     let line_chart = move |title: String, unit: String, mut lines: Vec<Line>, note: Option<String>, key: String, together: Vec<Together>, facts: Vec<(String, String)>| {
@@ -775,7 +1125,8 @@ fn chart_cards(data: &Data) -> Vec<Card> {
         chart(power_key.clone(), "power", title.clone(), Size::Medium, line_chart(title, t("unit.kw"), vec![electrical, heating], Some(t("chart.power_resolution")), power_key, Vec::new(), Vec::new()));
         let cop_key = format!("chart:cop:{}", u.key());
         let title = title_for(&cop_key, format!("{}{}", prefix(*u), t("chart.cop")));
-        chart(cop_key.clone(), "power", title.clone(), Size::Medium, line_chart(title, String::new(), vec![cop], Some(t("chart.cop_note")), cop_key, Vec::new(), Vec::new()));
+        let (_, drawing) = line_chart(title.clone(), String::new(), vec![cop], Some(t("chart.cop_note")), cop_key.clone(), Vec::new(), Vec::new());
+        chart(cop_key, "power", title, Size::Medium, (vec![key(*u, graphs::POWER_HEATING), key(*u, graphs::POWER_ELECTRICAL)], drawing));
         let hours = daily_differences(&counter_series(&data.points, *u, Counter::CompressorHours));
         let cycles = daily_differences(&counter_series(&data.points, *u, Counter::CompressorCycles));
         let title = title_for(&format!("chart:hours:{}", u.key()), format!("{}{}", prefix(*u), t("chart.compressor_hours")));
@@ -785,7 +1136,8 @@ fn chart_cards(data: &Data) -> Vec<Card> {
             "compressor",
             title,
             Size::Medium,
-            (vec![], ViewFn::from(move || view! { <BarChart title=shown.clone() unit=t("unit.hours_short") bars=hours.clone() series=1 /> }.into_any())),
+            (counter_parts(Catalogue::embedded(), *u, Counter::CompressorHours).iter().map(|(id, _)| key(*u, *id)).collect(),
+             ViewFn::from(move || view! { <BarChart title=shown.clone() unit=t("unit.hours_short") bars=hours.clone() series=1 /> }.into_any())),
         );
         let title = title_for(&format!("chart:cycles:{}", u.key()), format!("{}{}", prefix(*u), t("chart.compressor_cycles")));
         let shown = title.clone();
@@ -794,7 +1146,8 @@ fn chart_cards(data: &Data) -> Vec<Card> {
             "compressor",
             title,
             Size::Medium,
-            (vec![], ViewFn::from(move || view! { <BarChart title=shown.clone() unit=t("chart.cycles_unit") bars=cycles.clone() series=2 /> }.into_any())),
+            (counter_parts(Catalogue::embedded(), *u, Counter::CompressorCycles).iter().map(|(id, _)| key(*u, *id)).collect(),
+             ViewFn::from(move || view! { <BarChart title=shown.clone() unit=t("chart.cycles_unit") bars=cycles.clone() series=2 /> }.into_any())),
         );
     }
 
@@ -812,41 +1165,34 @@ fn chart_cards(data: &Data) -> Vec<Card> {
             "curve",
             title,
             Size::Medium,
-            (vec![], ViewFn::from(move || {
+            (vec![key(Unit::Controller, graphs::OUTDOOR), key(*c, graphs::FLOW)], ViewFn::from(move || {
                 view! { <Scatter title=shown.clone() x_unit=t("chart.outdoor_axis") y_unit=t("chart.flow_axis") points=scatter.clone() references=references.clone() unit="°C".to_owned() chart=chart_key.clone() /> }.into_any()
             })),
         );
     }
 
-    let mut rows: Vec<TimelineRow> = graphs::CONTROLLER_STATES.iter().filter_map(|id| state_row(&data.points, &data.gaps, Unit::Controller, *id, data.to, None)).collect();
+    let mut states: Vec<Series> = graphs::CONTROLLER_STATES.iter().map(|&id| Series::new(Unit::Controller, id)).collect();
     for c in &circuits {
-        rows.extend(graphs::CIRCUIT_STATES.iter().filter_map(|id| state_row(&data.points, &data.gaps, *c, *id, data.to, Some(unit_name(*c)))));
+        states.extend(graphs::CIRCUIT_STATES.iter().map(|&id| Series::new(*c, id)));
     }
     for u in &pumps {
-        rows.extend(state_row(&data.points, &data.gaps, *u, graphs::ALARM, data.to, Some(unit_name(*u))));
+        states.push(Series::new(*u, graphs::ALARM));
     }
+    states.retain(|s| dp_of(s.unit, s.id).is_some());
+    let rows: Vec<_> = states.iter().filter_map(|s| state_row(&data.points, &data.gaps, s.unit, s.id, data.to,
+        (s.unit != Unit::Controller).then(|| unit_name(s.unit)))).collect();
     let title = title_for("chart:timeline", t("chart.timeline"));
     let shown = title.clone();
     let (from, to) = (data.from, data.to);
-    chart("chart:timeline".into(), "states", title, Size::Full, (vec![], ViewFn::from(move || view! { <Timeline title=shown.clone() rows=rows.clone() from=from to=to /> }.into_any())));
+    chart("chart:timeline".into(), "states", title, Size::Full, (states.iter().map(Series::key).collect(),
+        ViewFn::from(move || view! { <Timeline title=shown.clone() rows=rows.clone() from=from to=to /> }.into_any())));
 
     // energy and cost per day from the report of the period
-    for (money, card_key, unit_key, decimals) in [(false, "chart:energy_day", "energy.unit_kwh", 1usize), (true, "chart:cost_day", "energy.unit_chf", 2)] {
+    for (money, card_key) in [(false, "chart:energy_day"), (true, "chart:cost_day")] {
         if data.report.is_some() || layout.chart_series.contains_key(card_key) {
-            let (labels, stacks) = data.report.as_ref().map(|report| per_day(report, money)).unwrap_or_default();
-            let per = t("energy.per_day");
-            let title = title_for(card_key, crate::energy::report_chart_title(money, &per));
-            let empty = data.report.as_ref().map_or_else(|| t("energy.no_data"), crate::energy::report_chart_empty);
-            let shown = title.clone();
-            chart(
-                card_key.into(),
-                "power",
-                title,
-                Size::Medium,
-                (vec![], ViewFn::from(move || {
-                    view! { <StackedBarChart title=shown.clone() unit=t(unit_key) labels=labels.clone() stacks=stacks.clone() decimals=decimals empty=empty.clone() total=t("energy.total") /> }.into_any()
-                })),
-            );
+            let title = title_for(card_key, crate::energy::report_chart_title(money, &t("energy.per_day")));
+            let drawing = energy_history(data.report.as_ref(), money, title.clone());
+            chart(card_key.into(), "power", title, Size::Medium, (vec![], drawing));
         }
     }
 
@@ -863,18 +1209,25 @@ fn chart_cards(data: &Data) -> Vec<Card> {
         let title = title_for(custom_key, summary);
         let selected = layout.chart_series.get(custom_key).unwrap_or(series);
         let view = selected_chart(data, selected, title.clone(), custom_key.clone());
-        cards.push(Card { key: custom_key.clone(), row: "custom", name: title, detail: detail.clone(), size: Size::Medium, series: series.clone(), view });
+        cards.push(Card { key: custom_key.clone(), row: "custom", name: title, detail: detail.clone(), size: Size::Medium, series: series.clone(), heading: None, view });
     }
     cards
 }
 
 /// The cards of the current values: outdoor, hot water, costs, heat pumps, circuits, grid, and
 /// the value cards the user added. Each card draws its title once; its values follow the readings.
-fn value_cards(discovery: &Discovery, latest: RwSignal<Latest>, bounds: Memo<Option<(&'static str, f64, f64)>>, cost: RwSignal<Option<Result<CostToday, String>>>) -> Vec<Card> {
+fn value_cards(discovery: &Discovery, latest: RwSignal<Latest>, bounds: RwSignal<Bounds>, cost: RwSignal<Option<Result<CostToday, String>>>, cost_title: String) -> Vec<Card> {
     let enabled = discovery.enabled();
     let mut cards: Vec<Card> = Vec::new();
-    let mut card = |key: String, row: &'static str, name: String, detail: String, size: Size, view: ViewFn| cards.push(Card { key, row, name, detail, size, series: Vec::new(), view });
+    let saved = untrack(layout);
+    let ranges = |key: &str| saved.card_daily_extrema(key).then_some(bounds);
+    let mut card = |key: String, row: &'static str, name: String, detail: String, size: Size, symbol, series: Vec<String>, native: ViewFn| {
+        let heading = Some(ViewFn::from(move || view! { <span class="metric-symbol" aria-hidden="true">{icon(symbol)}</span> }.into_any()));
+        let view = saved.chart_series.get(&key).filter(|keys| *keys != &series).map_or(native, |keys| selected_values(keys, latest, ranges(&key)));
+        cards.push(Card { key, row, name, detail, size, series, heading, view });
+    };
     let detail = t("board.detail_value");
+    let outdoor_daily = ranges("outdoor");
 
     card(
         "outdoor".into(),
@@ -882,22 +1235,15 @@ fn value_cards(discovery: &Discovery, latest: RwSignal<Latest>, bounds: Memo<Opt
         t("short.outdoor"),
         detail.clone(),
         Size::Small,
+        Icon::Temperature,
+        vec![key(Unit::Controller, graphs::OUTDOOR)],
         ViewFn::from(move || {
             let body: FigureBody = Arc::new(move || {
                 latest.with(|l| {
                     value_text(l, Unit::Controller, graphs::OUTDOOR).unwrap_or((t("value.unavailable"), "error", None))
                 })
             });
-            let extremes = move || bounds.get().map(|(period, low, high)| view! {
-                <div class="temperature-range">
-                    <span class="period">{t(period)}</span>
-                    <dl aria-label=t(period)>
-                        <div><dt><span aria-hidden="true">"↓"</span>{t("overview.minimum")}</dt><dd>{with_unit(low, Some("°C"))}</dd></div>
-                        <div><dt><span aria-hidden="true">"↑"</span>{t("overview.maximum")}</dt><dd>{with_unit(high, Some("°C"))}</dd></div>
-                    </dl>
-                </div>
-            });
-            figure_card(Icon::Temperature, t("short.outdoor"), unit_href(Unit::Controller), Some(graphs::OUTDOOR), None, body, Some(extremes.into_any()))
+            measured_figure(t("short.outdoor"), Series::new(Unit::Controller, graphs::OUTDOOR), body, outdoor_daily)
         }),
     );
 
@@ -906,17 +1252,20 @@ fn value_cards(discovery: &Discovery, latest: RwSignal<Latest>, bounds: Memo<Opt
     if tank || !pumps.is_empty() {
         let pump = pumps.first().copied();
         let (unit, id) = if tank { (Unit::sub(3, 1), graphs::TANK_TEMPERATURE) } else { (pump.unwrap_or(Unit::Controller), graphs::HEAT_PUMP_HOT_WATER) };
+        let daily = ranges("hot_water");
         card(
             "hot_water".into(),
             "now",
             t("chart.hot_water"),
             detail.clone(),
             Size::Small,
+            Icon::Water,
+            vec![key(unit, id)],
             ViewFn::from(move || {
                 let body: FigureBody = Arc::new(move || {
                     latest.with(|l| value_text(l, unit, id).unwrap_or((t("value.unavailable"), "error", None)))
                 });
-                figure_card(Icon::Water, t("chart.hot_water"), unit_href(unit), Some(id), None, body, None)
+                measured_figure(t("chart.hot_water"), Series::new(unit, id), body, daily)
             }),
         );
     }
@@ -924,15 +1273,12 @@ fn value_cards(discovery: &Discovery, latest: RwSignal<Latest>, bounds: Memo<Opt
     card(
         "cost".into(),
         "now",
-        t("nav.energy"),
+        cost_title.clone(),
         detail.clone(),
         Size::Small,
+        Icon::Energy,
+        Vec::new(),
         ViewFn::from(move || {
-            let title = Memo::new(move |_| if cost.with(|answer| matches!(answer, Some(Ok(c)) if !c.tariffs)) {
-                t("overview.energy_today")
-            } else {
-                t("overview.cost_today")
-            });
             let body: FigureBody = Arc::new(move || match cost.get() {
                 None => (t("value.loading"), "loading", None),
                 Some(Err(reason)) => ("—".into(), "info", Some(reason)),
@@ -943,38 +1289,44 @@ fn value_cards(discovery: &Discovery, latest: RwSignal<Latest>, bounds: Memo<Opt
                     (c.amount(c.today, c.incomplete), state, note)
                 }
             });
-            (move || {
-                let details = move || cost.with(|answer| {
-                    let Some(Ok(c)) = answer else { return None };
-                    let yesterday = c.amount(c.yesterday, c.yesterday_incomplete);
-                    let parts = c.largest.iter().map(|(code, value)| {
-                        view! { <div class="metric-pair"><dt>{abbreviated(&consumer_label(code))}</dt><dd>{metric_value(&c.amount(*value, false))}</dd></div> }
-                    }).collect_view();
-                    Some(view! {
-                        <dl class="cost-breakdown">
-                            <div class="metric-pair" data-comparison="yesterday"><dt>{t("overview.yesterday")}</dt><dd>{metric_value(&yesterday)}</dd></div>
-                            {parts}
-                        </dl>
-                        {(c.needs_tariff() || c.heater_unrated).then(|| view! {
-                            <p class="actions">
-                                {c.needs_tariff().then(|| view! { <a href=crate::energy::settings_href()>{t("energy.setup_tariff")}</a> })}
-                                {c.heater_unrated.then(crate::energy::heater_settings_link)}
-                            </p>
-                        })}
-                    })
-                });
-                figure_card(Icon::Energy, title.get(), url("energy"), None, Some(("help.overview.cost".into(), None)), body.clone(), Some(details.into_any()))
-            }).into_any()
+            let details = move || cost.with(|answer| {
+                let Some(Ok(c)) = answer else { return None };
+                let yesterday = c.amount(c.yesterday, c.yesterday_incomplete);
+                let parts = c.largest.iter().map(|(code, value)| {
+                    view! { <div class="metric-pair"><dt>{abbreviated(&consumer_label(code))}</dt><dd>{metric_value(&c.consumer_amount(code, *value))}</dd></div> }
+                }).collect_view();
+                Some(view! {
+                    <dl class="cost-breakdown">
+                        <div class="metric-pair" data-comparison="yesterday"><dt>{t("overview.yesterday")}</dt><dd>{metric_value(&yesterday)}</dd></div>
+                        {parts}
+                    </dl>
+                    {(c.needs_tariff() || c.heater_unrated).then(|| view! {
+                        <p class="actions">
+                            {c.needs_tariff().then(|| view! { <a href=crate::energy::settings_href()>{t("energy.setup_tariff")}</a> })}
+                            {c.heater_unrated.then(crate::energy::heater_settings_link)}
+                        </p>
+                    })}
+                })
+            });
+            let cost_rows: TableRows = Arc::new(move || cost.with(|answer| {
+                let Some(Ok(c)) = answer else { return Vec::new() };
+                std::iter::once((t("overview.yesterday"), c.amount(c.yesterday, c.yesterday_incomplete)))
+                    .chain(c.largest.iter().map(|(code, amount)| (consumer_label(code), c.consumer_amount(code, *amount)))).collect()
+            }));
+            figure_card(cost_title.clone(), url("energy"), body, Some(details.into_any()), Some(cost_rows))
         }),
     );
 
     for u in pumps.iter().copied() {
+        let daily = ranges(&format!("pump:{}", u.key()));
         card(
             format!("pump:{}", u.key()),
             "now",
             unit_name(u),
             detail.clone(),
             Size::Small,
+            Icon::Brand,
+            vec![key(u, graphs::POWER_HEATING), key(u, graphs::POWER_ELECTRICAL)],
             ViewFn::from(move || {
                 let body: RowsBody = Arc::new(move || {
                     latest.with(|l| {
@@ -982,7 +1334,7 @@ fn value_cards(discovery: &Discovery, latest: RwSignal<Latest>, bounds: Memo<Opt
                         let mut states = Vec::new();
                         for id in [graphs::POWER_HEATING, graphs::POWER_ELECTRICAL] {
                             if let Some((value, state, note)) = value_text(l, u, id) {
-                                rows.push((Some(id), short_of(u, id), value, note));
+                                rows.push((Some(Series::new(u, id)), short_of(u, id), value, note));
                                 states.push(state);
                             }
                         }
@@ -996,21 +1348,22 @@ fn value_cards(discovery: &Discovery, latest: RwSignal<Latest>, bounds: Memo<Opt
                         (rows, worst(&states))
                     })
                 });
-                rows_card("pump", Icon::Brand, unit_name(u), u, None, body, None)
+                rows_card("pump", body, None, daily, Some(u))
             }),
         );
     }
 
     for u in enabled.iter().copied().filter(|u| u.kind() == UnitKind::Circuit) {
         let pool = crate::circuit_preferences::is_pool(u);
-        let name = unit_name(u);
-        let card_name = name.clone();
+        let daily = ranges(&format!("circuit:{}", u.key()));
         card(
             format!("circuit:{}", u.key()),
             "rooms",
-            card_name,
+            unit_name(u),
             detail.clone(),
             Size::Medium,
+            Icon::Circuit,
+            circuit_card_points(pool, level()).iter().map(|&id| key(u, id)).collect(),
             ViewFn::from(move || {
                 let body: RowsBody = Arc::new(move || {
                     latest.with(|l| {
@@ -1025,7 +1378,7 @@ fn value_cards(discovery: &Discovery, latest: RwSignal<Latest>, bounds: Memo<Opt
                                     _ if id == graphs::CIRCUIT_STATUS[0] => t("overview.circuit_status"),
                                     _ => label_of(u, id),
                                 };
-                                rows.push((Some(id), label, value, note));
+                                rows.push((Some(Series::new(u, id)), label, value, note));
                                 states.push(state);
                             }
                         }
@@ -1035,52 +1388,52 @@ fn value_cards(discovery: &Discovery, latest: RwSignal<Latest>, bounds: Memo<Opt
                 let (adjust, text) = if pool { (format!("{}#dp-5801", unit_href(u)), "circuit.pool_adjust") }
                                      else { (format!("{}#shift-{}", url("temperature"), u.key().replace('/', "-")), "overview.circuit_adjust") };
                 let action = view! { <a href=adjust class:button=move || level() == Level::Beginner>{move || t(text)}</a> }.into_any();
-                let help = if pool { "help.circuit.5801" } else { "overview.circuit_help" };
-                rows_card("circuit", Icon::Circuit, name.clone(), u, Some((help.into(), Some(u))), body, Some(action))
+                rows_card("circuit", body, Some(action), daily, None)
             }),
         );
     }
 
+    let grid_daily = ranges("grid");
     card(
         "grid".into(),
         "rooms",
         t("overview.grid"),
         detail.clone(),
         Size::Medium,
+        Icon::Energy,
+        [crate::status::LOCK, crate::status::GRID, 1106].map(|id| key(Unit::Controller, id)).to_vec(),
         ViewFn::from(move || {
             let body: RowsBody = Arc::new(move || {
                 latest.with(|l| {
                     let (lock_value, lock_state, lock_plain) = crate::status::lock_line();
                     let (grid_value, grid_state, _) = crate::status::grid_line();
-                    let mut rows = vec![(Some(crate::status::LOCK), label_of(Unit::Controller, crate::status::LOCK), lock_value, lock_plain.filter(|_| lock_state != "ok")), (Some(crate::status::GRID), label_of(Unit::Controller, crate::status::GRID), grid_value, None)];
+                    let mut rows = vec![(Some(Series::new(Unit::Controller, crate::status::LOCK)), label_of(Unit::Controller, crate::status::LOCK), lock_value, lock_plain.filter(|_| lock_state != "ok")), (Some(Series::new(Unit::Controller, crate::status::GRID)), label_of(Unit::Controller, crate::status::GRID), grid_value, None)];
                     // the operating mode of the SmartGuard, where the device offers it
                     if let Some((value, _, note)) = value_text(l, Unit::Controller, 1106) {
-                        rows.push((Some(1106), label_of(Unit::Controller, 1106), value, note));
+                        rows.push((Some(Series::new(Unit::Controller, 1106)), label_of(Unit::Controller, 1106), value, note));
                     }
                     let state = if lock_state == "loading" || grid_state == "loading" { "loading" } else if lock_state == "info" || grid_state == "info" { "info" } else { "ok" };
                     (rows, state)
                 })
             });
-            rows_card("grid", Icon::Energy, t("overview.grid"), Unit::Controller, Some(("help.overview.grid".into(), Some(Unit::Controller))), body, None)
+            rows_card("grid", body, None, grid_daily, None)
         }),
     );
 
     // a value card for any readable datapoint: of the enabled parts, at «Profi» of every part
-    let parts: Vec<Unit> = if level() == Level::Expert {
-        std::iter::once(Unit::Controller).chain(discovery.units.iter().filter_map(|s| s.unit())).collect()
-    } else {
-        std::iter::once(Unit::Controller).chain(enabled.iter().copied()).collect()
-    };
-    for u in parts {
+    for u in value_parts(discovery) {
         for dp in Catalogue::embedded().datapoints_of(u) {
             let (id, part) = (dp.id, unit_name(u));
             let series = Series::new(u, id);
+            let daily = ranges(&format!("value:{}", series.key()));
             card(
                 format!("value:{}", series.key()),
                 "now",
                 datapoint_name(dp),
                 part.clone(),
                 Size::Small,
+                Icon::Parts,
+                vec![series.key()],
                 ViewFn::from(move || {
                     let part = part.clone();
                     let body: FigureBody = Arc::new(move || {
@@ -1089,7 +1442,7 @@ fn value_cards(discovery: &Discovery, latest: RwSignal<Latest>, bounds: Memo<Opt
                             (value, state, Some(note.unwrap_or_else(|| part.clone())))
                         })
                     });
-                    figure_card(Icon::Parts, label_of(u, id), unit_href(u), Some(id), None, body, None)
+                    measured_figure(label_of(u, id), series, body, daily)
                 }),
             );
         }
@@ -1154,14 +1507,32 @@ fn rows() -> Vec<Row> {
     .collect()
 }
 
-/// Every recorded numeric reading, including unitless state codes and counters.
-fn series_options(discovery: &Discovery) -> Vec<SeriesOption> {
-    recorded_series(Catalogue::embedded(), &discovery.enabled())
-        .into_iter()
+fn value_parts(discovery: &Discovery) -> Vec<Unit> {
+    let parts = if level() == Level::Expert {
+        discovery.units.iter().filter_map(|state| state.unit()).collect()
+    } else { discovery.enabled() };
+    std::iter::once(Unit::Controller).chain(parts.into_iter().filter(|u| *u != Unit::Controller)).collect()
+}
+
+/// An absent key has not been read. An empty entry is a completed read without a usable sample.
+fn missing_series(points: &Points) -> BTreeSet<String> {
+    points.iter().filter(|(_, values)| values.is_empty()).map(|(key, _)| key.clone()).collect()
+}
+
+fn series_options(series: impl IntoIterator<Item = Series>, missing: &BTreeSet<String>, latest: &Latest) -> Vec<SeriesOption> {
+    series.into_iter()
         .filter_map(|s| {
             let dp = dp_of(s.unit, s.id)?;
             let unit = crate::format::unit_label(dp.unit.as_deref());
-            Some(SeriesOption { key: s.key(), name: datapoint_name(dp), part: unit_name(s.unit), unit })
+            let current_value = match latest.get(&s.key()).and_then(|answer| answer.as_ref().ok()) {
+                Some(Reading::Value { value, .. }) => Some(crate::format::value_text(dp, value)),
+                _ => None,
+            };
+            Some(SeriesOption {
+                no_reading: missing.contains(&s.key()), key: s.key(), name: datapoint_name(dp),
+                part: unit_name(s.unit), part_number: s.unit.circuit_number(),
+                search_aliases: crate::format::unit_search_aliases(s.unit), unit, current_value, numeric: is_quantity(s),
+            })
         })
         .collect()
 }
@@ -1186,7 +1557,9 @@ fn Alarm() -> impl IntoView {
 pub fn Overview() -> impl IntoView {
     let recorder = RwSignal::new(None::<Result<RecorderInfo, Failure>>);
     let live = RwSignal::new((Points::new(), Gaps::new()));
+    let first_live_round = RwSignal::new(true);
     let latest = RwSignal::new(Latest::new());
+    let daily = RwSignal::new(Bounds::new());
     let history = RwSignal::new(None::<Result<HistoryAnswer, Failure>>);
     let report = RwSignal::new(None::<Report>);
     #[derive(Clone, Copy, PartialEq)]
@@ -1195,17 +1568,53 @@ pub fn Overview() -> impl IntoView {
     let pending_report = StoredValue::new(None::<Report>);
     let cost = RwSignal::new(None::<Result<CostToday, String>>);
     let range = RwSignal::new(RANGES[0].0);
-    let editing = RwSignal::new(false);
+    // The upper bound is frozen while browsing past intervals. Keep the initial
+    // live boundary so stepping forward returns to live mode even minutes later.
+    let past = RwSignal::new(None::<(i64, i64)>);
+    let current_day = RwSignal::new(zurich::local_day(now_seconds() as i64));
     let adding = RwSignal::new(false);
-    // the settings lead here with `#customize`: the overview opens for arranging
+    // Previously saved links to the editor now open the card picker.
     let hash = leptos_router::hooks::use_location().hash;
     Effect::new(move |_| {
-        if hash.get().trim_start_matches('#') == "customize" {
-            editing.set(true);
+        if matches!(hash.get().trim_start_matches('#'), "add" | "customize") {
+            adding.set(true);
         }
     });
     let opened = now_seconds();
     let started = RwSignal::new(false);
+
+    // The regular round includes saved selections. Read newly selected points immediately as well.
+    let previews = RwSignal::new(Vec::<Series>::new());
+    let preview = Callback::new(move |keys: Vec<String>| {
+        let _ = previews.try_set(keys.iter().filter_map(|key| Series::parse(key)).collect());
+    });
+    let extra_readings = Memo::new(move |_| {
+        let mut extra = units().and_then(Result::ok).map(|d| added_series(&d)).unwrap_or_default();
+        previews.with(|requested| extra.extend(requested.iter().copied()));
+        extra.sort_unstable();
+        extra.dedup();
+        extra
+    });
+    Effect::new(move |previous: Option<Vec<Series>>| {
+        let current = extra_readings.get();
+        if let Some(previous) = previous.filter(|_| started.get_untracked()) {
+            let interval = recorder.with_untracked(|r| r.as_ref().and_then(|r| r.as_ref().ok()).map_or(60.0, |info| info.interval_seconds));
+            let new: Vec<_> = current.iter().copied().filter(|s| !previous.contains(s)
+                && !(latest.with_untracked(|v| v.contains_key(&s.key())) && crate::state::last_known(s.unit, s.id)
+                    .is_some_and(|(_, at)| now_seconds() - at < interval))).collect();
+            if !new.is_empty() {
+                spawn_local(async move {
+                    for s in new {
+                        if started.try_get_untracked() != Some(true) { return; }
+                        if !extra_readings.with_untracked(|keys| keys.contains(&s)) { continue; }
+                        let result = read(s.unit, s.id).await.map(|a| a.reading);
+                        let _ = latest.try_update(|v| { v.insert(s.key(), result); });
+                    }
+                });
+            }
+        }
+        current
+    });
 
     let load_recorder = move || spawn_local(async move {
         let info = get::<RecorderInfo>("/api/recorder").await;
@@ -1214,52 +1623,49 @@ pub fn Overview() -> impl IntoView {
     load_recorder();
     crate::pages::on_connection_restored(load_recorder);
 
-    // the line that offers the levels counts this visit
-    Effect::new(move |counted: Option<bool>| {
-        if counted == Some(true) || stored().is_none() {
-            return counted.unwrap_or(false);
-        }
-        // one count beyond the last visit with the line, so the sixth visit has none
-        count_visit(LEVEL_HINT_VISITS + 1);
-        true
-    });
-
     // each request gets a number; an answer that is not the newest one is dropped
     let generation = RwSignal::new(0u64);
     let displayed_window = StoredValue::new(None::<(f64, f64)>);
-    let fetch_history = move |series: Vec<String>| {
-        let span = range.get_untracked();
+    let selected_interval = move || {
+        let end = past.get_untracked().map_or_else(|| now_seconds() as i64, |(end, _)| end);
+        (end - range.get_untracked() as i64, end)
+    };
+    let fetch_history = move |series: Vec<String>, (start, end): (i64, i64)| {
+        let span = (end - start) as f64;
+        let today = zurich::local_day(now_seconds() as i64);
+        if current_day.get_untracked() != today { current_day.set(today); }
         let Some(id) = generation.try_get_untracked().map(|g| g + 1) else { return };
         let _ = generation.try_set(id);
         spawn_local(async move {
-            let now = now_seconds();
-            let url = format!("/api/history?series={}&from={}&to={}", series.join(","), (now - span) as i64, now as i64 + 1);
-            let answer = get::<HistoryAnswer>(&url).await;
+            let answer = read_history(&series, start, end + 1).await;
             if generation.try_get_untracked() == Some(id) {
                 if displayed_window.get_value().is_some_and(|(last_span, _)| last_span == span) && matches!(&answer, Err(error) if error.is_connection_loss()) &&
                     history.with_untracked(|last| matches!(last, Some(Ok(_)))) {
                     return;
                 }
                 ui_kit::charts::preserve_chart_focus();
-                if answer.is_ok() { displayed_window.set_value(Some((span, now))); }
+                if answer.is_ok() { displayed_window.set_value(Some((span, end as f64))); }
                 let _ = history.try_set(Some(answer));
             }
         });
     };
 
     // the costs of today and yesterday by the hour, and the days of the period for the charts per day
-    let fetch_costs = move || {
-        let span = range.get_untracked();
+    let cost_generation = RwSignal::new(0u64);
+    let fetch_costs = move |(start, end): (i64, i64)| {
+        let Some(request) = cost_generation.try_get_untracked().map(|n| n + 1) else { return };
+        cost_generation.set(request);
         spawn_local(async move {
             let now = now_seconds();
             let today = zurich::local_day(now as i64);
             let value = cost_today(now as i64).await;
+            if cost_generation.try_get_untracked() != Some(request) { return; }
             let keep_last = value.is_err() && crate::state::offline_target() == Some(crate::state::OfflineTarget::Backend)
                 && cost.try_with_untracked(|old| matches!(old, Some(Ok(old)) if zurich::local_day(old.at as i64) == today)).unwrap_or(false);
             if !keep_last { let _ = cost.try_set(Some(value)); }
-            let days = (span / 86400.0).ceil() as i64;
-            let path = format!("/api/energy/report?from={}&to={}&step=day", zurich::format_date(today - days + 1), zurich::format_date(today));
+            let path = format!("/api/energy/report?since={start}&until={end}&step=day");
             if let Ok(ReportAnswer { active: true, report: Some(r) }) = get::<ReportAnswer>(&path).await {
+                if cost_generation.try_get_untracked() != Some(request) { return; }
                 if chart_press.try_get_value().flatten().is_some() {
                     let _ = pending_report.try_set_value(Some(r));
                 } else {
@@ -1284,16 +1690,20 @@ pub fn Overview() -> impl IntoView {
         let mut round_number = 0u32;
         spawn_local(async move {
             loop {
+                if started.try_get_untracked() != Some(true) {
+                    return;
+                }
+                let window = selected_interval();
                 if info.active {
-                    fetch_history(keys.clone());
+                    fetch_history(keys.clone(), window);
                 }
                 // the costs once every fifteen rounds of a minute
                 if round_number % 15 == 0 {
-                    fetch_costs();
+                    fetch_costs(window);
                 }
                 round_number = round_number.wrapping_add(1);
                 let mut series = charted.clone();
-                for s in card_series(&discovery).into_iter().chain(graphs::CONTROLLER_FAULTS.iter().map(|id| Series::new(Unit::Controller, *id))).chain(added_series()) {
+                for s in card_series(&discovery).into_iter().chain(graphs::CONTROLLER_FAULTS.iter().map(|id| Series::new(Unit::Controller, *id))).chain(extra_readings.get_untracked()) {
                     if !series.contains(&s) && dp_of(s.unit, s.id).is_some() {
                         series.push(s);
                     }
@@ -1305,7 +1715,7 @@ pub fn Overview() -> impl IntoView {
                         return;
                     }
                     let result = read(s.unit, s.id).await.map(|a| a.reading);
-                    if !info.active && crate::state::cached_at(s.unit, s.id).is_none() {
+                    if !info.active && result.is_ok() && crate::state::cached_at(s.unit, s.id).is_none() {
                         let value = result.as_ref().ok().and_then(Reading::number);
                         ui_kit::charts::preserve_chart_focus();
                         let _ = live.try_update(|samples| append_live(samples, s.key(), round, value));
@@ -1314,6 +1724,7 @@ pub fn Overview() -> impl IntoView {
                         m.insert(s.key(), result);
                     });
                 }
+                if !info.active && round_number == 1 { let _ = first_live_round.try_set(false); }
                 gloo_timers::future::TimeoutFuture::new(interval).await;
             }
         });
@@ -1323,20 +1734,30 @@ pub fn Overview() -> impl IntoView {
         ui_kit::charts::forget_pointers();
     });
 
-    let choose = move |span: f64| {
-        range.set(span);
-        if let Some(Ok(discovery)) = units() {
-            let keys = recorded_series(Catalogue::embedded(), &discovery.enabled()).iter().map(Series::key).collect();
-            fetch_history(keys);
+    let choose = move |span: f64, window: Option<(i64, i64)>| {
+        if span != range.get_untracked() || window != past.get_untracked() {
+            pending_report.set_value(None);
+            report.set(None);
+            displayed_window.set_value(None);
+            history.set(None);
         }
-        fetch_costs();
+        range.set(span);
+        past.set(window);
+        let interval = selected_interval();
+        if matches!(recorder.get_untracked(), Some(Ok(info)) if info.active) && let Some(Ok(discovery)) = units() {
+            let keys = recorded_series(Catalogue::embedded(), &discovery.enabled()).iter().map(Series::key).collect();
+            fetch_history(keys, interval);
+        }
+        fetch_costs(interval);
     };
 
     // what the page still waits for (`Some(None)`) or failed on (`Some(Some(…))`): the parts, the
     // recorder and, with a recorder, the history; `None` when it can show its values
     let blocked = Memo::new(move |_| {
-        if !matches!(units(), Some(Ok(_))) {
-            return Some(None);
+        match units() {
+            None => return Some(None),
+            Some(Err(failure)) => return Some(Some(failure)),
+            Some(Ok(_)) => {}
         }
         match recorder.get() {
             None => Some(None),
@@ -1384,62 +1805,53 @@ pub fn Overview() -> impl IntoView {
             let (span, end) = displayed_window.get_value().unwrap_or((range.get(), now));
             Some((Some(Data { discovery, points, bounds, gaps, explicit_gaps: answer.explicit_gaps, from: end - span, to: end, report: report.get() }), source))
         } else {
-            let (points, gaps) = live.get();
-            Some((Some(Data { discovery, points, bounds: Bounds::new(), gaps, explicit_gaps: false, from: opened, to: now, report: None }), t("overview.source_live")))
+            let from = opened.max(now - range.get());
+            let (mut points, mut gaps) = live.get();
+            for readings in points.values_mut() { readings.retain(|p| p.0 >= from); }
+            for breaks in gaps.values_mut() { breaks.retain(|at| *at >= from); }
+            Some((Some(Data { discovery, points, bounds: Bounds::new(), gaps, explicit_gaps: false, from, to: now, report: None }), t("overview.source_live")))
         }
     });
 
-    let outdoor_bounds = Memo::new(move |_| {
-        data.with(|d| {
-            let data = d.as_ref()?.0.as_ref()?;
-            let key = key(Unit::Controller, graphs::OUTDOOR);
-            let bounds = data.bounds.get(&key).copied().unwrap_or((f64::INFINITY, f64::NEG_INFINITY));
-            let (low, high) = data.points.get(&key)?.iter().fold(bounds, |(lo, hi), p| (lo.min(p.1), hi.max(p.1)));
-            let period = RANGES.iter().find(|(seconds, _)| (seconds - (data.to - data.from)).abs() < 0.01)
-                .map(|(_, name)| if *name == "range.day" { "overview.day_short" } else { *name })
-                .unwrap_or("overview.source_live");
-            low.is_finite().then_some((period, low, high))
-        })
-    });
-
     let has_report = Memo::new(move |_| report.with(Option::is_some));
+    let show_energy_units = Memo::new(move |_| cost.with(|value| matches!(value, Some(Ok(c)) if !c.tariffs)));
     let charts_config = Memo::new(move |_| {
         let saved = layout();
-        (saved.custom, saved.titles, saved.chart_series, saved.circuits, saved.unit_names, level())
+        (saved.custom, saved.titles, saved.chart_series, saved.circuits, saved.unit_names, saved.display, saved.daily_extrema, level())
+    });
+    let templates = Memo::new_owning(move |_| {
+        charts_config.track();
+        let _ = ui_kit::text::language();
+        let Some(Ok(discovery)) = units() else { return (Vec::new(), true) };
+        let cost_title = t(if show_energy_units.get() { "overview.energy_today" } else { "overview.cost_today" });
+        let skeleton = Data::empty(discovery.clone(), if has_report.get() { report.get_untracked() } else { None });
+        let mut cards = untrack(|| value_cards(&discovery, latest, daily, cost, cost_title));
+        cards.extend(untrack(|| chart_cards(&skeleton)));
+        (cards, true)
     });
     // A chart control must stay mounted until the browser activates it on pointerup or Space keyup.
     // Keep collecting readings and paint them after the native click or cancellation.
     let pressed_details = StoredValue::new_local(None::<web_sys::Element>);
-    let pinned_slot = StoredValue::new_local(None::<web_sys::HtmlElement>);
+    let pinned_slot = StoredValue::new_local(None::<PressedChart>);
     let release_slot = move || {
-        if let Some(Some(slot)) = pinned_slot.try_update_value(Option::take) {
-            let _ = slot.remove_attribute("data-chart-press");
-        }
+        if let Some(Some(press)) = pinned_slot.try_update_value(Option::take) { press.release(); }
     };
     let deferred = StoredValue::new(false);
     let resume_drawings = Trigger::new();
     let hold_summary = move |event: web_sys::PointerEvent| {
         if !event.is_primary() || event.button() != 0 { return; }
         let details = event.target().and_then(|target| target.dyn_into::<web_sys::Element>().ok())
-            .and_then(|element| element.closest(".slot[data-plot] .chart :is(button, label, input, summary)").ok().flatten());
+            .and_then(|element| element.closest(CHART_CONTROL).ok().flatten());
         if let Some(details) = details {
             release_slot();
-            // Pin to the overview while cards and alarms inside it update.
-            // Scrolling still moves it through the viewport and dragging away still cancels the click.
-            if let Some(frame) = details.closest(".slot[data-plot]").ok().flatten()
-                .and_then(|slot| slot.query_selector(":scope > :is(.chart-frame, .chart)").ok().flatten())
-                && let Some(slot) = frame.parent_element().and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
-                && let Some(overview) = slot.closest(".overview").ok().flatten()
+            if details.closest(".card-heading, .card-body").ok().flatten().is_some()
+                && let Some(slot) = details.closest(".slot[data-plot]").ok().flatten()
+                .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
             {
-                let rect = frame.get_bounding_client_rect();
-                let origin = overview.get_bounding_client_rect();
-                let style = web_sys::HtmlElement::style(&slot);
-                for (property, value) in [("--press-left", rect.x() - origin.x()), ("--press-top", rect.y() - origin.y()), ("--press-width", rect.width()), ("--press-height", rect.height())] {
-                    let _ = style.set_property(property, &format!("{value}px"));
-                }
+                let document_point = PressedChart::position(&details);
                 let _ = slot.set_attribute("data-chart-press", "");
-                // A native click can replace the checkbox before the next animation frame.
-                pinned_slot.set_value(Some(slot));
+                pinned_slot.set_value(Some(PressedChart { slot, control: details.clone(), document_point, shift: (0.0, 0.0), frame: None }));
+                PressedChart::track(pinned_slot);
             }
             chart_press.set_value(Some(ChartPress::Pointer(event.pointer_id())));
             pressed_details.set_value(Some(details));
@@ -1465,7 +1877,8 @@ pub fn Overview() -> impl IntoView {
     let hold_space = move |event: web_sys::KeyboardEvent| {
         if event.key() == " " && !event.repeat() && event.target()
             .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
-            .is_some_and(|el| el.matches(".slot[data-plot] .chart :is(button, input[type=checkbox], summary)").unwrap_or(false)) {
+            .is_some_and(|el| el.matches(CHART_CONTROL).unwrap_or(false)
+                && el.matches("button, input[type=checkbox], summary").unwrap_or(false)) {
             chart_press.set_value(Some(ChartPress::Space));
         }
     };
@@ -1500,102 +1913,165 @@ pub fn Overview() -> impl IntoView {
         }
         let views = data.with_untracked(|result| {
             let readings = result.as_ref()?.0.as_ref()?;
-            Some(untrack(|| chart_cards(readings)).into_iter().map(|card| (card.key, card.view)).collect::<BTreeMap<_, _>>())
+            let saved = untrack(layout);
+            let mut views = untrack(|| chart_cards(readings)).into_iter().map(|card| (card.key, card.view)).collect::<BTreeMap<_, _>>();
+            templates.with(|cards| {
+                for card in cards {
+                    if views.contains_key(&card.key) || saved.card_display(&card.key) != CardDisplay::History { continue; }
+                    let keys = saved.chart_series.get(&card.key).unwrap_or(&card.series);
+                    let title = saved.titles.get(&card.key).unwrap_or(&card.name).clone();
+                    let drawing = if card.key == "cost" && keys.is_empty() {
+                        energy_history(readings.report.as_ref(), !show_energy_units.get(), title)
+                    } else {
+                        untrack(|| selected_chart(readings, keys, title, card.key.clone()))
+                    };
+                    views.insert(card.key.clone(), drawing);
+                }
+            });
+            Some(views)
         });
         (views, true)
     });
-    // New readings do not change the board arrangement.
     let cards = Signal::derive(move || {
-        let Some(Ok(discovery)) = units() else { return Vec::new() };
-        let mut cards = value_cards(&discovery, latest, outdoor_bounds, cost);
-        let skeleton = Data { discovery, points: Points::new(), bounds: Bounds::new(), gaps: Gaps::new(), explicit_gaps: false, from: 0.0, to: 1.0, report: if has_report.get() { report.get_untracked() } else { None } };
-        charts_config.track();
-        cards.extend(untrack(|| chart_cards(&skeleton)).into_iter().map(|card| {
+        let saved = layout();
+        let mut cards = templates.get();
+        for card in &mut cards {
             let key = card.key.clone();
-            Card {
-                view: ViewFn::from(move || {
+            if saved.card_display(&key) == CardDisplay::History {
+                card.view = ViewFn::from(move || {
                     let key = key.clone();
                     (move || match drawings.with(|views| views.as_ref().map(|cards| cards.get(&key).cloned())) {
                         Some(Some(view)) => view.run(),
-                        Some(None) => ().into_any(),
-                        None => view! { <p class="message info" role="status">{t("overview.history_loading")}</p> }.into_any(),
-                    })
-                    .into_any()
-                }),
-                ..card
+                        Some(None) => ui_kit::charts::card_table(view! { <p class="empty">{t("ui.chart.no_data")}</p> }.into_any()),
+                        None => view! {
+                            <p class="message info chart-history-loading" role="status">{t("overview.history_loading")}</p>
+                            {ui_kit::charts::card_table(view! { <p role="status">{t("overview.history_loading")}</p> }.into_any())}
+                        }.into_any(),
+                    }).into_any()
+                });
+            } else if key.starts_with("chart:") || key.starts_with("custom:") {
+                let keys = saved.chart_series.get(&key).unwrap_or(&card.series);
+                card.view = if keys.is_empty() && matches!(key.as_str(), "chart:cost_day" | "chart:energy_day") {
+                    energy_value(key == "chart:cost_day", card.name.clone(), cost)
+                } else if keys == &card.series && let Some((metric, pump)) = PumpFigure::from_card(&key) {
+                    pump_value(metric, pump, card.name.clone(), key.clone(), latest, saved.card_daily_extrema(&key).then_some(daily))
+                } else {
+                    selected_values(keys, latest, saved.card_daily_extrema(&key).then_some(daily))
+                };
             }
-        }));
+        }
         cards
     });
     let default_keys = Signal::derive(move || match units() {
         Some(Ok(discovery)) => defaults(&discovery, level()),
         _ => Vec::new(),
     });
-    let options = Signal::derive(move || match units() {
-        Some(Ok(discovery)) => series_options(&discovery),
+    let missing_history = Memo::new(move |_| data.with(|answer| answer.as_ref().and_then(|(data, _)| data.as_ref())
+        .map(|data| missing_series(&data.points)).unwrap_or_default()));
+    let daily_keys = Memo::new(move |_| {
+        let saved = layout();
+        let visible = default_keys.get().into_iter().chain(saved.added.iter().cloned())
+            .chain(saved.custom.keys().cloned()).collect::<BTreeSet<_>>();
+        templates.with(|cards| cards.iter()
+            .filter(|c| visible.contains(&c.key) && !saved.hidden.contains(&c.key)
+                && saved.card_display(&c.key) == CardDisplay::Values && saved.card_daily_extrema(&c.key))
+            .flat_map(|c| saved.chart_series.get(&c.key).unwrap_or(&c.series))
+            .filter(|key| Series::parse(key).is_some_and(is_quantity)).cloned().collect::<BTreeSet<_>>())
+    });
+    let request = StoredValue::new(0u64);
+    Effect::new(move |_| {
+        let keys = daily_keys.get();
+        let Some(Ok(info)) = recorder.get() else { return };
+        let id = request.get_value().wrapping_add(1);
+        request.set_value(id);
+        if keys.is_empty() { daily.set(Bounds::new()); return; }
+        let to = now_seconds() as i64 + 1;
+        let from = to - DAY as i64;
+        if info.active {
+            generation.track();
+            spawn_local(async move {
+                let keys = keys.into_iter().collect::<Vec<_>>();
+                if let Ok(answer) = read_history(&keys, from, to).await
+                    && request.try_get_value() == Some(id) {
+                    let _ = daily.try_set(recorded_extrema(&answer, from as f64, to as f64));
+                }
+            });
+        } else {
+            let ranges = live.with(|(points, _)| {
+                let samples: Points = keys.iter().filter_map(|key| Some((key.clone(), points.get(key)?.iter()
+                    .filter(|p| p.0 >= from as f64 && p.0 < to as f64).copied().collect()))).collect();
+                let mut bounds = samples.iter().filter_map(|(key, values)| {
+                    extrema(values.iter().map(|p| (p.1, p.1))).map(|range| (key.clone(), range))
+                }).collect();
+                pump_extrema(&mut bounds, &samples);
+                bounds
+            });
+            daily.set(ranges);
+        }
+    });
+    let missing_values = Memo::new(move |_| {
+        let mut missing = missing_history.get();
+        latest.with(|values| {
+            for (key, reading) in values {
+                match reading {
+                    Ok(Reading::Value { .. }) => { missing.remove(key); }
+                    Ok(Reading::Missing { .. } | Reading::Invalid { .. }) => { missing.insert(key.clone()); }
+                    Err(_) => {}
+                }
+            }
+        });
+        missing
+    });
+    let options = Memo::new(move |_| match units() {
+        Some(Ok(discovery)) => missing_history.with(|missing| latest.with(|values|
+            series_options(recorded_series(Catalogue::embedded(), &discovery.enabled()), missing, values))),
+        _ => Vec::new(),
+    });
+    let value_options = Memo::new(move |_| match units() {
+        Some(Ok(discovery)) => missing_values.with(|missing| latest.with(|values|
+            series_options(value_parts(&discovery).into_iter().flat_map(|u|
+                Catalogue::embedded().datapoints_of(u).map(move |dp| Series::new(u, dp.id))), missing, values))),
         _ => Vec::new(),
     });
 
     let source = move || data.with(|value| value.as_ref().map(|(_, label)| label.clone()).filter(|label| !label.is_empty()));
     let active = move || matches!(recorder.get(), Some(Ok(info)) if info.active);
 
-    // the first visits of a user who chose no level: the other two levels, one click each
-    let hint = move || {
-        let s = stored()?;
-        (!s.layout.chosen && s.layout.visits <= LEVEL_HINT_VISITS && level() == Level::Standard).then(|| {
-            view! {
-                <p class="level-hint" role="group" aria-label=t("ui.level.title")>
-                    <button type="button" class="link" on:click=move |_| set_level(Level::Beginner)>{tf("ui.level.less", &[("level", Level::Beginner.name())])}</button>
-                    <button type="button" class="link" on:click=move |_| set_level(Level::Expert)>{tf("ui.level.more", &[("level", Level::Expert.name())])}</button>
-                </p>
-            }
-        })
-    };
     let body = move || match blocked.get() {
         Some(None) => view! { <p class="message info" role="status">{t("overview.loading")}</p> }.into_any(),
         Some(Some(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
         None => view! {
-            <Board rows=Signal::derive(rows) cards=cards defaults=default_keys editing=editing adding=adding series=options />
+            <Board rows=Signal::derive(rows) cards=cards defaults=default_keys adding=adding series=options value_series=value_options on_preview=preview />
         }
         .into_any(),
     };
 
     view! {
-        <section class="overview" on:pointerdown=hold_summary on:keydown=hold_space>
+        <section class="overview" data-first-live-round=move || (!active() && first_live_round.get()).then_some("") on:pointerdown=hold_summary on:keydown=hold_space>
             <div class="page-head">
                 <h1>{move || t("overview.title")}</h1>
-                {move || active().then(|| view! {
-                    <fieldset class="range">
-                        <legend>{t("range.title")}</legend>
-                        {RANGES
-                            .iter()
-                            .map(|(span, label)| {
-                                let span = *span;
-                                view! {
-                                    <button type="button" aria-pressed=move || (range.get() == span).to_string() on:click=move |_| choose(span)>
-                                        {t(label)}
-                                    </button>
-                                }
-                            })
-                            .collect_view()}
-                    </fieldset>
-                })}
+                {move || active().then(|| crate::period::period_control(
+                    &RANGES, range,
+                    move |span| choose(span, past.get_untracked()),
+                    move || past.get().map_or_else(|| current_day.get(), |(end, _)| zurich::local_day(end)),
+                    move |direction| {
+                        let span = range.get_untracked();
+                        let now = now_seconds() as i64;
+                        let (end, live) = past.get_untracked().unwrap_or((now, now));
+                        let next = end + direction * span as i64;
+                        choose(span, (next < live).then_some((next, live)));
+                    },
+                    move || choose(range.get_untracked(), None),
+                    move || past.get().is_none(),
+                ))}
                 <div class="board-tools">
                 <button type="button" class="chart-add" data-board-action="add" disabled=move || !matches!(units(), Some(Ok(_)))
                     aria-label=move || t("ui.board.add_tile") title=move || t("ui.board.add_tile") on:click=move |_| adding.set(true)>{icon(Icon::Plus)}</button>
-                <button type="button" class="customize" aria-label=move || t("ui.board.customize") title=move || t("ui.board.customize")
-                    aria-pressed=move || editing.get().to_string() on:click=move |_| editing.update(|e| *e = !*e)>
-                    {icon(Icon::Settings)} <span class="customize-label">{move || t("ui.board.customize")}</span>
-                </button>
                 </div>
                 {move || source().map(|label| view! { <p class="source" data-recorder=if active() { "active" } else { "inactive" }>{label}</p> })}
             </div>
-            {hint}
             <Alarm />
-            {move || match units() {
-                Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
-                _ => body(),
-            }}
+            {body}
         </section>
     }
 }

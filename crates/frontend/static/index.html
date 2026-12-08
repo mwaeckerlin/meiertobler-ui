@@ -11,6 +11,23 @@
     <script type="module" src="boot.js"></script>
   </head>
   <body>
+    <section id="startup" aria-labelledby="startup-name">
+      <div class="startup-content">
+        <h1 id="startup-name">
+          <span class="startup-mark">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round">
+              <path d="M10.827 16.379a6.082 6.082 0 0 1-8.618-7.002l5.412 1.45a6.082 6.082 0 0 1 7.002-8.618l-1.45 5.412a6.082 6.082 0 0 1 8.618 7.002l-5.412-1.45a6.082 6.082 0 0 1-7.002 8.618z"/>
+              <circle cx="12" cy="12" r="0.9" fill="currentColor" stroke="none"/>
+            </svg>
+          </span>
+          SmartGuard
+        </h1>
+        <div class="startup-track" aria-hidden="true"></div>
+        <p id="startup-status" role="status"></p>
+        <form class="startup-retry"><button type="submit"></button></form>
+      </div>
+    </section>
+    <script type="application/json" id="startup-languages">__STARTUP_LANGUAGES__</script>
     <noscript>Diese Oberfläche braucht JavaScript und WebAssembly. This interface needs JavaScript and WebAssembly.</noscript>
   </body>
 </html>
