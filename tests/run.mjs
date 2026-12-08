@@ -234,6 +234,7 @@ const cases = [
   { id: 'docs', always: true, inputs: ['README.md', 'FEATURES.md', 'TESTS.md', 'ARCHITECTURE.md', 'CHANGELOG.md', 'SECURITY-WORKAROUNDS.md', 'crates/server/src/settings.rs', 'crates/server/src/operating.rs', 'crates/server/src/lib.rs', 'crates/fake/src/main.rs', 'tests/docs.mjs'], run: async () => ok('node', ['tests/docs.mjs']) },
   { id: 'runner', inputs: ['tests/cause.mjs', 'tests/cause.test.mjs', 'tests/runner.test.mjs', 'tests/runner/', 'tests/run.mjs', 'tests/stack.mjs', 'tests/compose.yml'], run: async () => ok('node', ['--test', 'tests/cause.test.mjs', 'tests/runner.test.mjs']) },
   { id: 'ci', inputs: ['tests/ci.mjs', 'tests/ci/', '.github/workflows/docker.yml'], run: async () => ok('node', ['--test', 'tests/ci/protocol.test.mjs']) },
+  { id: 'ci:registry', inputs: ['tests/ci/registry.test.mjs', 'tests/ci/install-publication-tool.py', 'tests/ci/publication.mjs', 'tests/ci/pipeline.mjs'], run: async () => ok('node', ['--test', 'tests/ci/registry.test.mjs']) },
   { id: 'ci:metadata', inputs: ['tests/ci/metadata.py', 'tests/ci/metadata_test.py'], run: async () => ok('python3', ['tests/ci/metadata_test.py']) },
   { id: 'ci:audit-tool', inputs: ['audit-tool.py', 'tests/ci/audit_tool_test.py'], run: async () => ok('python3', ['tests/ci/audit_tool_test.py']) },
   { id: 'i18n', inputs: ['crates/i18n/', 'crates/frontend/', 'tests/i18n.mjs'], run: async () => ok('node', ['tests/i18n.mjs']) },

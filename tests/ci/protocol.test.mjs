@@ -5,6 +5,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSyn
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { browserMatrix, browserRanges, selectBrowserRange, sourceFingerprint, validateBundle, verifyArchive, verifyJobs, verifyReceipts, imageNames, architectures } from './protocol.mjs'
+import { pushedReference } from './publication.mjs'
 
 const id = (value) => `sha256:${value.repeat(64)}`
 const fixture = () => {
@@ -132,7 +133,7 @@ test('F14 the actual publication check writes approval only for complete current
     const scripts = path.join(root, 'tests', 'ci'), out = path.join(root, 'artifacts', 'ci')
     mkdirSync(scripts, { recursive: true })
     mkdirSync(path.join(out, 'receipts'), { recursive: true })
-    for (const name of ['pipeline.mjs', 'protocol.mjs']) copyFileSync(path.join(here, name), path.join(scripts, name))
+    for (const name of ['pipeline.mjs', 'protocol.mjs', 'publication.mjs']) copyFileSync(path.join(here, name), path.join(scripts, name))
     for (const args of [['init', '-q'], ['add', 'tests']]) assert.equal(spawnSync('git', args, { cwd: root }).status, 0)
     const data = fixture(), source = sourceFingerprint(root)
     data.plan.source = source
@@ -150,4 +151,16 @@ test('F14 the actual publication check writes approval only for complete current
     if (variant === 'changed source') assert.match(result.stderr, /different source files/)
     assert.equal(existsSync(path.join(out, 'approved.json')), variant === 'valid', variant)
   }
+})
+
+test('F14 publication accepts only the Docker push receipt for the exact staging tag', () => {
+  const staging = 'localhost:5000/heating:latest-run47981242641-amd64'
+  const hash = id('a')
+  const receipt = `latest-run47981242641-amd64: digest: ${hash} size: 1562`
+  const layers = '164f59: Layer already exists\r\n1ab544: Pushed'
+  assert.equal(pushedReference(staging, `${layers}\n${receipt}\n`), 'localhost:5000/heating@' + hash)
+  for (const wrong of [
+    layers, receipt.replace('amd64', 'arm64'), receipt.replace('size: 1562', 'size: 0'),
+    receipt.replace(hash, 'sha256:1234'), receipt + '\n' + receipt.replace(hash, id('b'))
+  ]) assert.throws(() => pushedReference(staging, wrong), /digest/)
 })

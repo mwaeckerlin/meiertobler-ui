@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { architectures, imageNames, sha, readJson, sourceFingerprint, browserMatrix, browserRanges, selectBrowserRange, validateBundle, verifyArchive, verifyJobs, verifyReceipts } from './protocol.mjs'
+import { publishArchitecture } from './publication.mjs'
 
 const root = process.cwd()
 if (process.env.GITHUB_ACTIONS !== 'true' || fileURLToPath(import.meta.url) !== path.join(root, 'tests/ci/pipeline.mjs')) throw new Error('Use npm test locally; invoke test:ci from the isolated CI checkout.')
@@ -111,8 +112,8 @@ if (mode === 'plan') {
   const range = task === 'browser' ? selectBrowserRange(plan.ranges, JSON.parse(process.env.CI_RANGE ?? 'null')) : null
   let args, expected
   if (task === 'cheap') {
-    const names = ['docs', 'runner', 'ci', 'ci:metadata', 'ci:audit-tool', 'i18n', 'compose', 'audit:npm']
-    args = names.flatMap((id) => ['--only', id]); expected = plan.inventory.filter((c) => names.includes(c.id))
+    const names = ['docs', 'runner', 'ci', 'ci:metadata', 'ci:audit-tool', 'ci:registry', 'i18n', 'compose', 'audit:npm']
+    args = names.flatMap((id) => ['--exact', id]); expected = plan.inventory.filter((c) => names.includes(c.id))
   } else if (task === 'unit' || task === 'audit') {
     const id = task === 'unit' ? 'rust:unit' : 'audit:cargo'
     args = ['--only', id]; expected = plan.inventory.filter((c) => c.id === id)
@@ -155,12 +156,8 @@ if (mode === 'plan') {
   const bundle = await loadBundle(plan)
   if (JSON.stringify(bundle) !== JSON.stringify(approved.bundles[arch])) throw new Error('the publication image differs from the tested bundle')
   const entry = plan.publish[0], staging = `${entry.staging}-${arch}`
-  docker(['tag', bundle.images.app.tag, staging]); docker(['push', staging]); docker(['pull', '--quiet', staging])
-  const pushed = jsonDocker(['image', 'inspect', staging])[0]
-  if (pushed.Id !== bundle.images.app.id) throw new Error('the published image has a different ID')
-  const digest = pushed.RepoDigests.find((value) => value.startsWith(`${entry.repository}@`))
-  if (!digest) throw new Error('the pushed architecture image has no immutable digest')
-  save(path.join(out, `published-${arch}.json`), { ...identity(), id: pushed.Id, digest })
+  const receipt = publishArchitecture(bundle.images.app.tag, staging, bundle.images.app.id)
+  save(path.join(out, `published-${arch}.json`), { ...identity(), ...receipt })
 } else if (mode === 'join') {
   const plan = currentPlan(), approved = readJson(path.join(out, 'approved.json'))
   if (approved.planSha256 !== sha(readFileSync(planFile)) || approved.source !== plan.source || approved.revision !== plan.revision) throw new Error('the join has a different test plan')

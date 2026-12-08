@@ -1,3 +1,6 @@
+- 2026-12-08 **1.0.14**
+    - The release job takes the digest from each successful Docker push. It can verify and publish both architectures without pulling the images again.
+
 - 2026-12-08 **1.0.13**
     - Keyboard focus stays on the selected chart control when new readings arrive. Pressing Enter on Table opens the readings for that chart.
     - Clicking another control while a chart menu is open closes the menu and activates the selected control.
