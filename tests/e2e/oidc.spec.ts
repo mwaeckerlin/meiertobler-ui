@@ -44,8 +44,44 @@ async function signedIn (page: Page, start: string, user: string): Promise<void>
   await expect(page.getByRole('heading', { level: 1, name: 'Übersicht' })).toBeVisible({ timeout: signIn })
   // the discovery of the parts has its answer and the navigation is complete before a step acts on the page; the unit pages stand
   // in the closed group «Anlagenteile»
-  await expect(page.getByRole('navigation', { includeHidden: true }).getByRole('link', { name: 'Heiz-/Kühlkreis 50', includeHidden: true })).toBeAttached()
+  await expect(page.locator('header.top nav a[href$="/unit/1/1"]')).toBeAttached()
 }
+
+test('F36 two accounts in the same browser keep separate device names without a database', async ({ page, browser }) => {
+  const start = groupApp()
+  const second = await browser.newContext()
+  try {
+    await signedIn(await second.newPage(), start, 'admin-user')
+    const secondCookie = (await second.cookies(start)).filter(cookie => cookie.name === 'sid')
+    expect(secondCookie).toHaveLength(1)
+    // This simulator expires idle sessions after five seconds; keep the second login active during the first.
+    const keep = setInterval(() => { void second.request.get(start + 'api/session').catch(() => {}) }, 1000)
+    try {
+      await signedIn(page, start, 'home-user')
+      const first = (await (await page.request.get(start + 'api/view')).json()).browser_scope
+      await page.goto(start + 'settings?all')
+      const name = page.locator('[data-unit-name="1/1"]')
+      await expect(name).toHaveValue('')
+      await name.fill('Mein Heizkreis')
+      await name.press('Tab')
+      await expect.poll(() => page.evaluate(scope => JSON.parse(localStorage.getItem('meiertobler-ui.view:/:' + scope) ?? '{}').layout?.circuits?.['1/1']?.name, first)).toBe('Mein Heizkreis')
+      await page.goto('about:blank')
+      await page.context().addCookies(secondCookie)
+      await page.goto(start + 'settings?all')
+      await expect(page.locator('header.top .account-button')).toContainText('admin-user')
+      const other = (await (await page.request.get(start + 'api/view')).json()).browser_scope
+      expect(other).toMatch(/^[0-9a-f]{64}$/)
+      expect(other).not.toBe(first)
+      await expect(name).toHaveValue('')
+      await expect(name).toHaveAttribute('placeholder', '50 FBH Haus')
+      await expect(page.locator('header.top nav a[href$="/unit/1/1"]')).toHaveText('50 FBH Haus')
+    } finally {
+      clearInterval(keep)
+    }
+  } finally {
+    await second.close()
+  }
+})
 
 test('F16 F18 sign-in through Authentik opens the overview below the base path', async ({ page }) => {
   await signedIn(page, app(), 'home-user')
@@ -55,8 +91,8 @@ test('F16 F18 sign-in through Authentik opens the overview below the base path',
   expect(sid?.path).toBe('/meiertobler/')
   expect(sid?.secure).toBe(false)
   await expect(page.getByRole('navigation').getByRole('link', { name: 'System' })).toHaveAttribute('href', '/meiertobler/system')
-  await expect(page.getByRole('navigation', { includeHidden: true }).getByRole('link', { name: 'Heiz-/Kühlkreis 50', includeHidden: true })).toHaveAttribute('href', '/meiertobler/unit/1/1')
-  await openPage(page, 'Heiz-/Kühlkreis 50')
+  await expect(page.getByRole('navigation', { includeHidden: true }).getByRole('link', { name: '50 FBH Haus', includeHidden: true })).toHaveAttribute('href', '/meiertobler/unit/1/1')
+  await openPage(page, '50 FBH Haus')
   await expect(page).toHaveURL(/\/meiertobler\/unit\/1\/1$/)
   await settled(page)
   await expect(page.locator('tr[data-datapoint="5201"] .reading')).toContainText('°C')

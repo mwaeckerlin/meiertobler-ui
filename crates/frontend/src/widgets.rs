@@ -41,8 +41,8 @@ pub fn needed_level(unit: Unit, dp: &Datapoint) -> Option<Level> {
 
 /// A failed call: the sentence for the user, the technical detail below it.
 #[component]
-pub fn ErrorBox(failure: Failure) -> impl IntoView {
-    let shared = failure.is_connection_loss() && crate::state::session().is_some();
+pub fn ErrorBox(failure: Failure, #[prop(optional)] write_failure: bool) -> impl IntoView {
+    let shared = !write_failure && failure.is_connection_loss() && crate::state::session().is_some();
     let detail = failure.detail();
     move || {
         if shared && offline_target().is_some() {
@@ -261,7 +261,7 @@ pub fn Editor(
             <button type="button" class="save" node_ref=save_button on:click=save disabled=move || offline_target().is_some() || busy.get() || unchanged()>
                 {move || t("edit.save")}
             </button>
-            <Popover anchor=save_button open=open on_dismiss=dismiss label=label closable=closable>
+            <Popover anchor=save_button open=open on_dismiss=dismiss label=label closable=closable explicit_dismiss=write_feedback_needs_dismissal(refusal, outcome)>
                 {move || refusal.get().map(|r| view! { <p class="message error" role="alert">{refusal_text(&r)}</p> })}
                 {move || {
                     pending
@@ -289,6 +289,18 @@ pub fn Editor(
     }
 }
 
+/// Keep refusals, deviations and recording problems readable until corrected, retried or dismissed.
+pub(crate) fn write_feedback_needs_dismissal(
+    refusal: RwSignal<Option<Refusal>>,
+    outcome: RwSignal<Option<Result<WriteAnswer, Failure>>>,
+) -> Signal<bool> {
+    Signal::derive(move || refusal.with(Option::is_some) || outcome.with(|result| match result {
+        Some(Err(_)) => true,
+        Some(Ok(answer)) => !answer.confirmed || answer.reading.is_none() || answer.change_log_failed || answer.change_log_unavailable,
+        None => false,
+    }))
+}
+
 /// The answer to a write: the value the device confirmed, the other value it reports, the failed
 /// read-back, or why the write failed. `signed` writes a number with its sign, as a shift reads.
 #[component]
@@ -299,7 +311,7 @@ pub fn WriteResult(dp: &'static Datapoint, result: Result<WriteAnswer, Failure>,
     };
     let answer = match result {
         Ok(answer) => answer,
-        Err(failure) => return view! { <ErrorBox failure=failure /> }.into_any(),
+        Err(failure) => return view! { <ErrorBox failure=failure write_failure=true /> }.into_any(),
     };
     let (class, text) = match (&answer.reading, &answer.readback_error) {
         (Some(reading), _) if answer.confirmed => ("write-outcome message success", tf("edit.confirmed", &[("value", text_of(reading))])),
@@ -592,7 +604,7 @@ pub fn DatapointRow(
     Effect::new(move |_| {
         if offline_target().is_some() {
             asking.set(false);
-            editing.set(false);
+            if !engaged.get() { editing.set(false); }
         } else if allowed.get() {
             asking.set(false);
         } else {

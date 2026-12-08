@@ -1,3 +1,12 @@
+- 2026-12-08 **1.0.11**
+    - Arrange readings and charts together anywhere on the overview. Every tile has a move handle. The plus button adds a reading, a chart template or a custom chart. Existing arrangements retain their order.
+    - Beginner pairs the outdoor and hot water temperatures and each active circuit's measured flow temperature with their histories. Selecting a reading opens its datapoint.
+    - The outdoor temperature card shows the minimum and maximum for the selected period, including the extremes retained in aggregated measurements. The energy report links directly to the tariff settings. Its information button explains how missing readings and fixed fees affect costs. Selecting a circuit opens its operating history for the same period.
+    - Use the names reported by SmartGuard throughout the interface. Users can give a part a personal name in Settings and restore its current device name by clearing the field.
+    - Switching to Expert from a datapoint keeps its editor open and the input focused. Compact state charts keep the last time label on the axis.
+    - The test runner can select an individual browser test inside an unnamed Playwright group, including the touch-enabled heating curve.
+    - The test runner writes the complete list of tests when another process reads it through a pipe. This preserves every case in the GitHub Actions matrix for large test suites.
+
 - 2026-12-07 **1.0.10**
     - An orange header indicator identifies a heating system outage. A red indicator identifies a server outage. The interface shows the last readings and their original times and disables heating controls until the connection returns.
     - Run `npm start` without a SmartGuard address to try the interface with a local simulator. The demo keeps its readings and recording key in separate volumes. Set `SMARTGUARD_URL` to connect to your controller.

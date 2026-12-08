@@ -550,6 +550,20 @@ pub fn configured_unit_label(unit: Unit) -> Option<String> {
     }))
 }
 
+/// A unit page may reread its device configuration between two installation scans.
+pub fn update_unit_config(unit: Unit, config: &UnitConfig) {
+    UNITS.with(|discovery| {
+        discovery.maybe_update(|answer| {
+            let Some(Ok(installed)) = answer else { return false };
+            let Some(entry) = installed.units.iter_mut().find(|item| item.unit() == Some(unit)) else { return false };
+            if entry.config.as_ref() == Some(config) && entry.error.is_none() { return false; }
+            entry.config = Some(config.clone());
+            entry.error = None;
+            true
+        });
+    });
+}
+
 /// Reads the configuration of every unit once per session; `force` reads it again.
 pub fn load_units(force: bool) {
     let loaded = UNITS.with(|u| u.get_untracked().is_some());

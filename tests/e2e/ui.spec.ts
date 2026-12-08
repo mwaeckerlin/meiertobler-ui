@@ -58,7 +58,7 @@ async function overviewDrawn (page: Page): Promise<void> {
 /** The pages of the navigation at the level «Standard», in their order; «Anlagenteile» is the button of the group of the unit pages. */
 const TOP_LEVEL = ['Übersicht', 'Raumtemperatur', 'Anlagenteile', 'Energiekosten', 'Änderungen', 'Fehler', 'System']
 /** The unit pages in the group «Anlagenteile»: the parts in use of the fake, in the order of the discovery. */
-const UNIT_PAGES = ['Regler', 'Heiz-/Kühlkreis 50', 'Heiz-/Kühlkreis 60', 'Heizpuffer', 'Warmwassererwärmer', 'Brauchwarmwasserzirkulation', 'Wärmepumpe 1 (Panasonic Aquarea)']
+const UNIT_PAGES = ['SmartGuard 2.0', '50 FBH Haus', '60 Radiatoren', 'Heizpuffer', 'Warmwasser', 'Zirkulation', 'Panasonic']
 
 /** The texts of the entries of the first level of the navigation: a link, or the button of a group. */
 const topLevel = (page: Page): Promise<string[]> => navigation(page).locator(':scope > ul > li').evaluateAll((items) => items.map((li) => (li.querySelector(':scope > a, :scope > button.group-toggle')?.textContent ?? '').trim()))
@@ -165,7 +165,7 @@ test('F4 F27 on a phone the navigation is a menu that holds every destination, t
     await expect(link).toBeVisible()
     await expectInView(page, link, `the entry «${name}»`)
   }
-  await tabs.getByRole('link', { name: 'Heiz-/Kühlkreis 60', exact: true }).click()
+  await tabs.getByRole('link', { name: '60 Radiatoren', exact: true }).click()
   await expect(page).toHaveURL(/\/unit\/1\/2$/)
   await expect(button).toHaveAttribute('aria-expanded', 'false')
   await button.click()
@@ -590,7 +590,7 @@ test('F6 F28 F32 on a phone the cards stand in one column, and a value card sets
   await page.setViewportSize({ width: 400, height: 900 })
   await loggedIn(page, 'live')
   await overviewDrawn(page)
-  await expect(page.locator('h2.board-row')).toHaveText(['Jetzt', 'Temperaturen', 'Räume', 'Leistung', 'Verdichter: Laufzeit und Schaltungen pro Tag', 'Heizkurve', 'Zustände'])
+  await expect(page.locator('section.board .board-cards')).toHaveAttribute('data-row', 'dashboard')
   // every card of every row takes the whole width of its row: one column
   const rows = await page.locator('section.board .board-cards').evaluateAll((all) => all.map((row) => {
     const style = getComputedStyle(row)
@@ -605,7 +605,7 @@ test('F6 F28 F32 on a phone the cards stand in one column, and a value card sets
       })
     }
   }))
-  expect(rows.length).toBe(7)
+  expect(rows.length).toBe(1)
   for (const row of rows) {
     for (const slot of row.slots) {
       expect(Math.abs(slot.left), `${slot.key} starts at the start of the row ${row.row}`).toBeLessThanOrEqual(1)
@@ -629,12 +629,14 @@ test('F6 F28 F32 on a phone the cards stand in one column, and a value card sets
     expect(name.x + name.width, `the name of ${key} ends before its value`).toBeLessThanOrEqual(value.x + 0.5)
     expect(value.y < name.y + name.height && name.y < value.y + value.height, `the name and the value of ${key} share one line`).toBe(true)
     const cardBox = await boxOf(figure)
-    expect(cardBox.x + cardBox.width - (value.x + value.width), `the value of ${key} stands at the right of its card`).toBeLessThan(24)
+    const grip = await boxOf(card(page, key).locator('[data-chart-grip]'))
+    expect(value.x + value.width, `the value of ${key} fits beside its handle`).toBeLessThanOrEqual(grip.x + 1)
+    expect(grip.x + grip.width).toBeLessThanOrEqual(cardBox.x + cardBox.width)
     expect(await figure.locator('p.value').evaluate((e) => getComputedStyle(e).fontSize), `the value of ${key}`).toBe(heading)
   }
   expect(await clippedFindings(page, 'section.board')).toEqual([])
   // the rows stand on the screen in the order of the document
-  const tops = await page.locator('h2.board-row').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top + window.scrollY))
+  const tops = await page.locator('.plot-grid > .slot').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top + window.scrollY))
   expect(tops, 'the document has the order of the screen').toEqual([...tops].sort((a, b) => a - b))
 })
 
@@ -672,7 +674,7 @@ for (const width of [1280, 400]) {
     await page.setViewportSize({ width, height: 900 })
     await loggedIn(page, 'postgres')
     await overviewDrawn(page)
-    await expect(page.locator('figure.chart').filter({ has: page.getByRole('heading', { name: 'Heiz-/Kühlkreis 50: Vorlauf in Abhängigkeit von der Aussentemperatur' }) }).locator('circle.dot').first()).toBeVisible()
+    await expect(page.locator('figure.chart').filter({ has: page.getByRole('heading', { name: '50 FBH Haus: Vorlauf in Abhängigkeit von der Aussentemperatur' }) }).locator('circle.dot').first()).toBeVisible()
     expect(await overlapFindings(page, 'figure.chart')).toEqual([])
     expect(await clippedFindings(page, 'figure.chart')).toEqual([])
   })

@@ -38,17 +38,26 @@ async function apply (page: Page, unit: string, id: number, steps: number, confi
 test('F21 the shift of the room temperature of each circuit is stepped, written and read back', async ({ page }) => {
   await shiftPage(page, 'live')
   const minus = await minusSign(page)
-  await expect(page.locator('[data-shift="settle"]')).toContainText('ungefähr einen Tag')
+  const guidance = page.locator('[data-shift="settle"]')
+  const timing = guidance.locator('.help-text p')
+  await expect(timing).toBeHidden()
+  await guidance.getByRole('button').click()
+  await expect(timing).toBeVisible()
+  expect(await timing.textContent()).toContain('kann es ungefähr einen Tag dauern')
+  await expect(timing).toHaveCSS('white-space', 'normal')
+  expect(await timing.evaluate(el => getComputedStyle(el).textAlign)).not.toBe('justify')
+  await page.keyboard.press('Escape')
+  await expect(guidance.locator('.popover:visible')).toHaveCount(0)
   // the circuits 50 and 60 are in use in the fake, 70 is not
   await expect(page.locator('section.shift-circuit')).toHaveCount(2)
-  await expect(page.locator('section.shift-circuit[data-unit="1/1"] h2')).toHaveText('Heiz-/Kühlkreis 50 · 50 FBH Haus')
-  await expect(page.locator('section.shift-circuit[data-unit="1/2"] h2')).toHaveText('Heiz-/Kühlkreis 60 · 60 Radiatoren')
+  await expect(page.locator('section.shift-circuit[data-unit="1/1"] h2')).toHaveText('50 FBH Haus')
+  await expect(page.locator('section.shift-circuit[data-unit="1/2"] h2')).toHaveText('60 Radiatoren')
   for (const unit of ['1/1', '1/2']) {
     for (const [id, mode] of [[5203, 'Heizen'], [5204, 'Kühlen']] as const) {
       const shift = control(page, unit, id)
       await expect(shift.locator('h3')).toHaveText(mode)
       await expect(shift.locator('.shift-value')).toHaveText('0.0 K')
-      await expect(shift.locator('.reported')).toHaveText('Der SmartGuard meldet: 0.0 K')
+      await expect(shift.locator('.reported')).toHaveCount(0)
       await expect(shift.getByRole('button', { name: 'Übernehmen' }), 'nothing to write before a step').toBeDisabled()
     }
   }
@@ -57,7 +66,9 @@ test('F21 the shift of the room temperature of each circuit is stepped, written 
   const heating50 = control(page, '1/1', 5203)
   await (await stepButton(page, heating50, true)).click()
   await expect(heating50.locator('.shift-value')).toHaveText('+0.5 K')
+  await expect(heating50.locator('.reported')).toHaveText('Der SmartGuard meldet: 0.0 K')
   await (await stepButton(page, heating50, false)).click()
+  await expect(heating50.locator('.reported')).toHaveCount(0)
   await expect(heating50.getByRole('button', { name: 'Übernehmen' })).toBeDisabled()
   expect(await posts()).toHaveLength(0)
 
@@ -74,7 +85,7 @@ test('F21 the shift of the room temperature of each circuit is stepped, written 
     ['/api/v1/1001/42424242/1/2/datapoints/5203', { value: -1.5 }],
     ['/api/v1/1001/42424242/1/1/datapoints/5204', { value: 0.5 }]
   ])
-  await expect(heating50.locator('.reported')).toHaveText('Der SmartGuard meldet: +1.0 K')
+  await expect(heating50.locator('.reported')).toHaveCount(0)
 
   // the page reads the new values from the device again
   await page.reload()
@@ -110,7 +121,29 @@ test('F21 a shift the device refuses is reported, and the value of the device st
   const shift = control(page, '1/1', 5203)
   await (await stepButton(page, shift, true)).click()
   await shift.getByRole('button', { name: 'Übernehmen' }).click()
-  await expect(shift.getByRole('alert')).toContainText('Der SmartGuard hat den Wert abgelehnt (Status 400)')
+  const alert = shift.getByRole('alert')
+  await expect(alert).toContainText('Der SmartGuard hat den Wert abgelehnt (Status 400)')
+  expect(await alert.evaluate(el => {
+    const color = document.createElement('span')
+    color.style.backgroundColor = 'var(--surface)'
+    el.append(color)
+    const neutral = getComputedStyle(color).backgroundColor
+    color.remove()
+    return getComputedStyle(el).backgroundColor === neutral && getComputedStyle(el).borderInlineStartStyle === 'solid'
+  })).toBe(true)
+  await page.clock.install()
+  await alert.hover()
+  await page.clock.fastForward(60_000)
+  await page.locator('.shift-page h1').click()
+  await expect(alert).toBeVisible()
+  const copied = await alert.evaluate(el => {
+    const selection = window.getSelection()!
+    selection.selectAllChildren(el.querySelector('p')!)
+    return selection.toString()
+  })
+  expect(copied).toContain('Status 400')
+  await shift.locator('.popover-close:visible').click()
+  await expect(alert).toHaveCount(0)
   await expect(shift.locator('.reported')).toHaveText('Der SmartGuard meldet: 0.0 K')
   await expect(shift.locator('.shift-value'), 'the step stays for another attempt').toHaveText('+0.5 K')
   expect(await deviceValue('1/1', 5203)).toBe(0)
@@ -181,11 +214,11 @@ test('F22 F28 the overview shows the state of every circuit in use, with its hel
   await loggedIn(page, 'live')
   await expect(page.locator('section.board .slot[data-card^="circuit:"]')).toHaveCount(2)
   const circuit = circuitCard(page, '1/1')
-  await expect(circuit.locator('h3 a')).toHaveText('Heiz-/Kühlkreis 50 · 50 FBH Haus')
+  await expect(circuit.locator('h3 a')).toHaveText('50 FBH Haus')
   await expect(circuit.locator('dt')).toHaveText(CIRCUIT_ROWS)
   await expect.poll(() => circuitValues(page, '1/1'), { timeout: 30_000 }).toEqual(['17.5 °C', '0.0 K', 'Bereitschaft', 'Normalbetrieb', expect.stringMatching(/^\d+\.\d °C$/)])
   await expect(circuit).toHaveAttribute('data-state', 'ok')
-  await expect(circuitCard(page, '1/2').locator('h3 a')).toHaveText('Heiz-/Kühlkreis 60 · 60 Radiatoren')
+  await expect(circuitCard(page, '1/2').locator('h3 a')).toHaveText('60 Radiatoren')
   await expect(card(page, 'circuit:1/3')).toHaveCount(0)
 
   // the card follows the device at the next round
@@ -210,18 +243,24 @@ test('F22 F28 the overview shows the state of every circuit in use, with its hel
   const radiators = circuitCard(page, '1/2')
   await fake('status', 'POST', { unit: '1/2', id: 5005, status: 416 })
   await expect(radiators.locator('dt')).toHaveText(CIRCUIT_ROWS.filter((name) => name !== 'Betriebsmodusstatus'), { timeout: 30_000 })
+  const circuitStatus = async () => (await cardRows(card(page, 'circuit:1/2'))).find(row => row.name === 'Betriebsstatus aktuell')
+  await expect.poll(circuitStatus).toMatchObject({ value: 'Bereitschaft' })
   await fake('faults', 'POST', { kind: 'slow', path: '/1/2/datapoints/5003', method: 'GET' })
-  await expect.poll(async () => (await cardRows(card(page, 'circuit:1/2'))).find((r) => r.name === 'Betriebsstatus aktuell'), { timeout: 30_000 })
-    .toEqual({ name: 'Betriebsstatus aktuell', value: 'nicht verfügbar', small: expect.stringContaining('3 Sekunden') })
+  await expect.poll(circuitStatus, { timeout: 30_000 }).toEqual({
+    name: 'Betriebsstatus aktuell', value: 'Bereitschaft', small: expect.stringMatching(/Zuletzt gelesen am .+3 Sekunden/)
+  })
   await expect(radiators).toHaveAttribute('data-state', 'error')
   await fake('faults', 'DELETE')
+  await fake('values', 'POST', { unit: '1/2', id: 5003, value: 1 })
+  await expect.poll(circuitStatus, { timeout: 30_000 }).toEqual({ name: 'Betriebsstatus aktuell', value: 'Heizen', small: '' })
+  await expect(radiators).toHaveAttribute('data-state', 'ok')
 
   await circuit.getByRole('link', { name: 'Raumtemperatur anpassen' }).click()
   await expect(page).toHaveURL(/\/temperature#shift-1-1$/)
   await expect(page.getByRole('heading', { level: 1, name: 'Raumtemperatur' })).toBeVisible()
   await expect(page.locator('#shift-1-1')).toHaveAttribute('data-revealed', 'true')
   await page.goto(base('live'))
-  await circuitCard(page, '1/1').getByRole('link', { name: 'Heiz-/Kühlkreis 50 · 50 FBH Haus' }).click()
+  await circuitCard(page, '1/1').getByRole('link', { name: '50 FBH Haus' }).click()
   await expect(page).toHaveURL(/\/unit\/1\/1$/)
   // the operating mode is changed there: «Bearbeiten» opens its choice
   await openEditor(page.locator('tr[data-datapoint="5004"]'))

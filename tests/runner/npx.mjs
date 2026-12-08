@@ -10,7 +10,7 @@ const id = (t) => `e2e:${t.project}:${t.file}:${t.title}`
 
 function report (tests, repeat, outcome) {
   const files = [...new Set(tests.map((t) => t.file))]
-  return {
+  const report = {
     suites: files.map((file) => ({
       title: file,
       file,
@@ -26,10 +26,17 @@ function report (tests, repeat, outcome) {
     })),
     errors: scenario.reportErrors ?? []
   }
+  if (scenario.anonymousDescribe) {
+    for (const suite of report.suites) {
+      suite.suites.push({ title: '', specs: suite.specs })
+      suite.specs = []
+    }
+  }
+  return report
 }
 
 if (args.includes('--list')) {
-  process.stdout.write(JSON.stringify(report(inventory, 1, () => 'passed')))
+  await new Promise(resolve => process.stdout.write(JSON.stringify(report(inventory, 1, () => 'passed')), resolve))
   process.exit(0)
 }
 

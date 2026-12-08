@@ -599,7 +599,6 @@ mod tests {
             "app.title",
             "unit.kw",
             "unit.hours_short",
-            "chart.cop_unit",
             "nav.system",
             "ui.nav.menu",
             // the names of the display levels, «Status», and an amount with its unit
@@ -607,7 +606,6 @@ mod tests {
             "ui.level.expert",
             "ui.status.short",
             "overview.chf",
-            "overview.kwh",
             "short.maximum",
             "system.title",
             "field.hardware",
@@ -647,6 +645,10 @@ mod tests {
                     .filter(|(key, value)| table(*b)[*key] == **value && value.chars().any(char::is_alphabetic))
                     .map(|(key, _)| key)
                     .filter(|key| !allowed.contains(&key.as_str()))
+                    // Shared notation is valid only with its actual symbol or standard format name.
+                    .filter(|key| !matches!((key.as_str(), table(*a)[*key].as_str()),
+                        ("overview.minimum", "Min.") | ("overview.maximum", "Max.") |
+                        ("overview.day_short", "24 h") | ("system.export.json", "JSON")))
                     .collect();
                 assert!(same.is_empty(), "same text in {a:?} and {b:?}: {same:?}");
             }

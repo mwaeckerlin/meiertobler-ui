@@ -549,10 +549,12 @@ async fn writes_the_device_does_not_confirm_are_logged_with_their_user() {
     assert_eq!(read_settings(&state, &recorder_login(), discovery.serial, &units).await.unwrap(), 0, "the reported value is not logged again as outside");
 
     // the device takes the value, but its read-back times out
-    fake.add_fault(Fault { kind: FaultKind::Slow, path: Some("/1/1/datapoints/5203".into()), method: Some("GET".into()) });
-    let (_, body) = call(&state, &cookie, &csrf, "POST", "/api/units/1/1/datapoints/5203", Some(json!({ "value": 2.5 }))).await;
+    fake.add_fault(Fault { kind: FaultKind::SlowReadback, path: Some("/1/1/datapoints/5203".into()), method: Some("GET".into()) });
+    let (status, body) = call(&state, &cookie, &csrf, "POST", "/api/units/1/1/datapoints/5203", Some(json!({ "value": 2.5 }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["confirmed"], false, "{body}");
-    assert!(!body["readback_error"].is_null(), "{body}");
+    assert_eq!(body["readback_error"]["code"], "device_timeout", "{body}");
+    assert_eq!(fake.value(Unit::sub(1, 1), 5203), Some(json!(2.5)));
     fake.clear_faults();
     let log = log_of(&state, &cookie, &csrf, "1/1", 5203).await;
     let write = log["entries"][0].clone();
@@ -1350,9 +1352,14 @@ async fn the_view_saved_by_the_overview_is_one_entry_its_layout_only_for_its_own
     call(&state, &cookie, &csrf, "POST", "/api/view", Some(view("standard", json!({ "version": 1, "visits": 2, "series_off": { "outdoor": ["controller/1115"] } })))).await;
     assert_eq!(entries(state.clone(), cookie.clone(), csrf.clone()).await["total"], 0, "visits and chart switches alone are no entry");
     assert_eq!(state.store.as_ref().unwrap().user_view("device:recorder").await.unwrap().map(|v| v.layout.contains("\"visits\":2")), Some(true), "but they are stored");
-    // a hidden card and a level are one entry each
-    let arranged = json!({ "version": 1, "visits": 2, "hidden": ["outdoor"] });
-    call(&state, &cookie, &csrf, "POST", "/api/view", Some(view("standard", arranged.clone()))).await;
+    // Values and charts share one order. Moving cards and hiding one is a single layout change.
+    let arranged = json!({ "version": 3, "visits": 2, "hidden": ["outdoor"],
+        "order": {"dashboard": ["chart:outdoor", "grid", "value:1/1/5003"]} });
+    let (saved, body) = call(&state, &cookie, &csrf, "POST", "/api/view", Some(view("standard", arranged.clone()))).await;
+    assert_eq!(saved, StatusCode::OK, "{body}");
+    let (read, reloaded) = call(&state, &cookie, &csrf, "GET", "/api/view", None).await;
+    assert_eq!(read, StatusCode::OK, "{reloaded}");
+    assert_eq!(reloaded["layout"], arranged, "all card types and their positions survive a reload");
     call(&state, &cookie, &csrf, "POST", "/api/view", Some(view("expert", arranged.clone()))).await;
     let log = entries(state.clone(), cookie.clone(), csrf.clone()).await;
     assert_eq!(log["total"], 2, "{log}");
@@ -1843,7 +1850,7 @@ async fn the_signed_in_overview_and_cost_report_assign_only_measured_circuit_ope
     use meiertobler_ui::energy::zurich::{format_date, local_day, midnight};
     let (_fake, state, cookie, csrf) = logged_in(&[]).await;
     let store = state.store.as_ref().unwrap();
-    let reader = state.sessions.create_for(recorder_login(), 4242, "reader".into(), Some("reader-subject".into()), None, false);
+    let reader = state.sessions.create_for(recorder_login(), smartguard_fake::SERIAL, "reader".into(), Some("reader-subject".into()), None, false);
     let reader_cookie = format!("sid={}", reader.id);
     let day = local_day(unix_now()) - 14;
     let start = midnight(day) + 12 * 3600;
@@ -1851,41 +1858,49 @@ async fn the_signed_in_overview_and_cost_report_assign_only_measured_circuit_ope
     let overview = format!("/api/energy/report?until={}", midnight(day + 1));
     // Physical addresses are deliberately out of order. A missing status belongs to a
     // discovered participant; an explicit zero identifies an inactive circuit.
-    type CircuitCase<'a> = (&'a [(u32, Option<f64>)], Option<u32>, &'a [u32]);
+    type CircuitCase<'a> = (u32, &'a [(u32, Option<f64>)], Option<u32>, &'a [u32]);
     let cases: &[CircuitCase] = &[
-        (&[(3, Some(1.0))], Some(3), &[]),
-        (&[(2, Some(1.0)), (1, Some(0.0))], Some(2), &[]),
-        (&[(3, Some(0.0)), (1, Some(1.0)), (2, Some(1.0))], None, &[1, 2]),
-        (&[(2, None), (3, Some(0.0)), (1, Some(1.0))], None, &[1, 2]),
-        (&[(1, Some(0.0)), (2, Some(0.0)), (3, Some(1.0))], Some(3), &[]),
+        (1007, &[(3, Some(1.0))], Some(3), &[]),
+        (1007, &[(2, Some(1.0)), (1, Some(0.0))], Some(2), &[]),
+        (1007, &[(3, Some(0.0)), (1, Some(1.0)), (2, Some(1.0))], None, &[1, 2]),
+        (1004, &[(2, None), (3, Some(0.0)), (1, Some(1.0))], None, &[1, 2]),
+        (1007, &[(2, None), (3, Some(0.0)), (1, Some(1.0))], None, &[]),
+        (1007, &[(1, Some(0.0)), (2, Some(0.0)), (3, Some(1.0))], Some(3), &[]),
     ];
-    for &(states, owner, possible) in cases {
+    for &(model, states, owner, possible) in cases {
         store.clear().await.unwrap();
         let keys: Vec<_> = states.iter().map(|(address, _)| format!("1/{address}/5003")).collect();
         state.recorder_status.lock().unwrap().series = keys.clone();
         let enabled: Vec<_> = states.iter().map(|&(address, _)| Unit::sub(1,address)).collect();
         store.note_energy_circuits(&enabled);
+        let power = format!("{model}/1/1049");
         for t in (start..start + 900).step_by(60) {
-            let mut values = vec![("1007/1/1049".into(), Some(6.0)), ("1007/1/1154".into(), Some(2.0))];
+            let mut values = vec![(power.clone(), Some(6.0))];
+            // Only model 1004 in this fixture reports the heating state at 1154.
+            if model == 1004 { values.push(("1004/1/1154".into(), Some(2.0))); }
             for ((_, value), key) in states.iter().zip(&keys) { values.push((key.clone(), *value)); }
             store.insert(t, &values).await.unwrap();
         }
-        store.insert(start + 900, &[("1007/1/1049".into(), None)]).await.unwrap();
+        store.insert(start + 900, &[(power, None)]).await.unwrap();
         for (url, who) in [(&day_report, &cookie), (&overview, &reader_cookie)] {
             let (status, response) = call(&state, who, &csrf, "GET", url, None).await;
             assert_eq!(status, StatusCode::OK, "{response}");
             let report = &response["report"];
             let total = &report["total"];
             assert!(near(&total["kwh"], 1.5), "6 kW for fifteen minutes: {total}");
-            let shared = if owner.is_some() { 0.0 } else { 1.5 };
-            assert!(near(&total["shared_kwh"], shared), "{states:?}: {total}");
+            let shared = if possible.is_empty() { 0.0 } else { 1.5 };
+            assert!(near(&total["shared_kwh"], shared), "model {model}, {states:?}: {total}");
+            let other = total["consumers"]["other"]["kwh"].as_f64().unwrap_or_default();
+            let purpose_unknown = owner.is_none() && possible.is_empty();
+            assert!((other - if purpose_unknown { 1.5 } else { 0.0 }).abs() < 1e-9, "model {model}, {states:?}: {total}");
             assert!(report.get("circuit_model").is_none() && report.get("circuit_models").is_none());
             for &(address, _) in states {
                 let amount = &total["consumers"][format!("circuit_1_{address}")];
                 let assigned = if owner == Some(address) { 1.5 } else { 0.0 };
                 let upper = if possible.contains(&address) { 1.5 } else { 0.0 };
                 assert!(near(&amount["kwh"], assigned), "{states:?}: {amount}");
-                assert_eq!(amount["possible_kwh"].as_f64().unwrap_or_default(), upper, "{states:?}: {amount}");
+                let possible_kwh = amount["possible_kwh"].as_f64().unwrap_or_default();
+                assert!((possible_kwh - upper).abs() <= f64::EPSILON * upper, "{states:?}: {amount}");
                 assert!(amount.get("modelled_kwh").is_none() && amount.get("modelled_chf").is_none());
             }
         }
@@ -2598,7 +2613,7 @@ async fn the_time_series_hold_every_stored_row_with_their_units_and_their_explan
     let database = raw_database().await;
     let export = json_of(&download(&state, &cookie, "areas=series").await);
     let series = &export["series"];
-    assert_eq!(series["tables"].as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>().len(), 5);
+    assert_eq!(series["tables"].as_object().unwrap().len(), SERIES_TABLES.len());
     for table in SERIES_TABLES {
         let counted = count_of(&database, table).await;
         assert_eq!(table_rows(&export, "series", table).len() as i64, counted, "{table}");
@@ -3171,7 +3186,13 @@ async fn one_export_runs_at_a_time() {
         let body: Value = serde_json::from_slice(&second.bytes).unwrap();
         assert_eq!((second.status, body["code"].as_str()), (StatusCode::CONFLICT, Some("export_busy")), "{route}: {body}");
     }
-    assert!(zip_files(&finish_download(first).await).len() == 6, "the first export is not harmed");
+    let files = zip_files(&finish_download(first).await);
+    assert_eq!(files.len(), SERIES_TABLES.len() + 1, "one JSON document and one CSV per table");
+    for table in SERIES_TABLES {
+        assert!(files.contains_key(&format!("{table}.csv")), "missing {table} in the first export");
+    }
+    let (_, document) = files.iter().find(|(name, _)| name.ends_with(".json")).expect("export JSON");
+    assert_eq!(serde_json::from_slice::<Value>(document).unwrap()["integrity"]["complete"], true);
     wait_for_the_place(&state).await;
     assert!(json_of(&download(&state, &cookie, "areas=current").await)["integrity"]["complete"] == true, "and the place is free again");
     state.store.as_ref().unwrap().clear().await.unwrap();

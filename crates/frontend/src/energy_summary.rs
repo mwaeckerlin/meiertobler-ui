@@ -66,7 +66,7 @@ fn cells(value: Period, whole: Period, partial: [bool; 2], why: &'static str) ->
             <td class="num" data-field=field data-label=t(label) data-value=reading.map(|v| v.to_string())
                 data-state=reading.is_none().then_some("unassigned") data-partial=incomplete.then_some("true")>
                 <span class="energy-amount">
-                    {reading.map_or_else(|| view! { <span aria-label=t(why)>"—"</span> }.into_any(), |v| quantity(v, field).into_any())}
+                    {reading.map_or_else(|| view! { <span title=t(why) aria-label=t(why)>"—"</span> }.into_any(), |v| quantity(v, field).into_any())}
                     {incomplete.then(|| view! { " " <span class="partial" data-energy="partial_mark">{t("energy.partial_short")}</span> })}
                 </span>
             </td>
@@ -98,7 +98,9 @@ pub(super) fn summary(report: &Report) -> AnyView {
             chf: (report.tariffs && !money_open && !unrated && (covered || v.chf != 0.0 || v.projected_chf != 0.0)).then_some(v.chf + v.projected_chf + v.modelled_chf.unwrap_or_default()),
         };
         let name = consumer_label(c.code());
-        let label = if c.circuit().is_some() { history_link(name).into_any() } else { name.into_any() };
+        let label = if let Some(unit) = c.circuit() {
+            history_link(name, unit, total.start, total.start + total.seconds).into_any()
+        } else { name.into_any() };
         view! {
             <tr data-consumer=c.code()>
                 <th scope="row">{label}
@@ -115,7 +117,6 @@ pub(super) fn summary(report: &Report) -> AnyView {
                 let v = group.value(field, whole);
                 view! { <span class="group-amount" data-field=field data-value=v.map(|n| n.to_string()) aria-label=t(label)>{v.map(|n| quantity(n, field)).unwrap_or_else(|| "—".into())}</span> }
             }).collect_view()}
-            <span class="note">{t("energy.period_shared_note")}</span>
         </div>
     });
     let fee = total.fees_unallocated_chf + total.projected_fees_unallocated_chf;
@@ -127,7 +128,12 @@ pub(super) fn summary(report: &Report) -> AnyView {
     let unrated = !report.heater_hours_without_power.is_empty();
     view! {
         <div class="scroll"><table class="energy-costs energy-grid" data-energy="table" data-range=format!("{} {}",report.from,report.to)>
-            <caption data-energy="scope"><span>{t("energy.scope_note")}</span>{shared}</caption>
+            <caption data-energy="scope">
+                <div class="energy-scope">{t("energy.scope_note")}
+                    <crate::widgets::Help text_key="help.energy.period_costs".to_owned() name=Signal::derive(|| t("energy.period_cost")) />
+                </div>
+                {shared}
+            </caption>
             <thead><tr><th scope="col">{t("energy.consumer")}</th>{FIELDS.into_iter().map(|(field,label)| view!{
                 <th class="num" scope="col" aria-label=t(label)>{if field.ends_with("_share") {t("energy.period_share")} else {t(label)}}</th>
             }).collect_view()}</tr></thead>

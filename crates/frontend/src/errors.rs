@@ -34,7 +34,6 @@ pub fn ErrorsPage() -> impl IntoView {
     view! {
         <section class="errors-page">
             <h1>{move || t("nav.errors")}</h1>
-            <p>{move || t("errors.intro")}</p>
             {move || match answer.get() {
                 None => view! { <p class="message info" role="status">{t("value.loading")}</p> }.into_any(),
                 Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),

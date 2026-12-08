@@ -1,7 +1,7 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import {
-  accountMenu, base, card, cardRows, chooseLanguage, chooseLevel, closeAccountMenu, csrf, entryOf, fake, login, loggedIn, navigation,
+  accountMenu, base, browserView, card, cardRows, chooseLanguage, chooseLevel, closeAccountMenu, csrf, entryOf, fake, login, loggedIn, navigation,
   openChartMenu, openChartTable, overviewReady, reset, resetView, settled, writeLevels, type Level, type Variant
 } from './stack'
 import { helpBlocks, helpParts } from './help'
@@ -18,48 +18,34 @@ const german: Record<string, string> = JSON.parse(readFileSync('crates/i18n/de.j
 /** The entries of the first level of the navigation: a link, or the button of a group. */
 const topLevel = (page: Page): Promise<string[]> => navigation(page).locator(':scope > ul > li').evaluateAll((items) => items.map((li) => (li.querySelector(':scope > a, :scope > button.group-toggle')?.textContent ?? '').trim()))
 
-/** The rows of the board with their headings and the keys of their cards, in their order; the cards of the editor are not a row. */
-const boardRows = (page: Page): Promise<Array<{ title: string, row: string | null, cards: Array<string | null>, sizes: Array<string | null> }>> =>
-  page.locator('section.board').evaluate((section) => Array.from(section.querySelectorAll('h2.board-row')).map((h2) => {
-    const row = h2.closest('.board-group-head')!.nextElementSibling as HTMLElement
-    const slots = Array.from(row.querySelectorAll(':scope > .slot'))
-    return { title: (h2.textContent ?? '').trim(), row: row.getAttribute('data-row'), cards: slots.map((s) => s.getAttribute('data-card')), sizes: slots.map((s) => s.getAttribute('data-size')) }
-  }))
-
-/** The default of the level «Standard» on the fake: two circuits, the heating buffer, hot water and one heat pump in use. */
-const STANDARD: Array<{ title: string, row: string, cards: string[], sizes: string[] }> = [
-  { title: 'Jetzt', row: 'now', cards: ['outdoor', 'hot_water', 'cost', 'pump:1007/1'], sizes: ['s', 's', 's', 's'] },
-  { title: 'Temperaturen', row: 'temperatures', cards: ['chart:outdoor', 'chart:circuit:1/1', 'chart:circuit:1/2', 'chart:hot_water', 'chart:buffers'], sizes: ['m', 'm', 'm', 'm', 'm'] },
-  { title: 'Räume', row: 'rooms', cards: ['circuit:1/1', 'circuit:1/2', 'grid'], sizes: ['m', 'm', 'm'] },
-  { title: 'Leistung', row: 'power', cards: ['chart:power:1007/1', 'chart:cop:1007/1'], sizes: ['m', 'm'] },
-  { title: 'Verdichter: Laufzeit und Schaltungen pro Tag', row: 'compressor', cards: ['chart:hours:1007/1', 'chart:cycles:1007/1'], sizes: ['m', 'm'] },
-  { title: 'Heizkurve', row: 'curve', cards: ['chart:curve:1/1', 'chart:curve:1/2'], sizes: ['m', 'm'] },
-  { title: 'Zustände', row: 'states', cards: ['chart:timeline'], sizes: ['m'] }
-]
-
-/** The default of the level «Einsteiger»: outdoor, hot water, costs, the circuits and two charts. */
-const BEGINNER: Array<{ title: string, row: string, cards: string[] }> = [
-  { title: 'Jetzt', row: 'now', cards: ['outdoor', 'hot_water', 'cost'] },
-  { title: 'Temperaturen', row: 'temperatures', cards: ['chart:outdoor', 'chart:hot_water'] },
-  { title: 'Räume', row: 'rooms', cards: ['circuit:1/1', 'circuit:1/2'] }
-]
-
-/** The overview with every row of its level drawn: the charts follow the cards of current values. */
-async function boardDrawn (page: Page, rows: number): Promise<void> {
+/** Display order in the single dashboard grid. */
+const boardRows = (page: Page) => page.locator('.board-cards[data-row="dashboard"]').evaluateAll(rows => rows.map(row => {
+  const cards = Array.from(row.querySelectorAll(':scope > .slot'))
+  return { cards: cards.map(c => c.getAttribute('data-card')), sizes: cards.map(c => c.getAttribute('data-size')) }
+}))
+const common = ['outdoor', 'hot_water', 'cost']
+const circuits = ['circuit:1/1', 'circuit:1/2']
+const chartKeys = ['chart:outdoor', 'chart:circuit:1/1', 'chart:circuit:1/2', 'chart:hot_water', 'chart:buffers', 'chart:power:1007/1', 'chart:cop:1007/1', 'chart:hours:1007/1', 'chart:cycles:1007/1', 'chart:curve:1/1', 'chart:curve:1/2', 'chart:timeline']
+const STANDARD = [{ cards: [...common, 'pump:1007/1', ...circuits, 'grid', ...chartKeys], sizes: [...Array(4).fill('s'), ...Array(3).fill('m'), ...chartKeys.map(() => 'm')] }]
+const BEGINNER = [{ cards: ['outdoor', ...circuits, 'hot_water', 'chart:outdoor', 'chart:circuit:1/1', 'chart:circuit:1/2', 'chart:hot_water', 'cost'] }]
+async function boardDrawn (page: Page, grids: number): Promise<void> {
   await overviewReady(page)
-  await expect(page.locator('section.board h2.board-row')).toHaveCount(rows, { timeout: 60_000 })
+  await expect(page.locator('.board-cards[data-row="dashboard"]')).toHaveCount(grids)
+  await expect(card(page, 'hot_water')).toBeVisible()
 }
+const keysOf = async (page: Page) => (await boardRows(page)).map(({ cards }) => ({ cards }))
 
-/** The rows the user sees, with the keys only. */
-const keysOf = async (page: Page): Promise<Array<{ title: string, row: string | null, cards: Array<string | null> }>> => (await boardRows(page)).map(({ title, row, cards }) => ({ title, row, cards }))
+async function availableTiles (page: Page): Promise<Locator> {
+  await page.getByRole('button', { name: 'Kachel hinzufügen', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Messwerte und Vorlagen' }).click()
+  return dialog.getByRole('combobox', { name: 'Karte auswählen' })
+}
 
 /** The stored view of the signed-in user, as the service answers it. */
 async function storedView (page: Page, variant: Variant): Promise<{ stored: boolean, user: string, level: string | null, layout: Record<string, any> | null }> {
   return (await page.request.get(`${base(variant)}/api/view`)).json()
 }
-
-/** The view this browser keeps where the service has no database. */
-const browserView = (page: Page): Promise<{ level?: string, layout?: Record<string, any> } | null> => page.evaluate(() => JSON.parse(window.localStorage.getItem('meiertobler-ui.view') ?? 'null'))
 
 const lineChart = (page: Page, title: string): Locator => page.locator('figure.line-chart').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
 
@@ -172,10 +158,10 @@ test('F27 a fault the SmartGuard reports turns the status red, names it in the p
   // a second fault, an alarm of the heat pump with its number
   await fake('values', 'POST', { unit: '1007/1', id: 1168, value: 5 })
   await expect(status.locator('.text')).toHaveText('Störungen: 2', { timeout: 30_000 })
-  await expect(banner.locator('p')).toHaveText('Aktive Störung: Sammelstörung Prio 1 (Eingang); Wärmepumpe 1 (Panasonic Aquarea): Alarm 5')
+  await expect(banner.locator('p')).toHaveText('Aktive Störung: Sammelstörung Prio 1 (Eingang); Panasonic: Alarm 5')
   await status.click()
   const faults = page.locator('.popover:not([hidden]) .status-panel section').first().locator('p.dot')
-  await expect(faults).toHaveText(['Aktive Störung: Sammelstörung Prio 1 (Eingang); Wärmepumpe 1 (Panasonic Aquarea): Alarm 5'])
+  await expect(faults).toHaveText(['Aktive Störung: Sammelstörung Prio 1 (Eingang); Panasonic: Alarm 5'])
   await expect(faults).toHaveAttribute('data-state', 'error')
   await page.keyboard.press('Escape')
   // the faults end: the banner leaves, the status is in order again
@@ -296,6 +282,25 @@ test('F27 F29 the account menu names the user and switches the language and the 
 
 // F28 configurable overview
 
+test('F28 F32 readings and charts share one persistent dashboard order', async ({ page }) => {
+  await loggedIn(page, 'postgres')
+  await resetView(page, 'postgres')
+  await page.reload()
+  await boardDrawn(page, 1)
+  const grip = card(page, 'chart:outdoor').locator('[data-chart-grip]')
+  await grip.press('ArrowLeft')
+  const expected = STANDARD[0].cards.slice()
+  const index = expected.indexOf('chart:outdoor')
+  ;[expected[index - 1], expected[index]] = [expected[index], expected[index - 1]]
+  await expect.poll(async () => (await storedView(page, 'postgres')).layout?.order?.dashboard).toEqual(expected)
+  await page.reload()
+  await boardDrawn(page, 1)
+  expect((await boardRows(page))[0].cards).toEqual(expected)
+  await page.getByRole('button', { name: 'Übersicht anpassen' }).click()
+  await card(page, 'grid').locator('[data-chart-grip]').press('ArrowLeft')
+  await expect.poll(async () => (await storedView(page, 'postgres')).layout?.order?.dashboard).toEqual(STANDARD[0].cards)
+})
+
 test('F28 the overview shows the rows and cards of the level Standard in their default order and size', async ({ page }) => {
   await loggedIn(page, 'live')
   await boardDrawn(page, STANDARD.length)
@@ -305,16 +310,117 @@ test('F28 the overview shows the rows and cards of the level Standard in their d
   await expect(page.locator('.page-head button.customize')).toHaveAttribute('aria-pressed', 'false')
   await expect(page.locator('.edit-bar')).toHaveCount(0)
   await expect(page.locator('.slot[data-new]')).toHaveCount(0)
-  // the cards of current values: the outdoor temperature names its period, hot water its setpoint, the heat pump and the circuit their rows
-  await expect(card(page, 'outdoor').locator('article.card.figure h3')).toHaveText('Aussentemperatur IST')
+  // Current readings show their units. The circuit links to its adjustable temperature.
+  await expect(card(page, 'outdoor').locator('article.card.figure h3')).toHaveText('Aussentemperatur')
   await expect(card(page, 'hot_water').locator('article.card.figure h3')).toHaveText('Warmwasser')
-  await expect(card(page, 'hot_water').locator('p.context')).toHaveText(/^Warmwassertemperatur IST B40 · Vorgabe der Wärmepumpe /)
-  await expect(card(page, 'cost').locator('article.card.figure h3')).toHaveText('Energiekosten')
+  await expect(card(page, 'hot_water').locator('p.value')).toContainText('°C')
+  await expect(card(page, 'hot_water').locator('p.context')).toHaveCount(0)
+  await expect(card(page, 'cost').locator('article.card.figure h3')).toHaveText('Energiekosten heute')
   await expect(card(page, 'circuit:1/1').locator('p.actions a')).toHaveText('Raumtemperatur anpassen')
   await expect(card(page, 'grid').locator('dt')).toHaveText(['EVU-Sperre Status', 'Smart Grid Status'])
 })
 
-test('F28 a chart can be renamed, dragged between groups and moved back by keyboard', async ({ page, browserName }) => {
+test('F28 outdoor temperature shows the period and both measured extremes, including aggregated readings', async ({ page }) => {
+  await page.route(url => url.pathname === '/api/history' && (url.searchParams.get('series') ?? '').split(',').includes('controller/1115'), async route => {
+    const t = Number(new URL(route.request().url()).searchParams.get('to')) - 900
+    await route.fulfill({ json: { active: true, resolution: 'aggregate', series: {
+      'controller/1115': [{ t, v: -1.4, min: -1.6, max: -1.3 }]
+    } } })
+  })
+  await loggedIn(page, 'postgres')
+  const outdoor = card(page, 'outdoor')
+  await expect(outdoor.locator('.temperature-range .period')).toHaveText('24 h')
+  await expect(outdoor.locator('.temperature-range dd')).toHaveText(['-1.6 °C', '-1.3 °C'])
+  await expect(outdoor.locator('.temperature-range dt')).toHaveText(['↓Min.', '↑Max.'])
+  await expect(outdoor.locator('header button')).toHaveCount(0)
+  await page.getByRole('button', { name: '7 Tage', exact: true }).click()
+  await expect(outdoor.locator('.temperature-range .period')).toHaveText('7 Tage')
+})
+
+test('F28 releasing the grip after a viewport resize uses the last visibly marked tile', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 1100 })
+  await loggedIn(page, 'postgres')
+  await resetView(page, 'postgres')
+  await page.reload()
+  await boardDrawn(page, STANDARD.length)
+  const grid = page.locator('.board-cards[data-row="dashboard"]')
+  const slots = grid.locator(':scope > .slot')
+  const order = () => slots.evaluateAll(items => items.map(el => el.getAttribute('data-card')!))
+  const original = await order()
+  expect(original.slice(0, 2)).toEqual(['outdoor', 'hot_water'])
+  const source = card(page, 'outdoor')
+  const target = card(page, 'hot_water')
+  const grip = source.locator('[data-chart-grip]')
+  await grip.hover()
+  await page.mouse.down()
+  try {
+    const box = (await target.boundingBox())!
+    const point = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) }
+    const hit = () => page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('[data-card]')?.getAttribute('data-card'), point)
+    await page.mouse.move(point.x, point.y, { steps: 6 })
+    expect(await hit()).toBe('hot_water')
+    await expect(target).toHaveAttribute('data-drop-target', 'after')
+    // The single column becomes a grid while the user holds the pointer still.
+    await page.setViewportSize({ width: 1280, height: 1100 })
+    await expect.poll(() => target.boundingBox().then(box => box!.x)).toBeGreaterThan(point.x)
+    expect(await hit()).not.toBe('hot_water')
+    await expect(target).toHaveAttribute('data-drop-target', 'after')
+  } finally {
+    await page.mouse.up()
+  }
+  const expected = ['hot_water', 'outdoor', ...original.slice(2)]
+  const existingTiles = (keys: string[]) => keys.filter(key => original.includes(key))
+  await expect.poll(async () => existingTiles(await order())).toEqual(expected)
+  await expect.poll(async () => existingTiles((await storedView(page, 'postgres')).layout?.order?.dashboard ?? [])).toEqual(expected)
+  await page.reload()
+  await expect.poll(async () => existingTiles(await order())).toEqual(expected)
+})
+
+for (const width of [1600, 390]) {
+  test(`F28 the grip swaps adjacent charts in both directions and saves the result at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 1100 })
+    await loggedIn(page, 'postgres')
+    await resetView(page, 'postgres')
+    await page.reload()
+    const source = card(page, 'chart:circuit:1/1')
+    const neighbor = card(page, 'chart:circuit:1/2')
+    const preceding = () => source.evaluate(el => el.nextElementSibling?.getAttribute('data-card'))
+    await expect.poll(preceding).toBe('chart:circuit:1/2')
+    for (const forward of [true, false]) {
+      const grip = source.locator('[data-chart-grip]')
+      await grip.scrollIntoViewIfNeeded()
+      await grip.hover()
+      await page.mouse.down()
+      try {
+        await expect(source).toHaveAttribute('data-dragging', '')
+        await expect(source).not.toHaveAttribute('data-chart-press', '')
+        await neighbor.scrollIntoViewIfNeeded()
+        const box = (await neighbor.boundingBox())!
+        const from = (await source.boundingBox())!
+        const sameRow = Math.abs(box.y - from.y) < 2
+        // Use the near horizontal gutter for side-by-side neighbours and a point just
+        // inside the facing edge for cards on different rows.
+        const x = sameRow ? (from.x < box.x ? box.x - 2 : box.x + box.width + 2) : box.x + box.width / 2
+        const y = sameRow ? box.y + Math.min(box.height / 2, 120)
+          : from.y < box.y ? box.y + 8 : box.y + box.height - 8
+        await page.mouse.move(x, y, { steps: 8 })
+        await expect(neighbor).toHaveAttribute('data-drop-target', forward ? 'after' : 'before')
+      } finally {
+        await page.mouse.up()
+      }
+      const saved = () => storedView(page, 'postgres').then(v => v.layout?.order?.dashboard ?? [])
+      await expect.poll(saved).toContain('chart:circuit:1/2')
+      await expect.poll(async () => {
+        const order = await saved()
+        return order.indexOf('chart:circuit:1/1') - order.indexOf('chart:circuit:1/2')
+      }).toBe(forward ? 1 : -1)
+      await page.reload()
+      await expect.poll(() => source.evaluate((el, after) => (after ? el.previousElementSibling : el.nextElementSibling)?.getAttribute('data-card'), forward)).toBe('chart:circuit:1/2')
+    }
+  })
+}
+
+test('F28 a chart can be renamed, dragged next to another chart and moved back by keyboard', async ({ page, browserName }) => {
   await loggedIn(page, 'postgres')
   await resetView(page, 'postgres')
   await page.reload()
@@ -328,13 +434,17 @@ test('F28 a chart can be renamed, dragged between groups and moved back by keybo
   await input.press('Enter')
   await expect(title).toHaveText('Meine Messwerte')
   const grip = source.locator('[data-chart-grip]')
+  const plots = page.locator('.plot-grid[data-row="dashboard"]')
+  const order = () => plots.locator(':scope > .slot').evaluateAll(slots => slots.map(slot => slot.getAttribute('data-card')))
+  const distance = (keys: (string | null)[]) => Math.abs(keys.indexOf('chart:outdoor') - keys.indexOf('chart:power:1007/1'))
+  expect(distance(await order())).toBeGreaterThan(1)
   await grip.dragTo(target.locator('[data-chart-grip]'))
-  const power = page.locator('.board-cards[data-row="power"]')
-  await expect(power.locator('[data-card="chart:outdoor"]')).toBeVisible()
+  await expect.poll(async () => distance(await order())).toBe(1)
+  await expect.poll(async () => (await storedView(page, 'postgres')).layout?.order?.dashboard).toEqual(await order())
   await page.reload()
-  await expect(power.locator('[data-card="chart:outdoor"] [data-board-action="rename"]')).toHaveText('Meine Messwerte')
-  const order = () => power.locator(':scope > .slot').evaluateAll(slots => slots.map(slot => slot.getAttribute('data-card')))
+  await expect(title).toHaveText('Meine Messwerte')
   const before = await order()
+  expect(distance(before)).toBe(1)
   const index = before.indexOf('chart:outdoor')
   await grip.focus()
   await grip.press(index ? 'ArrowLeft' : 'ArrowRight')
@@ -363,7 +473,7 @@ test('F28 a chart can be renamed, dragged between groups and moved back by keybo
       await expect(second).toHaveAttribute('data-drop-target', 'after')
       await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
       await expect.poll(order).toEqual([orderNow[1],orderNow[0],...orderNow.slice(2)])
-      await expect.poll(async () => (await storedView(page, 'postgres')).layout?.order?.power).toEqual(await order())
+      await expect.poll(async () => (await storedView(page, 'postgres')).layout?.order?.dashboard).toEqual(await order())
     } finally {
       await touch.send('Emulation.setTouchEmulationEnabled', { enabled: false })
       await touch.detach()
@@ -380,42 +490,43 @@ test('F28 a card is moved, hidden, shown again, sized, added and an own chart ma
   await expect(page.locator('.page-head button.customize')).toHaveAttribute('aria-pressed', 'true')
   await expect(page.locator('section.board')).toHaveAttribute('data-editing', 'true')
   const bar = page.locator('.edit-bar')
-  await expect(bar.locator('p').first()).toHaveText('Die Anordnung gilt bei Anmeldung als «installer» auf jedem Gerät.')
+  await expect(bar.locator(':scope > p')).toHaveCount(0)
   await expect(bar.locator(':scope > button')).toHaveText(['Standard wiederherstellen', 'Fertig'])
-  // the tools of a card: forward, back, hide and the size; the first card of a row has no forward, the last no back
+  // Readings and charts use the same handle, including keyboard movement.
   const tools = (key: string): Locator => card(page, key).locator('div.edit')
-  await expect(tools('outdoor').locator('button')).toHaveText(['Eine Position früher', 'Eine Position später', 'Ausblenden'])
+  const hide = tools('outdoor').getByRole('button', { name: 'Ausblenden' })
+  await expect(hide).toHaveText('')
+  await expect(hide.locator('svg')).toBeVisible()
   await expect(tools('outdoor').locator('label.size > span')).toHaveText('Grösse')
   await expect(tools('outdoor').locator('select option')).toHaveText(['Klein', 'Mittel', 'Ganze Breite'])
   await expect(tools('outdoor').locator('select')).toHaveValue('s')
-  await expect(tools('outdoor').getByRole('button', { name: 'Eine Position früher' })).toBeDisabled()
-  await expect(tools('pump:1007/1').getByRole('button', { name: 'Eine Position später' })).toBeDisabled()
   await expect(tools('grid').locator('select')).toHaveValue('m')
   // move: hot water to the front
-  await tools('hot_water').getByRole('button', { name: 'Eine Position früher' }).click()
-  await expect.poll(async () => (await keysOf(page))[0].cards).toEqual(['hot_water', 'outdoor', 'cost', 'pump:1007/1'])
-  // hide, show again, hide: the hidden card leaves its row and stands in «Ausgeblendet»
+  await card(page, 'hot_water').locator('[data-chart-grip]').press('ArrowLeft')
+  await expect.poll(async () => (await keysOf(page))[0].cards).toEqual(['hot_water', 'outdoor', ...STANDARD[0].cards.slice(2)])
+  // Restore a hidden tile from the same catalogue used to add other tiles.
   await tools('cost').getByRole('button', { name: 'Ausblenden' }).click()
   await expect(card(page, 'cost')).toHaveCount(0)
-  const hidden = page.locator('.editor-cards .hidden-cards')
-  await expect(hidden.locator('h3')).toHaveText('Ausgeblendet')
-  await expect(hidden.locator('li span')).toHaveText(['Energiekosten'])
-  await hidden.getByRole('button', { name: 'Einblenden' }).click()
+  const picker = await availableTiles(page)
+  await expect(picker.locator('option[value="cost"]')).toHaveText('Energiekosten')
+  await picker.selectOption('cost')
+  await page.getByRole('dialog').getByRole('button', { name: 'Hinzufügen' }).click()
   await expect(card(page, 'cost')).toHaveCount(1)
-  await expect(page.locator('.editor-cards .hidden-cards')).toHaveCount(0)
   await tools('cost').getByRole('button', { name: 'Ausblenden' }).click()
   await expect(card(page, 'cost')).toHaveCount(0)
   // size: the card «Stromnetz» over the whole width
   await tools('grid').locator('select').selectOption({ label: 'Ganze Breite' })
   await expect(card(page, 'grid')).toHaveAttribute('data-size', 'l')
   // add a value card: the return temperature of circuit 50; the list names the part of each value
-  const add = page.locator('.editor-cards .add-cards')
-  await expect(add.locator('h3')).toHaveText('Karte hinzufügen')
-  const returnCard = add.locator('li').filter({ hasText: 'Rücklauftemperatur IST' }).filter({ hasText: 'Heiz-/Kühlkreis 50 · Wert' })
-  await expect(returnCard).toHaveCount(1)
-  // a part not in use is no choice at the level «Standard»
-  await expect(add.locator('li small').filter({ hasText: /^Heiz-\/Kühlkreis 70 · Wert$/ })).toHaveCount(0)
-  await returnCard.getByRole('button', { name: 'Hinzufügen' }).click()
+  await page.getByRole('button', { name: 'Kachel hinzufügen', exact: true }).click()
+  const add = page.getByRole('dialog')
+  await add.getByRole('button', { name: 'Messwerte und Vorlagen' }).click()
+  const readings = add.getByRole('combobox', { name: 'Karte auswählen' })
+  const group = readings.locator('optgroup[label="50 FBH Haus"]')
+  await expect(group.locator('option[value="value:1/1/1002"]')).toHaveText('Rücklauftemperatur IST')
+  await expect(readings.locator('option[value^="value:1/3/"]')).toHaveCount(0)
+  await readings.selectOption('value:1/1/1002')
+  await add.getByRole('button', { name: 'Hinzufügen' }).click()
   await expect(card(page, 'value:1/1/1002')).toHaveCount(1)
   await expect(card(page, 'value:1/1/1002').locator('article.card.figure h3')).toHaveText('Rücklauftemperatur IST')
   const originalSize = page.viewportSize()!
@@ -424,44 +535,43 @@ test('F28 a card is moved, hidden, shown again, sized, added and an own chart ma
   const dialog = page.locator('dialog.chart-editor')
   await expect(dialog).toBeVisible()
   expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
-  const option = (name: string, part: string) => dialog.locator('label[data-option]').filter({ hasText: name }).filter({ hasText: part }).getByRole('checkbox')
+  const option = (name: string, part: string) => dialog.getByRole('group', { name: part, exact: true }).getByRole('checkbox', { name: new RegExp(name) })
   const create = dialog.getByRole('button', { name: 'Grafik hinzufügen' })
   await expect(create).toBeDisabled()
   await dialog.getByRole('textbox', { name: 'Titel' }).fill('Vorlauf der beiden Heizkreise')
-  await option('Vorlauftemperatur IST', 'Heiz-/Kühlkreis 50').check()
+  await option('Vorlauftemperatur IST', '50 FBH Haus').check()
   const search = dialog.getByRole('searchbox')
-  await search.fill('kreis 60')
-  await expect(option('Vorlauftemperatur IST', 'Heiz-/Kühlkreis 50')).toBeHidden()
-  await option('Vorlauftemperatur IST', 'Heiz-/Kühlkreis 60').check()
+  await search.fill('radiatoren')
+  await expect(option('Vorlauftemperatur IST', '50 FBH Haus')).toBeHidden()
+  await option('Vorlauftemperatur IST', '60 Radiatoren').check()
   await search.fill('keine-solche-datenreihe')
   await expect(dialog.getByRole('status')).toContainText('Keine passende Datenreihe')
   await search.fill('')
-  await expect(option('Vorlauftemperatur IST', 'Heiz-/Kühlkreis 50')).toBeChecked()
+  await expect(option('Vorlauftemperatur IST', '50 FBH Haus')).toBeChecked()
   await expect(dialog.locator('[data-chosen-series]')).toHaveCount(2)
   await expect(dialog.locator('input[value="1007/1/1049"]'), 'power can be combined with temperatures').toBeEnabled()
   await create.click()
   await expect(dialog).toHaveCount(0)
   await page.setViewportSize(originalSize)
   await expect(card(page, 'custom:1')).toHaveCount(1)
-  await expect(page.locator('h2#row-custom')).toHaveText('Eigene Grafiken')
+  await expect(page.locator('.board-cards[data-row="dashboard"] [data-card="custom:1"]')).toBeVisible()
   await expect.poll(async () => (await storedView(page, 'postgres')).layout?.custom?.['custom:1']).toEqual(['1/1/1001', '1/2/1001'])
   await bar.getByRole('button', { name: 'Fertig' }).click()
   await expect(page.locator('section.board')).toHaveAttribute('data-editing', 'false')
   await expect(page.locator('.edit-bar')).toHaveCount(0)
   const stored = await storedView(page, 'postgres')
   expect(stored.stored).toBe(true)
-  expect(stored.layout?.order?.now).toEqual(['hot_water', 'outdoor', 'cost', 'pump:1007/1'])
+  expect(stored.layout?.order?.dashboard).toEqual(['hot_water', 'outdoor', ...STANDARD[0].cards.slice(2)])
   expect(stored.layout?.hidden).toEqual(['cost'])
   expect(stored.layout?.size).toEqual({ grid: 'full' })
   expect(stored.layout?.added).toEqual(['value:1/1/1002', 'custom:1'])
   expect(stored.layout?.custom).toEqual({ 'custom:1': ['1/1/1001', '1/2/1001'] })
   // the reload reads the stored arrangement: order, hidden card, size, added value and the own chart with its two lines
   await page.reload()
-  await boardDrawn(page, STANDARD.length + 1)
+  await boardDrawn(page, STANDARD.length)
   const rows = await boardRows(page)
-  expect(rows[0].cards).toEqual(['hot_water', 'outdoor', 'pump:1007/1', 'value:1/1/1002'])
-  expect(rows.find((r) => r.row === 'rooms')?.sizes).toEqual(['m', 'm', 'l'])
-  expect(rows.at(-1)).toEqual({ title: 'Eigene Grafiken', row: 'custom', cards: ['custom:1'], sizes: ['m'] })
+  expect(rows[0].cards).toEqual(['hot_water', 'outdoor', ...STANDARD[0].cards.slice(3), 'value:1/1/1002', 'custom:1'])
+  expect(rows[0].sizes[rows[0].cards.indexOf('grid')]).toBe('l')
   const own = card(page, 'custom:1').locator('figure.line-chart')
   await expect(own.locator('h3')).toHaveText('Vorlauf der beiden Heizkreise')
   await openChartMenu(own)
@@ -486,7 +596,8 @@ test('F28 closing the card editor preserves every personal change made in this b
   await boardDrawn(page, STANDARD.length)
   await expect(card(page, 'outdoor')).toHaveCount(0)
   await page.locator('.page-head button.customize').click()
-  await expect(page.locator('.editor-cards .hidden-cards')).toContainText('Aussentemperatur IST')
+  await expect((await availableTiles(page)).locator('option[value="outdoor"]')).toHaveText('Aussentemperatur')
+  await page.keyboard.press('Escape')
   await expect(card(page, 'grid').locator('div.edit select')).toHaveValue('l')
 })
 
@@ -549,7 +660,8 @@ test('F28 «Standard wiederherstellen» asks in place, and the settings count th
   await expect(open).toHaveAttribute('href', /\/#customize$/)
   await open.click()
   await expect(page.locator('section.board')).toHaveAttribute('data-editing', 'true')
-  await expect(page.locator('.editor-cards .hidden-cards li span')).toHaveText(['Aussentemperatur IST'])
+  await expect((await availableTiles(page)).locator('option[value="outdoor"]')).toHaveText('Aussentemperatur')
+  await page.keyboard.press('Escape')
   await page.locator('.edit-bar').getByRole('button', { name: 'Fertig', exact: true }).click()
   await page.goto(`${base('live')}/settings`)
   await group.getByRole('button', { name: 'Standard wiederherstellen' }).click()
@@ -571,7 +683,7 @@ test('F28 without a database the arrangement holds in this browser, and the page
   let stores = 0
   page.on('request', (request) => { if (new URL(request.url()).pathname === '/api/view' && request.method() === 'POST') stores++ })
   await page.locator('.page-head button.customize').click()
-  await expect(page.locator('.edit-bar p').first()).toHaveText('Diese Anordnung gilt nur in diesem Browser.')
+  await expect(page.locator('.edit-bar > p')).toHaveCount(0)
   await card(page, 'grid').locator('div.edit select').selectOption('l')
   await page.locator('.edit-bar').getByRole('button', { name: 'Fertig' }).click()
   await expect(page.locator('section.board')).toHaveAttribute('data-editing', 'false')
@@ -642,7 +754,7 @@ for (const variant of ['postgres', 'mariadb', 'mysql'] as const) {
 
 // F29 display levels
 
-test('F29 the navigation and the default cards of each level, and the end line of «Einsteiger»', async ({ page }) => {
+test('F29 beginners see outdoor, each active circuit flow and hot water as current readings and histories', async ({ page }) => {
   await loggedIn(page, 'live')
   await boardDrawn(page, STANDARD.length)
   const standardPages = ['Übersicht', 'Raumtemperatur', 'Anlagenteile', 'Energiekosten', 'Änderungen', 'Fehler', 'System']
@@ -653,12 +765,29 @@ test('F29 the navigation and the default cards of each level, and the end line o
   await expect(navigation(page).locator('li.group')).toHaveCount(0)
   await boardDrawn(page, BEGINNER.length)
   expect(await keysOf(page)).toEqual(BEGINNER)
-  // the action of a circuit card is a button at this level
+  for (const unit of ['1/1', '1/2']) {
+    const tile = card(page, `circuit:${unit}`)
+    const flow = tile.locator('.metric-pair').first()
+    await expect(flow.locator('dt')).toHaveText('Vorlauftemperatur')
+    const reading = flow.getByRole('link')
+    await expect(reading).toHaveText(/\d+[.,]\d+\s*°C/)
+    await expect(reading).toHaveAttribute('href', new RegExp(`/unit/${unit}#dp-1001$`))
+    await expect(card(page, `chart:circuit:${unit}`).locator(`li[data-series="${unit}/1001"]`)).toBeVisible()
+  }
+  await expect(card(page, 'circuit:1/3')).toHaveCount(0)
+  await expect(card(page, 'chart:circuit:1/3')).toHaveCount(0)
+  await expect(card(page, 'chart:outdoor').locator('li[data-series="controller/1115"]')).toBeVisible()
+  await expect(card(page, 'chart:hot_water').locator('li[data-series="3/1/1001"]')).toBeVisible()
+  await expect(card(page, 'outdoor').locator('p.value a')).toHaveAttribute('href', /\/controller#dp-1115$/)
+  await expect(card(page, 'hot_water').locator('p.value a')).toHaveAttribute('href', /\/unit\/3\/1#dp-1001$/)
+  await card(page, 'circuit:1/2').locator('.metric-pair').first().getByRole('link').click()
+  await expect(page).toHaveURL(/\/unit\/1\/2#dp-1001$/)
+  await expect(page.locator('tr[data-datapoint="1001"]')).toBeInViewport()
+  await page.goBack()
+  await boardDrawn(page, BEGINNER.length)
   await expect(card(page, 'circuit:1/1').locator('p.actions a.button')).toHaveText('Raumtemperatur anpassen')
-  const more = page.locator('p.level-more')
-  await expect(more).toContainText('Weitere Werte und Grafiken zeigt die Stufe Standard.')
-  await expect(more.getByRole('button')).toHaveText('Zu Standard wechseln')
-  await more.getByRole('button', { name: 'Zu Standard wechseln' }).click()
+  await expect(page.locator('p.level-more')).toHaveCount(0)
+  await chooseLevel(page, 'standard')
   await expect(page.locator('header.top .account-button')).toHaveText('installer')
   expect(await topLevel(page)).toEqual(standardPages)
   await boardDrawn(page, STANDARD.length)
@@ -669,11 +798,13 @@ test('F29 the navigation and the default cards of each level, and the end line o
   await chooseLevel(page, 'expert')
   expect(await topLevel(page)).toEqual([...standardPages, 'Einstellungen'])
   await boardDrawn(page, STANDARD.length)
-  expect(await keysOf(page)).toEqual(STANDARD.map(({ title, row, cards }) => ({ title, row, cards })))
+  expect(await keysOf(page)).toEqual(STANDARD.map(({ cards }) => ({ cards })))
   await expect(lineChart(page, 'Aussen und Wärmepumpe').locator('[data-chart-menu]')).toHaveAttribute('aria-expanded', 'false')
   // a value card of a part not in use is a choice at «Profi» only
   await page.locator('.page-head button.customize').click()
-  await expect(page.locator('.editor-cards .add-cards li small').filter({ hasText: /^Heiz-\/Kühlkreis 70 · Wert$/ }).first()).toBeAttached()
+  await page.getByRole('button', { name: 'Kachel hinzufügen', exact: true }).click()
+  await page.getByRole('button', { name: 'Messwerte und Vorlagen' }).click()
+  await expect(page.getByRole('dialog').locator('option[value^="value:1/3/"]').first()).toBeAttached()
 })
 
 test('F29 the first five visits of a user who chose no level offer the other two levels', async ({ page }) => {
@@ -682,7 +813,7 @@ test('F29 the first five visits of a user who chose no level offer the other two
   for (let visit = 1; visit <= 5; visit++) {
     if (visit > 1) await page.reload()
     await overviewReady(page)
-    await expect(hint, `visit ${visit}`).toContainText('Darstellung: Standard.')
+    await expect(hint, `visit ${visit}`).toHaveAttribute('aria-label', 'Darstellung')
     await expect(hint.getByRole('button')).toHaveText(['Weniger zeigen: Einsteiger', 'Mehr zeigen: Profi'])
   }
   // the sixth visit: no line
@@ -826,7 +957,7 @@ test('F29 F33 the personal settings at «Einsteiger» include circuit preference
   await chooseLevel(page, 'beginner')
   await page.goto(`${base('live')}/settings`)
   const headings = page.locator('section.operating-page h2')
-  await expect(headings).toHaveText(['Sprache', 'Darstellung', 'Heiz-/Kühlkreise'])
+  await expect(headings).toHaveText(['Sprache', 'Darstellung', 'Anlagenteile'])
   await expect(page.locator('.operating-field[data-setting]')).toHaveCount(0)
   const levels = page.locator('.view-settings fieldset.levels')
   await expect(levels.locator('label .choice-name')).toHaveText(['Einsteiger', 'Standard', 'Profi'])
@@ -938,7 +1069,7 @@ test('F30 long series names wrap in their controls and five endpoint values fit 
   await loggedIn(page, 'postgres')
   await boardDrawn(page, STANDARD.length)
   await expect.poll(() => fixtureServed).toBe(true)
-  const chart = lineChart(page, 'Heiz-/Kühlkreis 50: Vorlauf, Rücklauf, Sollwerte und Grenzen')
+  const chart = lineChart(page, '50 FBH Haus: Vorlauf, Rücklauf, Sollwerte und Grenzen')
   for (const id of [5201, 5202]) {
     await inSeries(chart, async (list) => { await list.locator(`label.series-row[data-series="1/1/${id}"] input[role="switch"]`).check() })
   }
@@ -1086,7 +1217,7 @@ test('F30 the chart menu names limits far outside the measured values until «Al
   await fake('values', 'POST', { unit: '1/1', id: 1001, value: 30 })
   await loggedIn(page, 'live')
   await boardDrawn(page, STANDARD.length)
-  const chart = lineChart(page, 'Heiz-/Kühlkreis 50: Vorlauf, Rücklauf, Sollwerte und Grenzen')
+  const chart = lineChart(page, '50 FBH Haus: Vorlauf, Rücklauf, Sollwerte und Grenzen')
   await openChartMenu(chart)
   const flow = chart.locator('label.series-row[data-series="1/1/1001"] .series-value')
   await expect(chart.locator('label.series-row[data-series="1/1/5222"] .series-value')).toHaveText(/45/, { timeout: 60_000 })
@@ -1145,7 +1276,7 @@ test('F30 the chart menu names limits far outside the measured values until «Al
       }, '1/1/'+id)).toBe(true)
     }
     if (width === 320 && percent === 200) {
-      expect(await chart.locator('svg.plot').evaluate(svg => getComputedStyle(svg).touchAction.split(' '))).toEqual(expect.arrayContaining(['pan-y', 'pinch-zoom']))
+      await expect(chart.locator('svg.plot')).toHaveCSS('touch-action', 'pan-y pinch-zoom')
     }
   }
   // the choice is kept with the overview
@@ -1160,7 +1291,7 @@ test('F30 the room setpoints are off until switched on, named in the chart menu,
   test.setTimeout(2 * recordingWindow + 30_000)
   await loggedIn(page, 'live')
   await boardDrawn(page, STANDARD.length)
-  const chart = lineChart(page, 'Heiz-/Kühlkreis 50: Vorlauf, Rücklauf, Sollwerte und Grenzen')
+  const chart = lineChart(page, '50 FBH Haus: Vorlauf, Rücklauf, Sollwerte und Grenzen')
   await openChartMenu(chart)
   const room = chart.locator('p.facts[data-facts="other"]')
   // switched on, the setpoint is drawn as F30 draws a series: a line, or, unchanged beside a measured line, a reference line or its
@@ -1203,6 +1334,34 @@ test('F30 the room setpoints are off until switched on, named in the chart menu,
   await expect(room).toHaveText(unchanged, { timeout: recordingWindow })
 })
 
+test('F30 a chart menu keeps an explicit keyboard focus choice made before its next paint', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await loggedIn(page, 'postgres')
+  const tile = card(page, 'chart:circuit:1/1')
+  const chart = tile.locator('figure.line-chart')
+  await expect(chart.locator('.chart-ends li').first()).toBeVisible()
+  await openChartTable(chart)
+  const back = chart.locator('[data-chart-series]')
+  const showTable = chart.locator('[data-chart-table]')
+  // Select Table as soon as the series controls return, before the menu's deferred focus.
+  await tile.evaluate(el => {
+    const observer = new MutationObserver(() => {
+      const options = el.querySelector<HTMLElement>('.chart-config')
+      if (!options || options.hidden) return
+      observer.disconnect()
+      options.querySelector<HTMLButtonElement>('[data-chart-table]')!.focus()
+    })
+    observer.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] })
+  })
+  await back.focus()
+  await page.keyboard.press('Space')
+  await expect(chart.locator('.chart-options .table')).toBeHidden()
+  await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+  await expect(showTable).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(chart.locator('.chart-options .table').getByRole('columnheader')).toHaveCount(9)
+})
+
 for (const width of [1280, 320]) {
   test(`F30 arriving readings preserve a native table press at ${width} CSS pixels`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
@@ -1211,16 +1370,24 @@ for (const width of [1280, 320]) {
     const held = new Promise<void>(resolve => { resume = resolve })
     let received!: () => void
     const reading = new Promise<void>(resolve => { received = resolve })
+    let delayNextSetpoint = false
+    let releaseNextSetpoint!: () => void
+    const nextSetpoint = new Promise<void>(resolve => { releaseNextSetpoint = resolve })
     await page.route(/\/api\/units\/1\/1\/datapoints\/5201$/, async route => {
       const response = await route.fetch()
       if (hold && (await response.json()).reading.value === 21) { received(); await held }
+      await route.fulfill({ response })
+    })
+    await page.route(/\/api\/units\/1\/1\/datapoints\/5202$/, async route => {
+      const response = await route.fetch()
+      if (delayNextSetpoint) await nextSetpoint
       await route.fulfill({ response })
     })
     try {
       await fake('panel', 'POST', { unit: '1/1', id: 5201, value: 17.5 })
       await loggedIn(page, 'live')
       await boardDrawn(page, STANDARD.length)
-      const chart = lineChart(page, 'Heiz-/Kühlkreis 50: Vorlauf, Rücklauf, Sollwerte und Grenzen')
+      const chart = lineChart(page, '50 FBH Haus: Vorlauf, Rücklauf, Sollwerte und Grenzen')
       await openChartMenu(chart)
       const room = chart.locator('p.facts[data-facts="other"]')
       await expect(chart.locator('.series-row[data-series="1/1/5201"] .series-value')).toHaveText(/^17\.5\s°C$/)
@@ -1244,7 +1411,10 @@ for (const width of [1280, 320]) {
       await reading
       await summary.scrollIntoViewIfNeeded()
       const initial = (await summary.boundingBox())!
-      await page.mouse.move(initial.x + initial.width / 2, initial.y + initial.height / 2)
+      const start = { x: initial.x + initial.width / 2, y: initial.y + initial.height / 2 }
+      expect(await summary.evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), start),
+        'the displayed table button receives the native pointer press').toBe(true)
+      await page.mouse.move(start.x, start.y)
       await page.mouse.down()
       // Leave the button with the pointer still held, then scroll the page over its gutter.
       // A fully visible popup may have no scrollable space above its first option.
@@ -1269,6 +1439,7 @@ for (const width of [1280, 320]) {
       // The live reader requests one datapoint at a time. The following request starts after
       // applying the changed setpoint; the next paint includes its effects on the page.
       const nextReading = page.waitForRequest(request => request.url().endsWith('/api/units/1/1/datapoints/5202'))
+      delayNextSetpoint = true
       hold = false
       resume()
       await nextReading
@@ -1280,7 +1451,13 @@ for (const width of [1280, 320]) {
       await expect(table.getByRole('columnheader')).toHaveCount(9)
       const back = chart.locator('[data-chart-series]')
       await back.focus()
-      await back.press('Space')
+      await page.keyboard.down('Space')
+      // The chart must also keep the focused button until the native Space activation on keyup.
+      const afterKeyDown = page.waitForRequest(request => request.url().endsWith('/api/units/1/1/datapoints/5203'))
+      releaseNextSetpoint()
+      await afterKeyDown
+      await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+      await page.keyboard.up('Space')
       await expect(table).toBeHidden()
       await expect(room).toContainText(/17\.5.*21\.0/)
       await summary.focus()
@@ -1302,6 +1479,7 @@ for (const width of [1280, 320]) {
     } finally {
       hold = false
       resume()
+      releaseNextSetpoint()
       await page.mouse.up()
     }
   })
@@ -1310,7 +1488,7 @@ for (const width of [1280, 320]) {
 test('F30 a heating setpoint changed at the panel is shown with its previous value, new value and time', async ({ page }) => {
   await fake('panel', 'POST', { unit: '1/1', id: 5201, value: 17.5 })
   await loggedIn(page, 'live')
-  const chart = lineChart(page, 'Heiz-/Kühlkreis 50: Vorlauf, Rücklauf, Sollwerte und Grenzen')
+  const chart = lineChart(page, '50 FBH Haus: Vorlauf, Rücklauf, Sollwerte und Grenzen')
   await openChartMenu(chart)
   const setpoint = chart.locator('label.series-row[data-series="1/1/5201"]')
   await expect(setpoint.locator('.series-value')).toHaveText(/^17\.5\s°C$/, { timeout: 60_000 })
@@ -1363,11 +1541,168 @@ test('F30 «Datenreihen» lists every series with its name and last value; a swi
 /** The pages of the geometry check, each with the state that says it is drawn, and its main section. */
 const WIDE_PAGES: Array<{ path: string, section: string, ready: (page: Page) => Promise<void> }> = [
   { path: '/', section: 'section.overview', ready: async (page) => { await boardDrawn(page, STANDARD.length) } },
-  { path: '/energy', section: 'section.energy-page', ready: async (page) => { await expect(page.locator('section.energy-method')).toBeVisible({ timeout: 60_000 }) } },
+  { path: '/energy', section: 'section.energy-page', ready: async (page) => { await expect(page.locator('caption[data-energy="scope"] button.help')).toBeVisible({ timeout: 60_000 }) } },
   { path: '/settings', section: 'section.operating-page', ready: async (page) => { await expect(page.locator('.operating-field[data-setting]').first()).toBeVisible() } },
   { path: '/system', section: 'section.system', ready: async (page) => { await expect(page.locator('[data-field="serialNumber"]')).toBeVisible() } },
   { path: '/unit/1/1', section: 'section.unit', ready: settled }
 ]
+
+test('F32 the 1720px dashboard keeps legacy small tiles and their loading labels readable', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1720, height: 1440 })
+  await loggedIn(page, 'postgres')
+  await page.goto(base('postgres') + '/system')
+  await expect(page.locator('[data-field="serialNumber"]')).toBeVisible()
+  const cards = ['outdoor', 'hot_water', 'cost', 'pump:1007/1', ...circuits, 'grid']
+  const layout = {
+    chosen: true, version: 2, size: Object.fromEntries(cards.map(key => [key, 'small'])),
+    circuits: {
+      '1/1': { role: 'pool', name: 'Schwimmbad im Nebengebäude' },
+      '1/2': { role: 'building', name: 'Gebäude mit Fussbodenheizung' }
+    },
+    unit_names: { '1007/1': 'Panasonic Aquarea Wärmepumpe' }
+  }
+  const save = await page.request.post(base('postgres') + '/api/view', {
+    headers: { 'x-csrf-token': await csrf(page, base('postgres')) }, data: { level: 'standard', layout }
+  })
+  expect(save.ok()).toBe(true)
+  let resume!: () => void
+  const hold = new Promise<void>(done => { resume = done })
+  await page.route('**/api/units/1/1/datapoints/1001', async route => {
+    await hold
+    await route.continue()
+  })
+  const measure = async (phase: string) => {
+    const tiles = await page.locator('.plot-grid > .slot').evaluateAll(slots => slots.map(slot => {
+      const title = slot.querySelector('h3')
+      const rect = slot.getBoundingClientRect()
+      const lines = (el: Element) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight))
+      const grip = slot.querySelector('[data-chart-grip]')!.getBoundingClientRect()
+      return {
+        key: slot.getAttribute('data-card')!, plot: slot.hasAttribute('data-plot'), width: rect.width, height: rect.height, top: rect.top,
+        heading: title?.textContent, titleLines: title ? lines(title.querySelector('a') ?? title) : 0,
+        labels: Array.from(slot.querySelectorAll('article dl dt'), label => {
+          const bounds = label.getBoundingClientRect()
+          const value = label.nextElementSibling!.getBoundingClientRect()
+          return {
+            text: label.textContent, width: bounds.width, lines: lines(label), labelRight: bounds.right, valueLeft: value.left,
+            coversValue: Math.min(grip.right, value.right) > Math.max(grip.left, value.left) &&
+              Math.min(grip.bottom, value.bottom) > Math.max(grip.top, value.top)
+          }
+        })
+      }
+    }))
+    await testInfo.attach('1720-' + phase + '.json', { body: JSON.stringify(tiles, null, 2), contentType: 'application/json' })
+    expect(tiles.filter(tile => tile.plot).length).toBeGreaterThan(0)
+    expect(tiles.filter(tile => !tile.plot).length).toBe(cards.length)
+    expect(tiles.find(tile => tile.key === 'pump:1007/1')!.top).toBe(tiles.find(tile => tile.key === 'outdoor')!.top)
+    for (const tile of tiles) {
+      expect(tile.width, tile.key + ' during ' + phase).toBeGreaterThanOrEqual(tile.plot ? 650 : 309)
+      if (tile.key === 'outdoor') expect(tile.titleLines, tile.heading ?? 'outdoor title').toBe(1)
+      if (tile.key === 'pump:1007/1' || tile.key === 'grid' || tile.key.startsWith('circuit:')) {
+        expect(tile.labels.length).toBeGreaterThan(0)
+        for (const label of tile.labels) {
+          const where = phase + ' ' + tile.key + ': ' + label.text
+          expect(label.lines, where).toBeLessThanOrEqual(2)
+          expect(label.coversValue, where + ' overlaps the handle').toBe(false)
+          if (tile.key.startsWith('circuit:')) expect(label.valueLeft, where).toBeGreaterThanOrEqual(label.labelRight)
+        }
+      }
+    }
+  }
+  try {
+    await page.goto(base('postgres'))
+    await expect(card(page, 'outdoor').locator('article')).toHaveAttribute('data-state', 'ok')
+    await expect(card(page, 'pump:1007/1').locator('article')).toHaveAttribute('data-state', 'loading')
+    const pump = card(page, 'pump:1007/1')
+    await expect(pump.getByRole('img', { name: 'wird gelesen …' }).first()).toHaveText('…')
+    await expect(pump).not.toContainText('wird gelesen')
+    await measure('loading')
+  } finally { resume() }
+  await expect(card(page, 'pump:1007/1').locator('article')).toHaveAttribute('data-state', 'ok')
+  await expect(card(page, 'circuit:1/1').locator('article')).not.toHaveAttribute('data-state', 'loading')
+  await measure('loaded')
+})
+
+test('F28 F30 a chart stays in its tile when it is moved after changing its visible curves', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await loggedIn(page, 'postgres')
+  const board = page.locator('.board-cards[data-row="dashboard"]')
+  const slots = board.locator(':scope > .slot')
+  const key = 'chart:circuit:1/1'
+  const tile = board.locator(`.slot[data-card="${key}"]`)
+  const chart = tile.locator('figure.line-chart')
+  const inspector = chart.locator('[data-inspector]')
+  await inspector.press('Home')
+  await expect(chart.locator('.live-legend time')).toBeVisible()
+  await inspector.press('Escape')
+  const checkbox = chart.locator('.chart-options label[data-series="1/1/5201"] input')
+  await openChartMenu(chart)
+  const initial = await checkbox.isChecked()
+  await checkbox.setChecked(!initial)
+  await page.keyboard.press('Escape')
+  await openChartMenu(chart)
+  await checkbox.setChecked(initial)
+  await page.keyboard.press('Escape')
+  await page.locator('.page-head button.customize').click()
+  const position = await slots.evaluateAll((items, card) => items.findIndex(item => item.getAttribute('data-card') === card), key)
+  expect(position).toBeGreaterThan(1)
+  for (let i = position; i > 1; --i) {
+    await tile.locator('[data-chart-grip]').press('ArrowLeft')
+    await expect(slots.nth(i - 1)).toHaveAttribute('data-card', key)
+  }
+  await expect.poll(() => slots.evaluateAll(items => items.flatMap(item => {
+    const frame = item.querySelector(':scope > .chart-frame, :scope > .chart')
+    if (!frame) return []
+    const card = item.getBoundingClientRect()
+    const surface = frame.getBoundingClientRect()
+    return surface.top < card.top - 1 || surface.bottom > card.bottom + 1 ? [item.getAttribute('data-card')] : []
+  })), 'each chart remains inside its current tile after reordering').toEqual([])
+  await expect(page.locator('.slot[data-chart-press]')).toHaveCount(0)
+})
+
+test('F32 readings stay compact and chart legends and edit controls stay inside their own tile', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await loggedIn(page, 'postgres')
+  await boardDrawn(page, STANDARD.length)
+  const grid = page.locator('.plot-grid')
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 })
+    for (const editing of [false, true]) {
+      if (editing) await page.locator('.page-head button.customize').click()
+      await expect(page.locator('.board')).toHaveAttribute('data-editing', String(editing))
+      await expect(grid.locator('[data-card="chart:outdoor"] .chart-ends li').first()).toBeVisible()
+      await expect.poll(() => grid.evaluate(element => {
+        const slots = Array.from(element.querySelectorAll<HTMLElement>(':scope > .slot'))
+        const findings: string[] = []
+        const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
+        const tile = (key: string) => slots.find(slot => slot.dataset.card === key)!
+        const water = tile('hot_water').querySelector('article')!
+        const last = water.lastElementChild!.getBoundingClientRect()
+        if (water.getBoundingClientRect().bottom - last.bottom > 2 * rem) findings.push('empty space below the hot water reading')
+        const outdoor = tile('chart:outdoor')
+        const legend = outdoor.querySelector('.chart-ends li:last-child')!.getBoundingClientRect()
+        if (outdoor.getBoundingClientRect().bottom - legend.bottom > 14 * rem) findings.push('empty space below the temperature legend')
+        const boxes = slots.map(slot => slot.getBoundingClientRect())
+        for (const [index, slot] of slots.entries()) {
+          const box = boxes[index]
+          for (let previous = 0; previous < index; previous++) {
+            const other = boxes[previous]
+            if (Math.min(box.right, other.right) - Math.max(box.left, other.left) > 1 &&
+                Math.min(box.bottom, other.bottom) - Math.max(box.top, other.top) > 1) {
+              findings.push(slot.dataset.card + ' overlaps ' + slots[previous].dataset.card)
+            }
+          }
+          for (const child of slot.querySelectorAll<HTMLElement>(':scope > .card, :scope > .edit, :scope > .chart-frame > .chart, :scope > .chart, .chart-ends li, :scope > [data-chart-grip]')) {
+            const part = child.getBoundingClientRect()
+            if (part.height && (part.bottom > box.bottom + 1 || part.top < box.top - 1 || part.right > box.right + 1)) findings.push(slot.dataset.card + ': ' + child.className)
+          }
+        }
+        return findings
+      }), 'the visible cards contain their legends, handles and edit controls at ' + width + 'px').toEqual([])
+      if (editing) await page.locator('.edit-bar').getByRole('button', { name: 'Fertig' }).click()
+    }
+  }
+})
 
 test('F32 charts, energy and settings fit a 320 px screen at double text size', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 800 })
@@ -1379,6 +1714,21 @@ test('F32 charts, energy and settings fit a 320 px screen at double text size', 
     const widths = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.clientWidth])
     expect(widths[0], path).toBe(widths[1])
     if (path === '/') {
+      const legend = page.locator('[data-card="chart:timeline"] .chart-ends .series-value')
+      await expect(legend.first()).toBeVisible({ timeout: 60_000 })
+      const clippedValues = await legend.evaluateAll(values => values.flatMap(value => {
+        const range = document.createRange()
+        range.selectNodeContents(value)
+        const box = value.getBoundingClientRect()
+        return Array.from(range.getClientRects()).some(rect => rect.right > box.right + 1) ? [value.textContent] : []
+      }))
+      expect(clippedValues, 'timeline states fit their legend column').toEqual([])
+      const controls = page.locator('.overview .page-head button:visible, [data-card="cost"] .actions a:visible')
+      for (const control of await controls.all()) {
+        const rect = await control.boundingBox()
+        expect(rect!.x, await control.textContent()).toBeGreaterThanOrEqual(0)
+        expect(rect!.x + rect!.width, await control.textContent()).toBeLessThanOrEqual(320)
+      }
       const add = page.locator('.chart-add')
       await add.click()
       await expect(page.getByRole('dialog')).toBeVisible()
@@ -1435,55 +1785,48 @@ for (const width of [1280, 1920, 400]) {
       expect(Math.abs(geometry.content.left - geometry.rem), `${where}: ${section} starts at the gutter`).toBeLessThanOrEqual(1)
       expect(Math.abs(geometry.content.right - (geometry.viewport - geometry.rem)), `${where}: ${section} ends at the gutter`).toBeLessThanOrEqual(1)
       if (path === '/') {
-        expect(geometry.rows.length, `${where}: lines of cards`).toBeGreaterThanOrEqual(STANDARD.length)
-        for (const line of geometry.rows) {
-          for (const gap of [line.gap, ...line.gutters, ...(line.above === null ? [] : [line.above])]) {
-            expect(Math.abs(gap - geometry.rem), `${where}: spacing in ${line.id}`).toBeLessThanOrEqual(1)
-          }
-          if (line.id === 'now' || line.id === 'rooms') {
-            expect(Math.abs(line.filled - line.container), `${where}: ${line.id} fills its row`).toBeLessThanOrEqual(1)
-          }
-        }
-        const temperatures = geometry.rows.filter(line => line.id === 'temperatures')
-        const cells = temperatures.flatMap(line => line.widths)
-        expect(cells).toHaveLength(5)
-        const plotCards = await page.locator('.slot[data-plot] figure.chart').evaluateAll(figures => figures.map(figure => {
-          const { width, height } = figure.getBoundingClientRect()
-          return { width, height }
+        const grid = page.locator('.plot-grid[data-row="dashboard"]')
+        const tiles = await grid.evaluate(el => ({
+          columns: getComputedStyle(el).gridTemplateColumns.split(' ').length,
+          gap: parseFloat(getComputedStyle(el).gap),
+          charts: Array.from(el.querySelectorAll(':scope > .slot[data-plot]'), s => ({ width: s.clientWidth, height: s.clientHeight })),
+          reading: el.querySelector(':scope > .slot[data-card="outdoor"]')!.getBoundingClientRect().toJSON()
         }))
-        expect(plotCards.length).toBeGreaterThanOrEqual(12)
-        for (const dimension of ['width', 'height'] as const) {
-          const sizes = plotCards.map(card => card[dimension])
-          expect(Math.max(...sizes) - Math.min(...sizes), `${where}: equal chart ${dimension} across groups`).toBeLessThanOrEqual(1)
+        expect(tiles.columns).toBe(width === 400 ? 1 : 4)
+        expect(tiles.gap).toBe(geometry.rem)
+        expect(tiles.charts.length).toBe(12)
+        for (const chart of tiles.charts) {
+          expect(Math.abs(chart.width - (tiles.columns === 1 ? tiles.reading.width : 2 * tiles.reading.width + tiles.gap)), where).toBeLessThanOrEqual(2)
+          expect(chart.height, `${where}: the chart has space for its drawing`).toBeGreaterThan(tiles.gap * 6)
         }
-        expect(Math.max(...cells) - Math.min(...cells), `${where}: equal temperature cards including the last row`).toBeLessThanOrEqual(1)
-        expect(temperatures[0].widths).toHaveLength(width === 400 ? 1 : width === 1280 ? 3 : 5)
-        if (width === 1920) {
-          const tracks = await page.locator('.board-group[data-group="power"]').evaluate(group => getComputedStyle(group).getPropertyValue('--group-tracks').trim())
-          expect(tracks, 'the two power charts occupy four tracks').toBe('4')
-          const power = await page.locator('.board-cards[data-row="power"]').boundingBox()
-          const compressor = await page.locator('.board-cards[data-row="compressor"]').boundingBox()
-          expect(Math.abs(power!.y - compressor!.y)).toBeLessThanOrEqual(1)
-          expect(Math.abs(compressor!.x - power!.x - power!.width - geometry.rem)).toBeLessThanOrEqual(1)
-        }
+        const allLegendsFit = await page.locator('.plot-grid .live-legend, .plot-grid .chart-ends').evaluateAll(legends =>
+          legends.every(el => el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1))
+        expect(allLegendsFit, `${where}: every legend is fully visible without scrolling`).toBeTruthy()
+        const controlsAlign = await page.locator('.plot-grid > .slot[data-plot]').evaluateAll(slots => slots.every(slot => {
+          const menu = slot.querySelector('[data-chart-menu]')?.getBoundingClientRect()
+          const grip = slot.querySelector('[data-chart-grip]')?.getBoundingClientRect()
+          return !menu || !grip || Math.abs(menu.y + menu.height / 2 - grip.y - grip.height / 2) < 1
+        }))
+        expect(controlsAlign, `${where}: menus and drag handles share a centre line`).toBeTruthy()
         await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
-        const enlarged = await page.locator('.board-cards[data-row="temperatures"] > .slot').evaluateAll(slots => {
-          const top = slots[0].getBoundingClientRect().top
-          return slots.filter(slot => Math.abs(slot.getBoundingClientRect().top - top) < 1).length
-        })
-        expect(enlarged, `${where}: charts retain a readable width with double-sized text`).toBe(width === 1920 ? 2 : 1)
+        const enlarged = await grid.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').length)
+        expect(enlarged, `${where}: plots remain readable with doubled text`).toBe(width === 1920 ? 2 : 1)
         await page.evaluate(() => { document.documentElement.style.removeProperty('font-size') })
         expect(geometry.charts.length).toBeGreaterThanOrEqual(10)
         for (const chart of geometry.charts) expect(Math.abs(chart.svg - chart.card), `${where}: ${chart.title} takes the width of its card`).toBeLessThanOrEqual(1)
       }
     }
-    // the text of the method of the energy costs runs in columns beside each other where the width has room for two
+    // Cost help stays beside the table caption and is available by keyboard.
     if (width >= 1280) {
       await page.goto(`${base('postgres')}/energy`)
-      await expect(page.locator('section.energy-method')).toBeVisible({ timeout: 60_000 })
-      // the summary and «Mehr dazu» are the parts of the method below its heading; each stays whole in its column
-      const columns = await page.locator('section.energy-method > :not(h2)').evaluateAll((parts) => new Set(parts.map((p) => Math.round(p.getBoundingClientRect().left))).size)
-      expect(columns, 'the parts of the method stand in more than one column').toBeGreaterThanOrEqual(2)
+      const control = page.locator('caption[data-energy="scope"] button.help')
+      await expect(control).toHaveAccessibleName(/Kosten/, { timeout: 60_000 })
+      await expect(control).toHaveAttribute('aria-expanded', 'false')
+      await control.press('Enter')
+      await expect(page.locator('.popover:not([hidden]) .help-text')).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(control).toBeFocused()
+      await expect(control).toHaveAttribute('aria-expanded', 'false')
     }
   })
 }

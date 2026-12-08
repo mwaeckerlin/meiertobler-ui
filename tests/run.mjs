@@ -143,7 +143,8 @@ const browserId = (project, file, title) => `e2e:${project}:${file}:${title}`
 function eachTest (report, visit) {
   const walk = (suites, chain) => {
     for (const suite of suites ?? []) {
-      const titles = chain ? [...chain, suite.title] : []
+      // Anonymous describe blocks set options without adding a title to Playwright's test path.
+      const titles = chain === null ? [] : suite.title === '' ? chain : [...chain, suite.title]
       for (const spec of suite.specs ?? []) for (const test of spec.tests ?? []) visit(spec, test, [...titles, spec.title])
       walk(suite.suites, titles)
     }
@@ -273,13 +274,11 @@ for (const c of cases) c.source = start.sources.get(c.id)
 const journal = readJournal()
 const passed = (c) => !flag('--force') && !c.always && journal.results[c.id]?.outcome === 'passed' && journal.results[c.id]?.source === c.source
 
-if (flag('--inventory-json')) {
-  console.log(JSON.stringify(cases.map(({ id, source, browser, project, requires }) => ({ id, source, browser: Boolean(browser), project, requires: requires ?? [] }))))
-  process.exit(0)
-}
-
-if (flag('--list')) {
-  cases.forEach((c, i) => console.log(`${String(i + 1).padStart(3)} ${passed(c) ? 'passed ' : 'pending'} ${c.id}${c.requires ? `  (needs ${c.requires.join(', ')})` : ''}`))
+if (flag('--inventory-json') || flag('--list')) {
+  const output = flag('--inventory-json')
+    ? JSON.stringify(cases.map(({ id, source, browser, project, requires }) => ({ id, source, browser: Boolean(browser), project, requires: requires ?? [] })))
+    : cases.map((c, i) => `${String(i + 1).padStart(3)} ${passed(c) ? 'passed ' : 'pending'} ${c.id}${c.requires ? `  (needs ${c.requires.join(', ')})` : ''}`).join('\n')
+  await new Promise(resolve => process.stdout.write(output + '\n', resolve))
   process.exit(0)
 }
 

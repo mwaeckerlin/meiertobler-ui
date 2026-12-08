@@ -19,11 +19,25 @@ type Shared = Arc<AppState>;
 /// one installation needs, and small enough for the column.
 pub const MAX_LAYOUT_BYTES: usize = 65_000;
 
+/// Local display preferences outlive a session on the same device and account.
+fn browser_scope(serial: u64, issuer: &str, identity: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"smartguard-local-view-v1\0");
+    hash.update(serial.to_be_bytes());
+    hash.update((issuer.len() as u64).to_be_bytes());
+    hash.update(issuer.as_bytes());
+    hash.update(identity.as_bytes());
+    crate::trust::hex(&hash.finalize())
+}
+
 async fn answer(state: &AppState, active: &Active) -> Result<Value, ApiError> {
     let together = state.operating().chart_together_k;
     let user = &active.user;
     let Some(store) = &state.store else {
-        return Ok(json!({ "stored": false, "user": user, "level": null, "layout": null, "changed_at": null, "together_k": together }));
+        let issuer = state.settings.oidc.as_ref().map(|provider| provider.issuer.as_str()).unwrap_or_default();
+        return Ok(json!({ "stored": false, "user": user, "level": null, "layout": null, "changed_at": null,
+            "together_k": together, "browser_scope": browser_scope(active.serial, issuer, &active.identity) }));
     };
     let stored = store.user_view(&active.identity).await.map_err(|e| ApiError::internal(e.to_string()))?;
     let (level, layout, changed_at) = match stored {
@@ -64,10 +78,26 @@ pub(crate) fn checked(change: &ViewChange) -> Result<(Level, String), ApiError> 
 /// Checks the JSON-object layout shape shared by saved views and browser-preference exports.
 pub(crate) fn layout_shape(layout: &Value) -> Result<(), ApiError> {
     if layout.is_object() {
-        Ok(())
+        check_dashboard_order(layout)
     } else {
         Err(ApiError::new(StatusCode::BAD_REQUEST, "view_bad_layout", "the overview must be a JSON object", json!({})))
     }
+}
+
+/// The flat dashboard permits any stable card key, including parts temporarily absent from the device.
+fn check_dashboard_order(layout: &Value) -> Result<(), ApiError> {
+    let Some(orders) = layout.get("order") else { return Ok(()) };
+    let invalid = || ApiError::new(StatusCode::BAD_REQUEST, "view_bad_layout", "invalid dashboard card order", json!({"field": "order.dashboard"}));
+    for (row, order) in orders.as_object().ok_or_else(invalid)? {
+        let mut seen = std::collections::BTreeSet::new();
+        for key in order.as_array().ok_or_else(invalid)? {
+            let key = key.as_str().ok_or_else(invalid)?;
+            if row == "dashboard" && (key.is_empty() || key.ends_with(':') || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_:/.".contains(&b)) || !seen.insert(key)) {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Validates a stored layout and enforces `MAX_LAYOUT_BYTES`.
@@ -110,6 +140,15 @@ pub(crate) fn checked_layout(layout: &Value) -> Result<String, ApiError> {
             { return Err(invalid()); }
         }
     }
+    if let Some(names) = layout.get("unit_names") {
+        let invalid = || ApiError::new(StatusCode::BAD_REQUEST, "view_bad_layout", "invalid unit name", json!({"field":"unit_names"}));
+        for (key, name) in names.as_object().ok_or_else(invalid)? {
+            let Some(unit) = catalogue::Unit::parse(key) else { return Err(invalid()) };
+            if unit.key() != *key || unit.kind() == catalogue::UnitKind::Circuit || !catalogue::Catalogue::embedded().knows(unit)
+                || name.as_str().is_none_or(|s| s.trim().is_empty() || s.chars().any(char::is_control))
+            { return Err(invalid()); }
+        }
+    }
     Ok(encoded)
 }
 
@@ -129,6 +168,16 @@ mod chart_layout_tests {
     use super::*;
 
     #[test]
+    fn local_view_scope_follows_the_device_and_the_signed_in_identity() {
+        let first = browser_scope(1, "provider", "oidc:subject-a");
+        assert_eq!(first, browser_scope(1, "provider", "oidc:subject-a"));
+        assert_ne!(first, browser_scope(2, "provider", "oidc:subject-a"));
+        assert_ne!(first, browser_scope(1, "other provider", "oidc:subject-a"));
+        assert_ne!(first, browser_scope(1, "provider", "oidc:subject-b"));
+        assert_ne!(first, browser_scope(1, "", "device:subject-a"));
+    }
+
+    #[test]
     fn f32_saved_charts_keep_independent_titles_groups_and_mixed_series() {
         let layout = json!({
             "version": 2,
@@ -144,12 +193,29 @@ mod chart_layout_tests {
             json!({"titles":{"custom:1":false}}), json!({"titles":{"custom:1":"  "}}),
             json!({"chart_series":{"chart:outdoor":["invalid"]}}), json!({"chart_series":{"chart:outdoor":["controller/1115","controller/1115"]}}),
             json!({"custom":{"custom:1":["bad/device/code"]}}),
-            json!({"chart_groups":{"custom:1":"now"}}), json!({"chart_groups":{"custom:1":"made-up"}}),
+            json!({"chart_groups":{"custom:1":"now"}}), json!({"chart_groups":{"custom:1":17}}),
+            json!({"chart_groups":{"custom:1":"made-up"}}),
             json!({"circuits":{"3/1":{"role":"pool"}}}), json!({"circuits":{"1/1":{"role":"electric"}}}),
+            json!({"unit_names":{"unknown":"Garten"}}), json!({"unit_names":{"1/1":"duplicate circuit preference"}}),
+            json!({"unit_names":{"3/1":"\n"}}), json!({"unit_names":{"99/9":"Name"}}),
         ] {
             assert!(checked_layout(&invalid).is_err(), "invalid chart configuration accepted: {invalid}");
         }
         let circuits = json!({"circuits":{"1/1":{"role":"house","name":"Altbau"},"1/2":{"role":"pool","name":"Becken"},"1/3":{"role":"building"}}});
         assert!(checked_layout(&circuits).is_ok());
+        assert!(checked_layout(&json!({"unit_names":{"controller":"Regelung West","3/1":"Speicher West"}})).is_ok());
+    }
+
+    #[test]
+    fn dashboard_order_accepts_all_card_types_and_rejects_duplicates() {
+        let layout = json!({"version": 3, "order": {"dashboard": ["value:1/1/5003", "custom:1", "outdoor", "pump:1007/1", "chart:outdoor"]}});
+        assert_eq!(serde_json::from_str::<Value>(&checked_layout(&layout).unwrap()).unwrap(), layout);
+        for invalid in [json!("grid"), json!(["grid", "grid"]), json!([""]), json!([7]), json!(["custom:"])] {
+            let layout = json!({"order": {"dashboard": invalid}});
+            assert!(checked_layout(&layout).is_err(), "invalid profile accepted: {layout}");
+            assert!(layout_shape(&layout).is_err(), "invalid browser export accepted: {layout}");
+        }
+        assert!(checked_layout(&json!({"order": []})).is_err());
+        assert!(checked_layout(&json!({"order": {"power": false}})).is_err());
     }
 }

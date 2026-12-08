@@ -154,6 +154,29 @@ test('exact IDs select only their cases across interleaved projects and shared t
   assert.match(unknown.output, /unknown test e2e:missing/)
 })
 
+test('an exact ID selects the test inside an anonymous Playwright describe block', async (t) => {
+  const fx = fixture(t, { anonymousDescribe: true })
+  const id = e2e(INVENTORY[0])
+  const result = await fx.run('--exact', id)
+  assert.equal(result.code, 0, result.output)
+  assert.deepEqual(fx.log().filter(entry => entry.tool === 'npx').map(entry => entry.ran), [[id]])
+})
+
+test('both piped inventories include every browser case beyond the pipe buffer', async (t) => {
+  const inventory = Array.from({ length: 512 }, (_, i) => ({
+    project: 'chromium', file: 'login.spec.ts', title: `case ${i} ${'in a wide test inventory '.repeat(48)}end`
+  }))
+  const fx = fixture(t, { inventory })
+  const machine = await fx.run('--inventory-json')
+  assert.equal(machine.code, 0, machine.output)
+  const expected = inventory.map(e2e).sort()
+  assert.deepEqual(JSON.parse(machine.output).filter(c => c.browser).map(c => c.id).sort(), expected)
+  const human = await fx.run('--list')
+  assert.equal(human.code, 0, human.output)
+  const ids = human.output.split('\n').map(line => line.match(/pending (e2e:.+?)  \(needs /)?.[1]).filter(Boolean)
+  assert.deepEqual(ids.sort(), expected)
+})
+
 /** Waits until the counterparts logged the event, 20 seconds at most. */
 async function logged (fx, event) {
   const end = Date.now() + 20_000

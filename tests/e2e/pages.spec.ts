@@ -4,15 +4,15 @@ import { base, chooseLevel, datapointsOf, loggedIn, requests, reset, settled } f
 test.beforeEach(async () => { await reset() })
 
 const pages = [
-  { path: '/controller', unit: 'controller', heading: 'Regler' },
-  { path: '/unit/1/1', unit: '1/1', heading: 'Heiz-/Kühlkreis 50' },
-  { path: '/unit/1/2', unit: '1/2', heading: 'Heiz-/Kühlkreis 60' },
+  { path: '/controller', unit: 'controller', heading: 'SmartGuard 2.0' },
+  { path: '/unit/1/1', unit: '1/1', heading: '50 FBH Haus' },
+  { path: '/unit/1/2', unit: '1/2', heading: '60 Radiatoren' },
   { path: '/unit/1/3', unit: '1/3', heading: 'Heiz-/Kühlkreis 70' },
   { path: '/unit/2/1', unit: '2/1', heading: 'Heizpuffer' },
-  { path: '/unit/3/1', unit: '3/1', heading: 'Warmwassererwärmer' },
+  { path: '/unit/3/1', unit: '3/1', heading: 'Warmwasser' },
   { path: '/unit/4/1', unit: '4/1', heading: 'Kühlpuffer' },
-  { path: '/unit/5/1', unit: '5/1', heading: 'Brauchwarmwasserzirkulation' },
-  { path: '/unit/1007/1', unit: '1007/1', heading: 'Wärmepumpe 1 (Panasonic Aquarea)' },
+  { path: '/unit/5/1', unit: '5/1', heading: 'Zirkulation' },
+  { path: '/unit/1007/1', unit: '1007/1', heading: 'Panasonic' },
   { path: '/unit/1002/1', unit: '1002/1', heading: 'Wärmepumpe 1 (OERTLI SI-GEO SQ kompakt)' }
 ]
 
@@ -78,10 +78,10 @@ test('F4 the system page shows identity, versions and the configuration of every
   await page.setViewportSize(screen)
   // the group «Anlagenteile» holds the parts in use, closed: 70 is not among them, 60 is
   const nav = page.getByRole('navigation', { includeHidden: true })
-  await expect(nav.getByRole('link', { name: 'Heiz-/Kühlkreis 60', includeHidden: true })).toHaveCount(1)
+  await expect(nav.getByRole('link', { name: '60 Radiatoren', includeHidden: true })).toHaveCount(1)
   await expect(nav.getByRole('link', { name: 'Heiz-/Kühlkreis 70', includeHidden: true })).toHaveCount(0)
   await page.locator('table.units.disabled tr[data-unit="1/3"] a').click()
-  await expect(page.locator('[data-enabled="false"]')).toContainText('nicht in Betrieb')
+  await expect(page.locator('[data-enabled="false"]')).toHaveText('Ausser Betrieb')
   await page.goto(`${base('live')}/system`)
   await page.locator('details.model[data-model="1002"] summary').click()
   await page.locator('details.model[data-model="1002"]').getByRole('link', { name: 'Instanz 2' }).click()

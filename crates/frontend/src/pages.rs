@@ -55,7 +55,6 @@ pub fn Login() -> impl IntoView {
     view! {
         <main class="login" id="main">
             <h1>{move || t("app.title")}</h1>
-            <p>{move || t(if oidc() { "login.oidc_intro" } else { "login.intro" })}</p>
             {move || login_reason().map(|code| view! { <p class="message warning" role="alert" data-reason=code.clone()>{reason_text(&code)}</p> })}
             <Show
                 when=move || !oidc()
@@ -68,6 +67,7 @@ pub fn Login() -> impl IntoView {
                     }
                 }
             >
+            <p>{move || t("login.intro")}</p>
             <form on:submit=submit>
                 <label>
                     <span>{move || t("login.username")}</span>
@@ -94,7 +94,6 @@ pub fn Login() -> impl IntoView {
                     {move || t(if busy.get() { "login.checking" } else { "login.submit" })}
                 </button>
             </form>
-            <p class="hint">{move || t("login.hint")}</p>
             </Show>
             {move || failure.get().map(|f| view! { <ErrorBox failure=f /> })}
             <ui_kit::header::LanguageChoice name="language-login" />
@@ -132,7 +131,13 @@ pub fn UnitView(unit: Unit) -> impl IntoView {
         let requested = refresh.get();
         spawn_local(async move {
             let result = get::<UnitConfig>(&format!("{}/config", unit_path(unit))).await;
-            if refresh.try_get_untracked() == Some(requested) { let _ = config.try_set(Some(result)); }
+            if refresh.try_get_untracked() == Some(requested) {
+                if let Ok(current) = &result
+                    && crate::state::cached_path_at(&format!("{}/config", unit_path(unit))).is_none() {
+                    crate::state::update_unit_config(unit, current);
+                }
+                let _ = config.try_set(Some(result));
+            }
         });
     });
     // the last change of every setting, read again after each write and each refresh
@@ -148,17 +153,19 @@ pub fn UnitView(unit: Unit) -> impl IntoView {
         });
     });
     let groups = ["group.readings", "group.states", "group.settings"];
-    let tables = move || groups
+    let tables = groups
         .into_iter()
         .filter_map(|group| {
-            let datapoints: Vec<&'static Datapoint> = catalogue.datapoints_of(unit).filter(|dp| group_of(dp) == group && crate::circuit_preferences::visible(unit, dp.id)).collect();
+            let datapoints: Vec<&'static Datapoint> = catalogue.datapoints_of(unit).filter(|dp| group_of(dp) == group).collect();
             if datapoints.is_empty() {
                 return None;
             }
+            let visible = Memo::new(move |_| datapoints.iter().copied()
+                .filter(|dp| crate::circuit_preferences::visible(unit, dp.id)).collect::<Vec<_>>());
             let heading = format!("{}-{}", unit.key().replace('/', "-"), group.replace('.', "-"));
             let labelled_by = heading.clone();
             Some(view! {
-                <section class="datapoints" aria-labelledby=labelled_by>
+                <section class="datapoints" aria-labelledby=labelled_by hidden=move || visible.with(Vec::is_empty)>
                     <h2 id=heading>{move || t(group)}</h2>
                     <div class="scroll">
                         <table class="datapoints-table">
@@ -176,10 +183,8 @@ pub fn UnitView(unit: Unit) -> impl IntoView {
                                 </tr>
                             </thead>
                             <tbody>
-                                {datapoints
-                                    .into_iter()
-                                    .map(|dp| view! { <DatapointRow unit=unit dp=dp refresh=refresh.read_only() latest=latest written=written /> })
-                                    .collect_view()}
+                                <For each=move || visible.get() key=|dp| dp.id
+                                    children=move |dp| view! { <DatapointRow unit=unit dp=dp refresh=refresh.read_only() latest=latest written=written /> } />
                             </tbody>
                         </table>
                     </div>
@@ -191,11 +196,17 @@ pub fn UnitView(unit: Unit) -> impl IntoView {
         None => view! { <p class="message info" role="status">{t("unit.config_loading")}</p> }.into_any(),
         Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
         Some(Ok(c)) => {
-            let label = c.label.clone().filter(|l| !l.is_empty()).unwrap_or_else(|| t("unit.no_label"));
             let (state, text) = if c.enabled { ("success", t("unit.enabled")) } else { ("warning", t("unit.disabled")) };
+            let device_name = c.label.as_deref().map(str::trim).filter(|label| {
+                !label.is_empty() && crate::circuit_preferences::name(unit).is_some_and(|name| name != *label)
+            });
+            let description = match device_name {
+                Some(label) => tf("unit.config", &[("label", label.to_owned()), ("state", text)]),
+                None => text,
+            };
             view! {
                 <p class="message config" data-state=state data-enabled=c.enabled.to_string()>
-                    {ui_kit::text::abbreviated(&tf("unit.config", &[("label", label), ("state", text)]))}
+                    {ui_kit::text::abbreviated(&description)}
                 </p>
                 {read_time(&format!("{}/config", unit_path(unit)))}
             }
@@ -205,7 +216,12 @@ pub fn UnitView(unit: Unit) -> impl IntoView {
     view! {
         <section class="unit" data-unit=unit.key()>
             <h1>{move || ui_kit::text::abbreviated(&unit_name(unit))}</h1>
+            {move || {
+                let technical = crate::format::technical_unit_name(unit);
+                (!unit_name(unit).contains(&technical)).then(|| view! { <small class="unit-designation">{technical}</small> })
+            }}
             {status}
+            {(unit.kind() == catalogue::UnitKind::Circuit).then(|| view! { <crate::energy_history::CircuitHistory unit=unit /> })}
             <button type="button" class="refresh" on:click=move |_| refresh.update(|n| *n += 1)>{move || t("unit.refresh")}</button>
             {tables}
         </section>
@@ -409,12 +425,17 @@ pub fn SystemPage() -> impl IntoView {
                     (None, None) => (String::new(), String::new(), "info"),
                 };
                 // a row stacked on a phone names its cells with `data-label` (style.css); an empty label names none
-                let label_name = (!label.is_empty()).then(|| t("table.label"));
+                let name = unit_name(unit);
+                let technical = crate::format::technical_unit_name(unit);
+                let show_type = !name.contains(&technical);
+                let original = (label.trim() != name && !label.trim().is_empty()).then_some(label);
+                let label_name = original.as_ref().map(|_| t("table.label"));
                 Some(view! {
                     <tr data-unit=state.key.clone() data-enabled=state.enabled().to_string()>
-                        <th scope="row"><a href=unit_href(unit)>{ui_kit::text::table_label(&unit_name(unit))}</a></th>
+                        <th scope="row"><a href=unit_href(unit)>{ui_kit::text::table_label(&name)}</a>
+                            {show_type.then(|| view! { <small class="unit-designation">{technical}</small> })}</th>
                         <td data-label=t("table.address")>{unit.key()}</td>
-                        <td data-label=label_name>{ui_kit::text::abbreviated(&label)}</td>
+                        <td data-label=label_name>{original.map(|label| ui_kit::text::abbreviated(&label))}</td>
                         <td data-state=state_name>{enabled_text}</td>
                     </tr>
                 })
@@ -449,7 +470,6 @@ pub fn SystemPage() -> impl IntoView {
                 <h3>{t("system.enabled_units")}</h3>
                 <div class="scroll"><table class="units enabled">{header()}<tbody>{enabled}</tbody></table></div>
                 <h3>{t("system.disabled_units")}</h3>
-                <p>{t("system.disabled_hint")}</p>
                 <div class="scroll"><table class="units disabled">{header()}<tbody>{disabled}</tbody></table></div>
             }
             .into_any()
@@ -489,7 +509,6 @@ pub fn SystemPage() -> impl IntoView {
             </section>
             <section>
                 <h2>{move || t("system.models")}</h2>
-                <p>{move || t("system.models_hint")}</p>
                 <ul class="models">{models}</ul>
             </section>
             <section>

@@ -2,10 +2,10 @@
 //! and for cooling, moved one step down or up at a time and written like every other setting.
 
 use crate::changes::LastChange;
-use crate::format::{circuit_name, datapoint_name, is_refused, reading_text, signed_text};
+use crate::format::{datapoint_name, is_refused, reading_text, signed_text, unit_name};
 use ui_kit::popover::Popover;
 use crate::state::{ChangesAnswer, DatapointAnswer, Failure, WriteAnswer, get, read, t, tf, units, write};
-use crate::widgets::{ErrorBox, Help, WriteResult, refusal_text};
+use crate::widgets::{ErrorBox, Help, WriteResult, refusal_text, write_feedback_needs_dismissal};
 use catalogue::{Datapoint, Refusal, Unit, UnitKind, shift, validate};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -13,10 +13,6 @@ use serde_json::Value;
 
 fn mode_key(id: u32) -> &'static str {
     if id == shift::COOLING { "shift.cooling" } else { "shift.heating" }
-}
-
-fn explanation_key(id: u32) -> &'static str {
-    if id == shift::COOLING { "shift.explain_cooling" } else { "shift.explain_heating" }
 }
 
 fn number_of(answer: &Option<Result<DatapointAnswer, Failure>>) -> Option<f64> {
@@ -112,7 +108,6 @@ fn ShiftControl(unit: Unit, dp: &'static Datapoint, latest: RwSignal<Option<Chan
                         <Help text_key=format!("help.circuit.{}", dp.id) name=Signal::derive(move || datapoint_name(dp)) unit=unit />
                         <LastChange unit=unit datapoint=dp.id latest=latest />
                     </header>
-                    <p class="explain">{move || t(explanation_key(dp.id))}</p>
                     <Show when=move || known.get() fallback=move || unknown>
                         <div class="stepper" role="group" aria-labelledby=group.clone()>
                             <button type="button" class="down" disabled=move || busy.get() || crate::state::offline_target().is_some() || at(dp.min) on:click=move |_| step(-1)>
@@ -126,12 +121,12 @@ fn ShiftControl(unit: Unit, dp: &'static Datapoint, latest: RwSignal<Option<Chan
                                 {move || t("shift.apply")}
                             </button>
                         </div>
-                        <p class="reported">
-                            {move || tf("shift.reported", &[("value", reported().map(|v| signed_text(dp, v)).unwrap_or_default())])}
-                            {move || crate::widgets::read_time(&format!("{}/datapoints/{}", crate::state::unit_path(unit), dp.id))}
-                        </p>
+                        {move || changed().then(|| view! { <p class="reported">
+                            {tf("shift.reported", &[("value", reported().map(|v| signed_text(dp, v)).unwrap_or_default())])}
+                        </p> })}
+                        {move || crate::widgets::read_time(&format!("{}/datapoints/{}", crate::state::unit_path(unit), dp.id))}
                     </Show>
-                    <Popover anchor=apply_button open=open on_dismiss=dismiss label=Signal::derive(move || datapoint_name(dp)) closable=closable>
+                    <Popover anchor=apply_button open=open on_dismiss=dismiss label=Signal::derive(move || datapoint_name(dp)) closable=closable explicit_dismiss=write_feedback_needs_dismissal(refusal, outcome)>
                         {move || refusal.get().map(|r| view! { <p class="message error" role="alert">{refusal_text(&r)}</p> })}
                         {move || busy.get().then(|| view! { <p class="message info" role="status">{t("edit.writing")}</p> })}
                         {move || outcome.get().map(|result| view! { <WriteResult dp=dp result=result signed=true /> })}
@@ -144,7 +139,7 @@ fn ShiftControl(unit: Unit, dp: &'static Datapoint, latest: RwSignal<Option<Chan
 
 /// The shifts of one circuit, with the last change of each read again after every write.
 #[component]
-fn CircuitShift(unit: Unit, label: Option<String>) -> impl IntoView {
+fn CircuitShift(unit: Unit) -> impl IntoView {
     let latest = RwSignal::new(None::<ChangesAnswer>);
     let written = RwSignal::new(0u32);
     Effect::new(move |_| {
@@ -156,7 +151,7 @@ fn CircuitShift(unit: Unit, label: Option<String>) -> impl IntoView {
         });
     });
     let heading = format!("shift-{}", unit.key().replace('/', "-"));
-    let title = move || circuit_name(unit, label.as_deref());
+    let title = move || unit_name(unit);
     let controls = shift::DATAPOINTS
         .into_iter()
         .filter_map(|id| shift::datapoint(unit, id))
@@ -185,26 +180,20 @@ pub fn ShiftPage() -> impl IntoView {
         None => view! { <p class="message info" role="status">{t("overview.loading")}</p> }.into_any(),
         Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
         Some(Ok(discovery)) => {
-            let circuits: Vec<(Unit, Option<String>)> = discovery
-                .units
-                .iter()
-                .filter(|u| u.enabled())
-                .filter_map(|u| {
-                    let unit = u.unit().filter(|unit| unit.kind() == UnitKind::Circuit)?;
-                    if crate::circuit_preferences::pool_view(unit) { return None; }
-                    Some((unit, u.config.as_ref().and_then(|c| c.label.clone()).filter(|l| !l.is_empty())))
-                })
-                .collect();
+            let circuits: Vec<Unit> = discovery.enabled().into_iter()
+                .filter(|u| u.kind() == UnitKind::Circuit && !crate::circuit_preferences::pool_view(*u)).collect();
             if circuits.is_empty() {
                 return view! { <p class="message info" data-shift="none">{t("shift.no_circuit")}</p> }.into_any();
             }
-            circuits.into_iter().map(|(unit, label)| view! { <CircuitShift unit=unit label=label /> }).collect_view().into_any()
+            circuits.into_iter().map(|unit| view! { <CircuitShift unit=unit /> }).collect_view().into_any()
         }
     };
     view! {
         <section class="shift-page">
-            <h1>{move || t("shift.title")}</h1>
-            <p class="message info" data-shift="settle">{move || t("shift.settle")}</p>
+            <header class="with-help" data-shift="settle">
+                <h1>{move || t("shift.title")}</h1>
+                <Help text_key="shift.settle".to_owned() name=Signal::derive(|| t("shift.title")) />
+            </header>
             <div class="shift-circuits">{circuits}</div>
         </section>
     }

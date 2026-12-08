@@ -15,13 +15,13 @@ use i18n::Lang;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::Redirect;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use wasm_bindgen::JsCast;
 
 /// The place of the tariff and allocation settings: the group «Energiekosten» of the settings page.
-fn settings_href() -> String {
+pub(crate) fn settings_href() -> String {
     url("settings#energy")
 }
 
@@ -134,10 +134,10 @@ fn percent(part: f64, whole: f64) -> String {
     }
 }
 
-/// Keep the circuit number next to the name configured on the appliance.
+/// Use the same circuit name in consumption rows, charts and the installation navigation.
 pub(crate) fn consumer_label(code: &str) -> String {
     match Consumer::parse(code).and_then(Consumer::circuit) {
-        Some(unit) => crate::format::circuit_name(unit, crate::state::configured_unit_label(unit).as_deref()),
+        Some(unit) => unit_name(unit),
         None => t(&format!("energy.consumer_{code}")),
     }
 }
@@ -157,11 +157,6 @@ pub(crate) fn slot(consumer: Consumer) -> usize {
         Consumer::HeaterHotWater => 5,
         Consumer::Other => 8,
     }
-}
-
-/// The code of a projection method as the service sends it: `degree_hours_heating`, `mean`, ….
-fn method_code(method: &impl Serialize) -> String {
-    serde_json::to_value(method).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
 }
 
 /// The sentence for a report the service cannot give, by its reason.
@@ -384,105 +379,41 @@ fn ReportView(report: Report, recalculating: bool) -> impl IntoView {
     let summary = crate::energy_summary::summary(&report);
     let total = report.total.clone();
     let uncertain = total.consumers.get(Consumer::Other.code()).cloned().unwrap_or_default();
-    let circuits: Vec<_> = report.consumers.iter().copied().filter(|c| c.circuit().is_some()).collect();
-    let has_circuits = !circuits.is_empty();
-    let circuit_history = has_circuits.then(|| view! {
-        <crate::energy_history::CircuitHistory circuits=circuits start=total.start end=total.start + total.seconds
-            amounts=total.consumers.clone() partial=total.partial />
-    });
     let cost = |row: &ReportRow, c: Consumer| row.consumers.get(c.code()).cloned().unwrap_or_default();
-    let mut notices: Vec<AnyView> = Vec::new();
-    if !report.tariffs {
-        notices.push(
-            view! {
-                <p class="message warning" data-energy="no_tariff">
-                    {t("energy.no_tariff")} " " <a href=settings_href()>{t("energy.open_settings")}</a>
-                </p>
-            }
-            .into_any(),
-        );
-    }
-    if report.vat_unchecked {
-        notices.push(
-            view! {
-                <p class="message warning" data-energy="vat_unchecked">
-                    {t("energy.vat_unchecked")} " " <a href=settings_href()>{t("energy.open_settings")}</a>
-                </p>
-            }
-            .into_any(),
-        );
-    }
-    // a price the stored tariff selection needs and nobody entered: the sums leave it out
-    if !report.partial.is_empty() {
-        let items = report
-            .partial
-            .iter()
-            .map(|m| {
-                let key = match m.part {
-                    Part::Energy => "energy.partial_energy",
-                    // the text names the price itself, a grid price or a levy alike
-                    Part::Grid | Part::Levy => "energy.partial_grid",
-                };
-                let date = zurich::parse_date(&m.valid_from).map(date_text).unwrap_or_else(|| m.valid_from.clone());
-                let name = name_caption(&m.name).unwrap_or_else(|| m.name.clone());
-                view! { <li data-missing=m.name.clone()>{tf(key, &[("name", name), ("date", date)])}</li> }
-            })
-            .collect_view();
-        notices.push(
-            view! {
-                <div class="message warning" data-energy="partial">
-                    <p>{t("energy.costs_partial")} " " <a href=settings_href()>{t("energy.open_settings")}</a></p>
-                    <ul>{items}</ul>
-                </div>
-            }
-            .into_any(),
-        );
-    }
-    // time before the first tariff period is priced with that period's prices
-    if let Some(from) = &report.assumed_from {
+    let total_unpriced = total.untariffed_kwh > 0.0 || total.projected_untariffed_kwh > 0.0;
+    let (action, label) = if !report.tariffs {
+        ("no_tariff", "energy.setup_tariff")
+    } else if !report.partial.is_empty() || total_unpriced {
+        ("edit_tariff", "energy.complete_prices")
+    } else if report.vat_unchecked {
+        ("edit_tariff", "energy.check_vat")
+    } else {
+        ("edit_tariff", "energy.open_settings")
+    };
+    let missing_prices = (!report.partial.is_empty()).then(|| {
+        let items = report.partial.iter().map(|m| {
+            let key = match m.part {
+                Part::Energy => "energy.partial_energy",
+                Part::Grid | Part::Levy => "energy.partial_grid",
+            };
+            let date = zurich::parse_date(&m.valid_from).map(date_text).unwrap_or_else(|| m.valid_from.clone());
+            let name = name_caption(&m.name).unwrap_or_else(|| m.name.clone());
+            view! { <li data-missing=m.name.clone()>{tf(key, &[("name", name), ("date", date)])}</li> }
+        }).collect_view();
+        view! { <div data-energy="partial"><p>{t("energy.missing_prices")}</p><ul>{items}</ul></div> }
+    });
+    let assumed = report.assumed_from.as_ref().map(|from| {
         let date = zurich::parse_date(from).map(date_text).unwrap_or_else(|| from.clone());
-        notices.push(
-            view! {
-                <p class="message warning" data-energy="tariff_assumed">
-                    {tf("energy.tariff_assumed", &[("date", date)])} " " <a href=settings_href()>{t("energy.open_settings")}</a>
-                </p>
-            }
-            .into_any(),
-        );
-    }
-    if total.projected_untariffed_kwh > 0.0 {
-        notices.push(
-            view! {
-                <p class="message warning" data-energy="untariffed_projected">
-                    {tf("energy.untariffed_projected", &[("kwh", number(total.projected_untariffed_kwh, 1))])} " "
-                    <a href=settings_href()>{t("energy.open_settings")}</a>
-                </p>
-            }
-            .into_any(),
-        );
-    }
-    if total.seconds <= 0 && total.forecast_seconds > 0 {
-        notices.push(view! { <p class="message info" data-energy="future">{t("energy.future_projected")}</p> }.into_any());
-    } else if total.seconds <= 0 {
-        notices.push(view! { <p class="message info" data-energy="future">{t("energy.future")}</p> }.into_any());
-    } else if total.covered <= 0 && report.projection.share > 0.0 {
-        notices.push(view! { <p class="message info" data-energy="all_projected">{t("energy.all_projected")}</p> }.into_any());
-    } else if total.covered <= 0 {
-        notices.push(view! { <p class="message info" data-energy="empty">{t("energy.no_data")}</p> }.into_any());
-    } else if total.covered < total.seconds {
-        let share = percent(total.covered as f64, total.seconds as f64);
-        notices.push(view! { <p class="message warning" data-energy="gaps">{tf("energy.gaps", &[("share", share)])}</p> }.into_any());
-    }
-    if total.untariffed_kwh > 0.0 {
-        notices.push(view! { <p class="message warning" data-energy="untariffed">{tf("energy.untariffed", &[("kwh", number(total.untariffed_kwh, 1))])}</p> }.into_any());
-    }
-    for (code, hours) in &report.heater_hours_without_power {
-        let text = tf("energy.heater_without_power", &[("name", consumer_label(code)), ("hours", number(*hours, 1))]);
-        notices.push(view! { <p class="message warning" data-energy="heater">{text}" "{heater_settings_link()}</p> }.into_any());
-    }
-    if recalculating {
-        notices.push(view! { <p class="message info" data-energy="recalculating">{t("energy.recalculating")}</p> }.into_any());
-    }
+        view! { <p data-energy="tariff_assumed">{tf("energy.tariff_assumed", &[("date", date)])}</p> }
+    });
+    let projection_only = total.covered <= 0 && (total.projected_seconds > 0 || total.forecast_seconds > 0);
+    let empty = total.covered <= 0 && !projection_only;
+    let heater_notice = (!report.heater_hours_without_power.is_empty()).then(|| {
+        let heaters = report.heater_hours_without_power.iter().map(|(code, hours)| {
+            view! { <li>{tf("energy.heater_hours", &[("name", consumer_label(code)), ("hours", number(*hours, 1))])}</li> }
+        }).collect_view();
+        view! { <div data-energy="heater"><ul>{heaters}</ul>{heater_settings_link()}</div> }
+    });
 
     let share = |part: f64, whole: f64| if whole.abs() > 1e-9 { percent(part, whole) } else { String::new() };
     // a sum that leaves out a price nobody entered says so beside the amount
@@ -565,8 +496,8 @@ fn ReportView(report: Report, recalculating: bool) -> impl IntoView {
             }
         };
         let name = consumer_label(c.code());
-        let heading = if c.circuit().is_some() {
-            crate::energy_history::history_link(name).into_any()
+        let heading = if let Some(unit) = c.circuit() {
+            crate::energy_history::history_link(name, unit, total.start, total.start + total.seconds).into_any()
         } else {
             name.into_any()
         };
@@ -612,48 +543,21 @@ fn ReportView(report: Report, recalculating: bool) -> impl IntoView {
         Step::Month => "month",
         Step::Year => "year",
     }));
-    let coverage = if total.seconds > 0 { percent(total.covered as f64, total.seconds as f64) } else { percent(0.0, 1.0) };
-    let projection = &report.projection;
-    let projected_share = percent(projection.share, 1.0);
-    // the time after now up to the end of the range, whose energy is projected
-    let forecast = (total.forecast_seconds > 0).then(|| {
-        view! { <p data-energy="forecast">{tf("energy.coverage_forecast", &[("hours", number(total.forecast_seconds as f64 / 3600.0, 1))])}</p> }
+    let tariff_details = (report.tariffs && (assumed.is_some() || missing_prices.is_some() || report.vat_unchecked)).then(|| view! {
+        <details class="energy-tariff-details" data-energy="tariff_details">
+            <summary>{t("energy.tariff_details")}</summary>
+            {assumed}{missing_prices}
+            {report.vat_unchecked.then(|| view! { <p data-energy="vat_unchecked">{t("energy.vat_unchecked")}</p> })}
+        </details>
     });
-    // how each consumer is projected, and how sure the sum is: only where time is projected
-    let estimate = (projection.share > 0.0 || total.forecast_seconds > 0).then(|| {
-        let methods = report
-            .consumers
-            .iter()
-            .filter(|c| **c != Consumer::Other)
-            .filter_map(|c| projection.methods.get(c.code()).map(|m| (c.code(), method_code(m))))
-            .map(|(code, method)| {
-                view! {
-                    <dt>{consumer_label(code)}</dt>
-                    <dd data-consumer=code data-method=method.clone()>{t(&format!("energy.projection_{method}"))}</dd>
-                }
-            })
-            .collect_view();
-        let range_kwh = projection
-            .range_kwh
-            .map(|[low, high]| view! { <p data-energy="range_kwh">{tf("energy.projection_range_kwh", &[("low", number(low, 1)), ("high", number(high, 1))])}</p> });
-        let range_chf = projection
-            .range_chf
-            .map(|[low, high]| view! { <p data-energy="range_chf">{tf("energy.projection_range_chf", &[("low", number(low, 2)), ("high", number(high, 2))])}</p> });
-        let normals = (projection.normals_share > 0.0)
-            .then(|| view! { <p data-energy="normals">{tf("energy.projection_normals", &[("share", percent(projection.normals_share, 1.0))])}</p> });
-        view! {
-            <p>{t("energy.projection_methods")}</p>
-            <dl data-energy="methods">{methods}</dl>
-            {range_kwh}
-            {range_chf}
-            {normals}
-        }
-    });
-    // the hours after now, the methods, the estimate ranges and the climate normals stand in «Mehr dazu»
-    let projection_details = (forecast.is_some() || estimate.is_some()).then(|| view! { <div class="energy-projection" data-energy="projection">{forecast}{estimate}</div> });
-    // The consumer table is followed by one coverage line and the notices with their links.
     view! {
         {summary}
+        <p><a data-energy=action href=settings_href()>{t(label)}</a></p>
+        {tariff_details}
+        {projection_only.then(|| view! { <small data-energy="all_projected">{t("energy.projection")}</small> })}
+        {empty.then(|| view! { <p data-energy="empty">{t("energy.no_data")}</p> })}
+        {heater_notice}
+        {recalculating.then(|| view! { <p role="status" data-energy="recalculating">{t("energy.recalculating")}</p> })}
         <details class="energy-breakdown"><summary>{t("energy.period_details")}</summary><div class="scroll">
             <table class="energy-source-amounts energy-grid" data-range=format!("{} {}", report.from, report.to)>
                 <caption>{t("energy.period_details")}</caption>
@@ -680,7 +584,6 @@ fn ReportView(report: Report, recalculating: bool) -> impl IntoView {
         {pump_note}
         {(total.shared_kwh > 0.0 || total.shared_projected_kwh > 0.0 || total.shared_chf != 0.0 || total.shared_projected_chf != 0.0).then(|| view! {
             <div class="message info" data-energy="circuit_bounds">
-                {(!has_circuits).then(|| view! { <p>{t("energy.circuit_history_no_units")}</p> })}
                 {(total.shared_kwh > 0.0 || total.shared_chf != 0.0).then(|| view! {
                     <p>{tf("energy.circuit_joint_recorded", &[("value", number(total.shared_kwh, 1)), ("cost", number(total.shared_chf, 2))])}
                         {partial.then(|| view! { " " <span class="partial">{t("energy.partial_short")}</span> })}</p>
@@ -689,39 +592,13 @@ fn ReportView(report: Report, recalculating: bool) -> impl IntoView {
                     <p>{tf("energy.circuit_joint_projected", &[("value", number(total.shared_projected_kwh, 1)), ("cost", number(total.shared_projected_chf, 2))])}
                         {partial.then(|| view! { " " <span class="partial">{t("energy.partial_short")}</span> })}</p>
                 })}
-                {has_circuits.then(|| view! {
-                    <p>{crate::energy_history::history_link(t("energy.circuit_bounds_link"))}</p>
-                })}
             </div>
         })}
         </details>
-        <div
-            class="energy-coverage"
-            data-covered=total.covered.to_string()
-            data-seconds=total.seconds.to_string()
-            data-projected=total.projected_seconds.to_string()
-            data-forecast=total.forecast_seconds.to_string()
-        >
-            <p>{tf("energy.coverage", &[("share", coverage), ("projected", projected_share)])}</p>
-        </div>
-        {notices}
-        {circuit_history}
         <div class="grid">
             <StackedBarChart title=report_chart_title(true, &per) unit=t("energy.unit_chf") labels=labels.clone() stacks=money decimals=2 empty=report_chart_empty(&report) total=t("energy.total") />
             <StackedBarChart title=report_chart_title(false, &per) unit=t("energy.unit_kwh") labels=labels stacks=energy decimals=1 empty=report_chart_empty(&report) total=t("energy.total") />
         </div>
-        <section class="energy-method" aria-labelledby="energy-method">
-            <h2 id="energy-method">{t("energy.method_title")}</h2>
-            <div data-energy="method_summary">{text_blocks(&t("energy.method_summary"))}</div>
-            <details data-energy="method_more">
-                <summary>{t("energy.method_more")}</summary>
-                {text_blocks(&t("energy.method_power"))}
-                {text_blocks(&t("energy.method_assignment"))}
-                {text_blocks(&t("energy.method_projection"))}
-                {text_blocks(&t("energy.method_tariff"))}
-                {projection_details}
-            </details>
-        </section>
     }
 }
 
@@ -911,7 +788,6 @@ pub fn EnergyPage() -> impl IntoView {
                 <div class="energy-picker">{picker}{stepper}</div>
             </div>
             {body}
-            <p><a href=settings_href()>{move || t("energy.open_settings")}</a></p>
         </section>
     }
 }
@@ -934,15 +810,16 @@ fn number_text(value: f64) -> String {
 
 /// A line of the form (`FormRow`): its label with its help, its control and the unit of its value.
 /// `label` names the text `energy.field_<label>`, whose unit in brackets stands beside the control,
-/// and the help `help.energy.field_<label>`.
+/// and any available help text `help.energy.field_<label>`.
 fn field(path: &str, label: &'static str, control: impl FnOnce(String) -> AnyView) -> AnyView {
     let id = control_id(path);
     let key = format!("energy.field_{label}");
     let help = format!("help.energy.field_{label}");
+    let help = i18n::table(i18n::Lang::De).contains_key(&help).then_some(help);
     let name = Signal::derive(move || t(&key));
     let control = control(id.clone());
     view! {
-        <FormRow label=name control=id field=path.to_owned() help=move || view! { <Help text_key=help.clone() name=name /> }>
+        <FormRow label=name control=id field=path.to_owned() help=move || help.clone().map(|key| view! { <Help text_key=key name=name /> })>
             {control}
         </FormRow>
     }
@@ -1376,7 +1253,7 @@ fn period_form(index: usize, period: &TariffPeriod, editable: bool, draft: RwSig
                 let days_name = Signal::derive(|| t("energy.field_days"));
                 view! {
                     <div class="energy-row" data-window=(i + 1).to_string()>
-                        <FormRow label=days_name field=format!("{at}/days") help=move || view! { <Help text_key="help.energy.field_days".to_owned() name=days_name /> }>
+                        <FormRow label=days_name field=format!("{at}/days")>
                             {days}
                         </FormRow>
                         {field(&format!("{at}/from"), "from", |id| time_control(id, w.from.clone(), editable, move |v| edit(Box::new(move |p| if let Some(w) = p.high_windows.get_mut(i) { w.from = v.clone() }))))}

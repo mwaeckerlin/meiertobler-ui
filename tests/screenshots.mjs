@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { run, compose, upBase, waitFor, session, buildImages, browserEnvironment, failure, stopStatus } from './stack.mjs'
+import { captureCompressorCharts } from './compressor-screenshot.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const review = process.argv.includes('--review')
@@ -117,7 +118,8 @@ async function shootArea (page, name, targets) {
   const top = Math.min(...boxes.map((b) => b.y))
   const right = Math.max(...boxes.map((b) => b.x + b.width))
   const bottom = Math.max(...boxes.map((b) => b.y + b.height))
-  await capture(page, name, { clip: { x: left, y: top, width: right - left, height: bottom - top } })
+  const scroll = await page.evaluate(() => ({ x: scrollX, y: scrollY }))
+  await capture(page, name, { fullPage: true, clip: { x: left + scroll.x, y: top + scroll.y, width: right - left, height: bottom - top } })
 }
 
 /** build/screenshots/REVISION.txt: the source state the screenshots show. */
@@ -146,12 +148,107 @@ async function signIn (page, url, username, password) {
 
 /** Waits until the overview has read every card and drawn its graphs from the history, and the status of the header is in order. */
 async function overviewReady (page) {
-  await page.locator('.source[data-recorder="active"]').waitFor()
+  await page.locator('.overview fieldset.range').waitFor()
   await page.locator('section.board .slot').first().waitFor({ timeout: 60_000 })
   await waitFor('cards', async () => (await page.locator('.slot .card[data-state="loading"]').count()) === 0, 60)
+  await expect(page.locator('.board').getByRole('img', { name: /wird gelesen/i })).toHaveCount(0, { timeout: 60_000 })
+  await expect(page.locator('[data-card="chart:circuit:1/1"]').getByRole('heading')).toHaveText('50 FBH Haus: Vorlauf, Rücklauf, Sollwerte und Grenzen')
   await page.locator('figure.chart svg path.series[d*="L"]').first().waitFor({ timeout: 60_000 })
   await page.locator('header.top .status[data-state="ok"]').waitFor({ timeout: 60_000 })
   await page.evaluate(() => document.fonts.ready)
+}
+
+/** Verify the visible tile surfaces, including the controls below a value while editing. */
+async function dashboardGeometry (page) {
+  const geometry = await page.locator('.plot-grid[data-row="dashboard"]').evaluate(board => {
+    const slots = Array.from(board.querySelectorAll(':scope > .slot')).map(slot => {
+      const surface = slot.querySelector('.card, figure.chart')
+      const rect = surface.getBoundingClientRect()
+      const bottom = Math.max(rect.bottom, slot.querySelector('.edit')?.getBoundingClientRect().bottom ?? rect.bottom)
+      return { key: slot.dataset.card, x: rect.left, y: rect.top, w: rect.width, h: rect.height, bottom }
+    })
+    const overlaps = []
+    for (const [i, a] of slots.entries()) for (const b of slots.slice(i + 1)) {
+      if (Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.y, b.y) > 1) {
+        overlaps.push([a.key, b.key])
+      }
+    }
+    const examples = slots.filter(s => ['outdoor', 'circuit:1/1', 'chart:circuit:1/1'].includes(s.key))
+      .map(s => `${s.key}=${Math.round(s.w)}×${Math.round(s.h)}`)
+    const readingWidth = Math.min(...slots.filter(s => !s.key.startsWith('chart:') && !s.key.startsWith('custom:')).map(s => s.w))
+    const chartWidth = Math.min(...slots.filter(s => s.key.startsWith('chart:') || s.key.startsWith('custom:')).map(s => s.w))
+    return { width: window.innerWidth, editing: board.closest('.board').dataset.editing, examples, overlaps, readingWidth, chartWidth }
+  })
+  console.log(`Dashboard ${geometry.width}px, editing=${geometry.editing}: ${geometry.examples.join(', ')}`)
+  expect(geometry.overlaps, 'adjacent tile surfaces and their editing controls do not overlap').toEqual([])
+  if (geometry.width === 1720) {
+    expect(geometry.readingWidth, 'every reading on the large dashboard has room for its name and value').toBeGreaterThanOrEqual(309)
+    expect(geometry.chartWidth, 'every large dashboard chart has the requested plot width').toBeGreaterThanOrEqual(650)
+  }
+}
+
+/** A returning user's compact value cards, first during a device read and then with the completed readings. */
+async function largeDashboard (browser, app, state) {
+  const viewport = { width: 1720, height: 1440 }
+  const profile = await browser.newContext({ viewport, locale: 'de-CH' })
+  const customer = await browser.newContext({ viewport, locale: 'de-CH' })
+  let resume
+  const waiting = new Promise(resolve => { resume = resolve })
+  try {
+    await signIn(await profile.newPage(), app, state.username, state.password)
+    const session = await (await profile.request.get(`${app}/api/session`)).json()
+    const headers = { 'x-csrf-token': session.csrf }
+    const original = await (await profile.request.get(`${app}/api/view`)).json()
+    const compact = ['pump:1007/1', 'circuit:1/1', 'circuit:1/2', 'grid']
+    const layout = {
+      ...original.layout, version: 3, chosen: true,
+      size: Object.fromEntries(compact.map(key => [key, 'small'])),
+      order: { dashboard: ['outdoor', 'hot_water', 'cost', ...compact] },
+      circuits: {
+        '1/1': { name: 'Schwimmbad im Nebengebäude', role: 'pool' },
+        '1/2': { name: 'Fussbodenheizung im Wohngebäude', role: 'building' }
+      },
+      unit_names: { '1007/1': 'Wärmepumpe im Technikraum' }
+    }
+    const save = data => profile.request.post(`${app}/api/view`, { headers, data })
+    expect((await save({ level: 'standard', layout })).ok()).toBe(true)
+    try {
+      const page = await customer.newPage()
+      await page.route(/\/api\/units\/1\/2\/datapoints\/1001$/, async route => {
+        await waiting
+        await route.continue()
+      })
+      await signIn(page, app, state.username, state.password)
+      const pool = page.locator('[data-card="circuit:1/1"]')
+      const building = page.locator('[data-card="circuit:1/2"]')
+      await expect(pool.getByRole('heading')).toHaveText(layout.circuits['1/1'].name)
+      await expect(building.getByRole('heading')).toHaveText(layout.circuits['1/2'].name)
+      await expect(pool.locator('dd').first()).toContainText(/\d[.,]\d+\s*°C/)
+      await expect(building.locator('.card')).toHaveAttribute('data-state', 'loading')
+      await expect(building.getByRole('img', { name: /wird gelesen/i }).first()).toHaveText('…')
+      await page.locator('[data-card="chart:outdoor"] svg path.series[d*="L"]').first().waitFor({ timeout: 60_000 })
+      const out = path.join(root, 'build', 'screenshots')
+      mkdirSync(out, { recursive: true })
+      await dashboardGeometry(page)
+      await page.screenshot({ path: path.join(out, 'dashboard-1720-loading.png'), animations: 'disabled' })
+      resume()
+      await expect(page.locator('.board .card[data-state="loading"]')).toHaveCount(0, { timeout: 60_000 })
+      await expect(page.locator('.board').getByRole('img', { name: /wird gelesen/i })).toHaveCount(0, { timeout: 60_000 })
+      await dashboardGeometry(page)
+      const extremes = page.locator('[data-card="outdoor"] .temperature-range dl > div')
+      await expect(extremes).toHaveCount(2)
+      const gap = await extremes.evaluateAll(([low, high]) => high.getBoundingClientRect().left - low.getBoundingClientRect().right)
+      expect(gap, 'minimum and maximum outdoor temperatures have visible space between them').toBeGreaterThan(0)
+      console.log(`Dashboard 1720px: distance between minimum and maximum = ${gap}px`)
+      await page.screenshot({ path: path.join(out, 'dashboard-1720.png'), animations: 'disabled' })
+    } finally {
+      resume()
+      expect((await save({ level: original.level ?? 'standard', layout: original.layout ?? {} })).ok()).toBe(true)
+    }
+  } finally {
+    await customer.close()
+    await profile.close()
+  }
 }
 
 /** The energy views use the review's flat tariff and the same three-day history as the other README images. */
@@ -261,10 +358,12 @@ try {
   } else {
   const browser = await chromium.launch()
   try {
+    await largeDashboard(browser, app, state)
     const desktop = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'de-CH', colorScheme: 'light', deviceScaleFactor: 1 })
     const page = await desktop.newPage()
     await signIn(page, app, state.username, state.password)
     await overviewReady(page)
+    await dashboardGeometry(page)
     await shoot(page, 'overview')
     const chart = (title) => page.locator('figure.chart').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
     const circuit = page.locator('[data-card="chart:circuit:1/1"] figure.line-chart')
@@ -279,7 +378,7 @@ try {
     await circuit.locator('[data-chart-menu]').click()
     const popup = circuit.locator('.chart-options .popover')
     await expect(popup.getByRole('switch').first()).toBeVisible()
-    await shootArea(page, 'chart-settings', [circuit, popup])
+    await shoot(page, 'chart-settings', popup)
     // Illustrate the two measured water temperatures in the manual.
     const measured = new Set(['1/1/1001', '1/1/1002'])
     const choices = await popup.locator('label[data-series] input').evaluateAll(inputs =>
@@ -294,13 +393,25 @@ try {
     await circuit.locator('[data-chart-menu]').click()
     for (const { key, checked } of changed) await control(key).setChecked(checked)
     await page.keyboard.press('Escape')
-    await page.locator('[data-board-action="add"]').click()
-    const customChart = page.locator('dialog.chart-editor[open]')
-    await customChart.getByRole('searchbox').fill('Vorlauftemperatur')
-    await customChart.getByRole('checkbox').first().check()
-    await expect(customChart.getByRole('button', { name: 'Grafik hinzufügen' })).toBeEnabled()
-    await shoot(page, 'overview-customize', customChart)
-    await customChart.getByRole('button', { name: 'Schliessen' }).click()
+    await page.locator('button.customize').click()
+    const slots = page.locator('.board-cards[data-row="dashboard"] > .slot')
+    const key = 'chart:circuit:1/1'
+    const grip = page.locator(`.board-cards[data-row="dashboard"] > .slot[data-card="${key}"] > [data-chart-grip]`)
+    const original = await slots.evaluateAll(items => items.map(item => item.dataset.card))
+    const position = original.indexOf(key)
+    expect(position).toBeGreaterThan(1)
+    for (let i = position; i > 1; --i) {
+      await grip.press('ArrowLeft')
+      await expect(slots.nth(i - 1)).toHaveAttribute('data-card', key)
+    }
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await dashboardGeometry(page)
+    await shoot(page, 'overview-customize')
+    for (let i = 1; i < position; ++i) {
+      await grip.press('ArrowRight')
+      await expect(slots.nth(i + 1)).toHaveAttribute('data-card', key)
+    }
+    await page.locator('.edit-bar').getByRole('button', { name: 'Fertig' }).click()
     await page.goto(`${app}/system#export`)
     const exportSection = page.locator('section.export')
     await exportSection.locator('[data-export-choice="current"]').check()
@@ -331,9 +442,7 @@ try {
     await page.getByRole('button', { name: '7 Tage' }).click()
     await page.locator('.source').filter({ hasText: 'Mittelwerte' }).waitFor()
     await chart('Laufstunden pro Tag').locator('path.fill').nth(1).waitFor()
-    // the row «Verdichter» of the overview: its heading and its cards
-    await page.locator('h2#row-compressor').scrollIntoViewIfNeeded()
-    await shootArea(page, 'compressor', [page.locator('h2#row-compressor'), page.locator('.board-cards[data-row="compressor"]')])
+    await captureCompressorCharts(page, targets => shootArea(page, 'compressor', targets))
 
     await page.goto(`${app}/unit/1/1`)
     await page.locator('tr[data-datapoint="5201"] .reading').waitFor()
@@ -365,7 +474,7 @@ try {
       return false
     }, 120)
     // the navigation lists the parts once the discovery of the newly loaded page has answered; the group «Anlagenteile» holds them closed
-    const navigation = () => page.getByRole('navigation', { includeHidden: true }).getByRole('link', { name: 'Heiz-/Kühlkreis 50', includeHidden: true }).waitFor({ state: 'attached', timeout: 60_000 })
+    const navigation = () => page.locator('header.top nav a[href$="/unit/1/1"]').waitFor({ state: 'attached', timeout: 60_000 })
     await navigation()
     await page.locator('header.top .status[data-state="ok"]').waitFor()
     await shoot(page, 'changes')
@@ -403,7 +512,36 @@ try {
     const small = await phone.newPage()
     await signIn(small, app, state.username, state.password)
     await overviewReady(small)
+    const account = small.locator('header.top .account-button')
+    const chooseLevel = async level => {
+      await account.click()
+      const option = small.locator(`.account-panel input[name="level-menu"][value="${level}"]`)
+      await option.check()
+      await expect(option).toBeChecked()
+      await small.keyboard.press('Escape')
+      await expect(account).toHaveAttribute('aria-expanded', 'false')
+    }
+    await chooseLevel('beginner')
+    await small.locator('.page-head button.customize').click()
+    const editor = small.locator('.edit-bar')
+    const reset = editor.getByRole('button', { name: 'Standard wiederherstellen' })
+    if (await reset.isEnabled()) {
+      await reset.click()
+      await editor.getByRole('alertdialog').getByRole('button', { name: 'Ersetzen' }).click()
+    }
+    await editor.getByRole('button', { name: 'Fertig' }).click()
+    const readings = small.locator('.board-cards[data-row="dashboard"] > .slot')
+    for (const [index, key] of ['outdoor', 'circuit:1/1', 'circuit:1/2', 'hot_water'].entries()) {
+      await expect(readings.nth(index)).toHaveAttribute('data-card', key)
+    }
+    await expect(small.locator('[data-card="circuit:1/1"] .metric-pair').first().locator('dd')).toContainText('°C')
+    await expect(small.locator('[data-card="chart:circuit:1/2"] li[data-series="1/2/1001"]')).toBeVisible()
+    await dashboardGeometry(small)
     await shoot(small, 'phone')
+    await small.locator('.page-head button.customize').click()
+    await dashboardGeometry(small)
+    await small.locator('.edit-bar').getByRole('button', { name: 'Fertig' }).click()
+    await chooseLevel('standard')
     await small.goto(`${app}/system`)
     const phoneDownload = small.locator('section.system > h1 + section.export [data-export="download"]')
     await expect(phoneDownload).toBeDisabled()

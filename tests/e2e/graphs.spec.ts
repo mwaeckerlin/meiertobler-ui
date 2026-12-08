@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
-import { base, card, cardRows, chooseLanguage, csrf, loggedIn, openChartMenu, openChartTable, openPage, postgresSql as sql, overviewReady, reset, type Variant } from './stack'
+import { base, card, cardRows, chooseLanguage, csrf, fake, loggedIn, openChartMenu, openChartTable, openPage, postgresSql as sql, overviewReady, reset, type Variant } from './stack'
 // @ts-expect-error the stack module is plain JavaScript
 import { compose, stackState, waitFor } from '../stack.mjs'
 
@@ -52,10 +52,10 @@ test('F7 switching recorder cadence keeps temperature peaks connected and draws 
     // The service loads historical recorder intervals on startup.
     await restart()
     await loggedIn(page, 'postgres')
-    await expect(page.locator('.source[data-recorder="active"]')).toHaveText('Aufgezeichneter Verlauf mit einzelnen Messwerten.')
     const figure = chart(page, 'Aussen und Wärmepumpe')
     const line = figure.locator('path.series[data-series="controller/1115"]')
     await expect(line).toBeAttached()
+    await expect(page.locator('.overview .page-head .source')).toHaveCount(0)
     await figure.scrollIntoViewIfNeeded()
     const screenshot = testInfo.outputPath('recorder-cadence.png')
     await figure.screenshot({ path: screenshot, animations: 'disabled' })
@@ -131,16 +131,16 @@ async function readableCharts (page: Page, minimum = 3): Promise<void> {
 
 async function commonCharts (page: Page): Promise<void> {
   await hasLine(page, 'Aussen und Wärmepumpe')
-  await hasLine(page, 'Heiz-/Kühlkreis 50: Vorlauf, Rücklauf, Sollwerte und Grenzen')
+  await hasLine(page, '50 FBH Haus: Vorlauf, Rücklauf, Sollwerte und Grenzen')
   await hasLine(page, 'Warmwasser')
-  await hasLine(page, 'Elektrische Leistung und Heizleistung')
-  await expect(chart(page, 'Elektrische Leistung und Heizleistung')).toContainText('ganzen Kilowatt')
-  await hasLine(page, 'Leistungszahl')
+  await hasLine(page, 'Stromverbrauch und Heizleistung')
+  await expect(chart(page, 'Stromverbrauch und Heizleistung')).toContainText('ganzen Kilowatt')
+  await hasLine(page, 'Effizienz der Wärmepumpe')
   await expect(chart(page, 'Laufstunden pro Tag').locator('path.fill')).toHaveCount(1)
   await expect(chart(page, 'Schaltungen pro Tag').locator('path.fill')).toHaveCount(1)
-  await expect(chart(page, 'Heiz-/Kühlkreis 50: Vorlauf in Abhängigkeit von der Aussentemperatur').locator('circle.dot').first()).toBeVisible()
+  await expect(chart(page, '50 FBH Haus: Vorlauf in Abhängigkeit von der Aussentemperatur').locator('circle.dot').first()).toBeVisible()
   // the heating curve names its limits with their values, in the drawing or below it
-  const curve = chart(page, 'Heiz-/Kühlkreis 50: Vorlauf in Abhängigkeit von der Aussentemperatur')
+  const curve = chart(page, '50 FBH Haus: Vorlauf in Abhängigkeit von der Aussentemperatur')
   for (const name of ['Vorlauf Max.', 'Vorlauf Min. normal', 'Vorlauf Min. reduziert']) {
     const listed = curve.locator('.chart-ends li').filter({ hasText: name })
     const outside = curve.locator('p.facts[data-facts="outside"]').filter({ hasText: name })
@@ -160,10 +160,21 @@ async function commonCharts (page: Page): Promise<void> {
     expect(counts.table).toBeGreaterThanOrEqual(8)
     expect(counts.drawn + counts.folded, `rows of bars and folded rows: ${JSON.stringify(counts)}`).toBe(counts.table)
   }).toPass({ timeout: 30_000 })
-  // the device refuses 1106, so its row stays out; the states it answers have theirs
+  // Reset makes the simulator refuse 1106. A reading from an earlier session still belongs on the timeline.
   await expect(timeline).toContainText('EVU-Sperre Status')
   await expect(timeline).toContainText('Smart Grid Status')
-  await expect(timeline).not.toContainText('Betriebsart von SmartGuard')
+  const now = Math.floor(Date.now() / 1000)
+  const operatingHistory = await page.request.get(new URL('/api/history', page.url()).href, {
+    params: { series: 'controller/1106', from: now - 86_400, to: now + 1 }
+  })
+  expect(operatingHistory.ok()).toBeTruthy()
+  const operatingSamples = (await operatingHistory.json()).series['controller/1106'] ?? []
+  const operatingRow = timeline.locator('.chart-options .table tbody th', { hasText: 'Betriebsart von SmartGuard' })
+  if (operatingSamples.some((sample: { v: number | null }) => sample.v !== null)) {
+    await expect(operatingRow.first()).toBeAttached()
+  } else {
+    await expect(operatingRow).toHaveCount(0)
+  }
   // the disabled circuit 70 and the disabled cooling buffer have no series
   await expect(page.getByRole('heading', { name: 'Heiz-/Kühlkreis 70: Vorlauf, Rücklauf, Sollwerte und Grenzen' })).toHaveCount(0)
   await expect(chart(page, 'Speicher').locator('path.series[data-series="4/1/1001"]')).toHaveCount(0)
@@ -187,19 +198,68 @@ async function commonCharts (page: Page): Promise<void> {
   const outdoor = chart(page, 'Aussen und Wärmepumpe')
   await openChartTable(outdoor)
   await expect(outdoor.locator('.chart-options .table tbody tr').first()).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(outdoor.locator('.chart-options .popover')).toBeHidden()
+  await expect(outdoor.locator('[data-chart-menu]')).toBeFocused()
 }
+
+test('F7 F8 an unavailable controller mode appears on the timeline only after a recorded observation', async ({ page }) => {
+  const unit = 'controller', id = 1106
+  const now = Math.floor(Date.now() / 1000)
+  const before = Number(await sql(`SELECT t FROM generate_series(${now - 2 * 86400}, ${now - 9 * 86400}, -86400) AS t
+    WHERE NOT EXISTS (SELECT FROM history_raw WHERE series IN ('controller/2053','controller/1106')
+      AND history_raw.t BETWEEN t.t - 2 * 86400 AND t.t + 3600) ORDER BY t DESC LIMIT 1;`))
+  expect(before, 'an unused historical window in the isolated test database').toBeGreaterThan(0)
+  const referenceTime = before - 30
+  await sql(`INSERT INTO history_raw (series,t,v) VALUES ('controller/2053',${referenceTime},0);`)
+  const refused = async () => {
+    const answer = await page.request.get(`${base('postgres')}/api/units/controller/datapoints/1106`)
+    expect(await answer.json()).toMatchObject({ code: 'device_not_available', params: { status: 416 } })
+  }
+  const timeline = chart(page, 'Betriebszustände über die Zeit')
+  const mode = timeline.locator('.chart-options .table tbody th', { hasText: 'Betriebsart von SmartGuard' })
+  try {
+    await page.clock.setFixedTime(new Date(before * 1000))
+    await loggedIn(page, 'postgres')
+    await refused()
+    await expect(timeline.locator('.chart-options .table tbody th', { hasText: 'EVU-Sperre Status' }).first()).toBeAttached()
+    await expect(mode).toHaveCount(0)
+
+    const previous = await sql("SELECT t,v FROM history_raw WHERE series='controller/1106' AND v IS NOT NULL ORDER BY t DESC LIMIT 1;")
+    const [lastObservation, lastValue] = previous.split('|').map(Number)
+    const value = lastValue === 1 ? 2 : 1
+    const label = value === 1 ? 'Handbetrieb' : 'Notbetrieb'
+    await fake('values', 'POST', { unit, id, value })
+    await fake('status', 'POST', { unit, id })
+    const firstObservation = () => sql(`SELECT MIN(t) FROM history_raw
+      WHERE series='controller/1106' AND t > ${lastObservation} AND v=${value};`)
+    await expect.poll(firstObservation, { timeout: 60_000 }).toMatch(/^\d+$/)
+    const recordedAt = await firstObservation()
+    await fake('status', 'POST', { unit, id, status: 416 })
+    await refused()
+    await page.clock.setFixedTime(new Date())
+    await page.reload()
+    const bar = timeline.locator(`.timeline-row[data-row="Betriebsart von SmartGuard"] .bar[data-from="${recordedAt}"]`)
+    await expect(bar).toContainText(label)
+    const rows = timeline.locator('.chart-options .table tbody tr').filter({ has: page.locator('th', { hasText: 'Betriebsart von SmartGuard' }) })
+    await expect(rows.getByText(label, { exact: true }).first()).toBeAttached()
+  } finally {
+    await reset()
+    await sql(`DELETE FROM history_raw WHERE series='controller/2053' AND t=${referenceTime};`)
+  }
+})
 
 for (const variant of ['postgres', 'mariadb', 'mysql'] as Variant[]) {
   test(`F7 F8 graphs from the recorder history in ${variant}`, async ({ page }) => {
     await loggedIn(page, variant)
-    await expect(page.locator('.source[data-recorder="active"]')).toHaveText('Aufgezeichneter Verlauf mit einzelnen Messwerten.')
     await commonCharts(page)
+    await expect(page.locator('.overview .page-head .source')).toHaveCount(0)
     // no fault: the status of the header is in order, and the overview has no fault banner
     await expect(page.locator('header.top .status')).toHaveAttribute('data-state', 'ok')
     await expect(page.locator('section.message.alarm')).toHaveCount(0)
     await page.getByRole('button', { name: '7 Tage' }).click()
     await expect(page.getByRole('button', { name: '7 Tage' })).toHaveAttribute('aria-pressed', 'true')
-    await expect(page.locator('.source')).toHaveText('Aufgezeichneter Verlauf mit Mittelwerten über 15 Minuten.')
+    await expect(page.locator('.source')).toHaveText('15-Minuten-Mittelwerte')
   })
 }
 
@@ -467,6 +527,9 @@ test('F30 a reader can inspect the first, next and last measurement with the key
     for (const control of switches) await control.uncheck()
     await expect(figure.locator('.chart-no-series')).toHaveText(/Datenreihen/)
     await expect(figure.locator('svg.plot')).toHaveCount(0)
+    await figure.locator('button[data-chart-menu]').click()
+    await figure.getByRole('button', { name: 'Datenreihen auswählen' }).click()
+    await expect(switches[0]).toBeVisible()
     await switches[0].check()
     await expect(figure.locator('svg.plot')).toBeVisible()
   } finally {
@@ -771,15 +834,26 @@ async function checkEnergyChartLayout (page: Page, day: string): Promise<void> {
 
 test('F7 F9 graphs without recorder show the values since the page opened', async ({ page }) => {
   await loggedIn(page, 'live')
-  await expect(page.locator('.source[data-recorder="inactive"]')).toContainText('Ohne Aufzeichnung')
+  await expect(page.locator('.source[data-recorder="inactive"]')).toHaveText('Live seit Seitenaufruf')
   await expect(page.getByRole('button', { name: '7 Tage' })).toHaveCount(0)
   await commonCharts(page)
   const outdoor = card(page, 'outdoor').locator('article.card.figure')
-  await expect(outdoor.locator('h3')).toHaveText('Aussentemperatur IST')
+  await expect(outdoor.locator('h3')).toHaveText('Aussentemperatur')
   await expect(outdoor.locator('p.value')).toContainText('°C')
   const pump = card(page, 'pump:1007/1')
-  await expect(pump.locator('dt')).toHaveText(['Heizleistung Wärmepumpe', 'Elektrische Leistung Wärmepumpe', 'Leistungszahl'])
-  await expect.poll(async () => (await cardRows(pump)).find((r) => r.name === 'Leistungszahl')?.value).toMatch(/^\d+\.\d$/)
+  await expect(pump.locator('dt')).toHaveText(['Heizleistung', 'Stromverbrauch', 'Wärmeleistung pro kW Strom'])
+  await expect.poll(async () => (await cardRows(pump)).find((r) => r.name === 'Wärmeleistung pro kW Strom')?.value).toMatch(/^\d+\.\d$/)
+  for (const width of [1720, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 })
+    const edges = await pump.locator('.metric-number').evaluateAll(nodes => nodes.map(node => {
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      return range.getBoundingClientRect().right
+    }))
+    expect(edges).toHaveLength(3)
+    expect(Math.max(...edges) - Math.min(...edges)).toBeLessThanOrEqual(1)
+  }
+  await page.setViewportSize({ width: 1280, height: 900 })
   // 2053 arrives as a boolean, the form the interface expects: the value stands in the card «Stromnetz» without a note
   const grid = card(page, 'grid')
   await expect.poll(async () => (await cardRows(grid)).find((r) => r.name === 'EVU-Sperre Status')?.value).toBe('Deaktiviert')

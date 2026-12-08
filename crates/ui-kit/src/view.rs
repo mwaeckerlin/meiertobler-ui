@@ -75,7 +75,7 @@ impl Size {
 pub struct Layout {
     #[serde(default)]
     pub version: u32,
-    /// The order of the cards of a row, by row, where the user moved one.
+    /// Card order under `dashboard`. Older profiles contain a separate order for each default row.
     #[serde(default)]
     pub order: BTreeMap<String, Vec<String>>,
     #[serde(default)]
@@ -94,12 +94,15 @@ pub struct Layout {
     /// Recorded series replacing the original drawing of a chart.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub chart_series: BTreeMap<String, Vec<String>>,
-    /// A chart moved to a different group. `order` stores its position in that group.
+    /// Compatibility with chart assignments saved before all cards shared one grid.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub chart_groups: BTreeMap<String, String>,
     /// Names and uses of installation circuits in this user's view.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub circuits: BTreeMap<String, CircuitPreference>,
+    /// Personal names of the remaining devices, keyed by their installation address.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unit_names: BTreeMap<String, String>,
     /// The series switched off in a chart, by the key of the chart.
     #[serde(default)]
     pub series_off: BTreeMap<String, Vec<String>>,
@@ -141,7 +144,7 @@ pub struct CircuitPreference {
     pub role: CircuitRole,
 }
 
-pub const LAYOUT_VERSION: u32 = 2;
+pub const LAYOUT_VERSION: u32 = 3;
 
 #[cfg(test)]
 mod chart_layout_tests {
@@ -155,12 +158,34 @@ mod chart_layout_tests {
         layout.chart_groups.insert("custom:1".into(), "power".into());
         layout.titles.insert("custom:1".into(), "Vorlauf".into());
         layout.circuits.insert("1/1".into(), CircuitPreference { name: "Altbau".into(), role: CircuitRole::Building });
+        layout.unit_names.insert("3/1".into(), "Speicher West".into());
         layout.chart_series.insert("custom:1".into(), vec!["controller/1115".into(), "3/1/4191".into()]);
         let round_trip: Layout = serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
         assert_eq!(round_trip, layout);
         let reset = round_trip.reset();
         assert!(!reset.changed() && reset.chosen && reset.visits == 3);
         assert_eq!(reset.circuits["1/1"], layout.circuits["1/1"]);
+        assert_eq!(reset.unit_names["3/1"], "Speicher West");
+    }
+
+    #[test]
+    fn row_based_layouts_migrate_to_one_order_without_losing_filtered_cards() {
+        let mut layout: Layout = serde_json::from_value(serde_json::json!({
+            "version": 2, "chart_groups": {"custom:1": "power"},
+            "order": {"power": ["custom:1", "chart:power"], "now": ["hot_water", "outdoor"]}
+        })).unwrap();
+        let source = [
+            ("now", vec!["outdoor".into(), "hot_water".into()]),
+            ("power", vec!["chart:power".into()]), ("custom", vec!["custom:1".into()])
+        ];
+        let keys = ["outdoor", "hot_water", "chart:power", "custom:1"].map(String::from);
+        assert_eq!(layout.dashboard_card_order(&keys, &source), ["hot_water", "outdoor", "custom:1", "chart:power"]);
+        layout.set_dashboard_card_order(["custom:1", "hot_water", "outdoor"].map(String::from).to_vec());
+        assert!(layout.chart_groups.is_empty());
+        assert_eq!(layout.order.len(), 1);
+        let reloaded: Layout = serde_json::from_value(serde_json::to_value(&layout).unwrap()).unwrap();
+        assert_eq!(reloaded.dashboard_card_order(&keys, &source), ["custom:1", "hot_water", "outdoor", "chart:power"]);
+        assert_eq!(reloaded.reset().dashboard_card_order(&keys, &source), keys);
     }
 
     #[test]
@@ -191,6 +216,62 @@ mod chart_layout_tests {
 }
 
 impl Layout {
+    /// Place visible cards in the saved order. Version 1 and 2 profiles saved one order per row.
+    pub fn dashboard_card_order(&self, shown: &[String], default_rows: &[(&str, Vec<String>)]) -> Vec<String> {
+        let mut cards = shown.to_vec();
+        if let Some(order) = self.order.get("dashboard") {
+            let rank: BTreeMap<_, _> = order.iter().enumerate().map(|(i, card)| (card, i)).collect();
+            cards.sort_by_key(|key| rank.get(key).copied().unwrap_or(usize::MAX));
+        } else if !self.order.is_empty() || !self.chart_groups.is_empty() {
+            let mut ranks = BTreeMap::new();
+            for (row_index, (_, members)) in default_rows.iter().enumerate() {
+                for card in members {
+                    ranks.insert(card, row_index);
+                }
+            }
+            for (card, target) in &self.chart_groups {
+                if let Some(row_index) = default_rows.iter().position(|(row, _)| *row == target) {
+                    ranks.insert(card, row_index);
+                }
+            }
+            cards.sort_by_key(|key| {
+                let row_index = ranks.get(key).copied().unwrap_or(usize::MAX);
+                let position = default_rows.get(row_index).and_then(|(row, _)| self.order.get(*row))
+                    .and_then(|items| items.iter().position(|item| item == key)).unwrap_or(usize::MAX);
+                (row_index, position)
+            });
+        }
+        cards
+    }
+
+    /// Preserve saved positions of cards currently unavailable or hidden on this display level.
+    pub fn set_dashboard_card_order(&mut self, order: Vec<String>) {
+        let previously: Vec<_> = self.order.get("dashboard").cloned().unwrap_or_else(|| {
+            let mut keys = Vec::new();
+            for row in ["now", "temperatures", "rooms", "power", "compressor", "curve", "states", "custom"] {
+                if let Some(cards) = self.order.get(row) { keys.extend(cards.iter().cloned()); }
+            }
+            for card in self.chart_groups.keys() {
+                if !keys.contains(card) { keys.push(card.clone()); }
+            }
+            keys
+        });
+        let visible: std::collections::BTreeSet<_> = order.iter().collect();
+        let mut next = order.iter();
+        let mut merged = Vec::new();
+        for key in &previously {
+            if visible.contains(key) {
+                if let Some(replacement) = next.next() { merged.push(replacement.clone()); }
+            } else if !merged.contains(key) {
+                merged.push(key.clone());
+            }
+        }
+        merged.extend(next.cloned());
+        self.order.clear();
+        self.order.insert("dashboard".into(), merged);
+        self.chart_groups.clear();
+    }
+
     pub(crate) fn series_visible(&self, chart: &str, key: &str, default_off: bool) -> bool {
         let contains = |choices: &BTreeMap<String, Vec<String>>| choices.get(chart).is_some_and(|keys| keys.iter().any(|k| k == key));
         !contains(&self.series_off) && (!default_off || contains(&self.series_on))
@@ -222,7 +303,8 @@ impl Layout {
 
     /// The layout without the changes of the overview; the level, the visits and the choice stay.
     pub fn reset(&self) -> Layout {
-        Layout { version: LAYOUT_VERSION, visits: self.visits, chosen: self.chosen, circuits: self.circuits.clone(), ..Layout::default() }
+        Layout { version: LAYOUT_VERSION, visits: self.visits, chosen: self.chosen,
+            circuits: self.circuits.clone(), unit_names: self.unit_names.clone(), ..Layout::default() }
     }
 }
 

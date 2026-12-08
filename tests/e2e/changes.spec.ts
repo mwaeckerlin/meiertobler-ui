@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { accountMenu, base, chooseLevel, csrf, fake, loggedIn, navigation, openPage, reset, saveSettings, settingField, settingsActions, username, writeValue } from './stack'
+import { accountMenu, base, chooseLevel, csrf, fake, loggedIn, navigation, openMenu, openPage, reset, saveSettings, settingField, settingsActions, username, writeValue, type Level } from './stack'
 import { helpBlocks, helpParts } from './help'
 
 test.beforeEach(async () => { await reset() })
@@ -56,6 +56,9 @@ test('F20 the navigation opens Settings on the first click while device and reco
 
 test('F20 users reach Settings from System through the navigation or account menu at every level on phone and desktop', async ({ page }) => {
   await loggedIn(page, 'postgres')
+  const profile = await page.request.get(`${base('postgres')}/api/view`)
+  expect(profile.ok()).toBe(true)
+  const { level } = await profile.json() as { level: Level | null }
   try {
     for (const width of [390, 1280]) {
       await page.setViewportSize({ width, height: 844 })
@@ -75,7 +78,7 @@ test('F20 users reach Settings from System through the navigation or account men
       }
     }
   } finally {
-    await chooseLevel(page, 'expert')
+    await chooseLevel(page, level ?? 'standard')
   }
 })
 
@@ -220,15 +223,17 @@ test('F20 F33 the settings page saves every changed setting with one Save, refus
   await saveSettings(page)
   await expect(idle.locator('[data-field="source"]')).toHaveText('Vorgabe')
   await expect(retention.locator('[data-field="source"]')).toHaveText('Vorgabe')
-  // Narrow the real window as navigation starts, after the desktop links were visible.
+  // Start from the visible System link, whether the desktop header displays tabs or a menu.
   await page.setViewportSize({ width: 1440, height: 900 })
-  const desktopHeader = page.locator('header.top[data-layout="wide"]')
-  await expect(desktopHeader).toBeVisible()
-  await page.addLocatorHandler(desktopHeader, async () => {
-    await page.setViewportSize({ width: 900, height: 900 })
+  await openMenu(page)
+  const systemLink = navigation(page).getByRole('link', { name: 'System', exact: true })
+  await expect(systemLink).toBeVisible()
+  await page.addLocatorHandler(systemLink, async () => {
+    await page.setViewportSize({ width: 390, height: 844 })
     await expect(page.locator('header.top .menu-button')).toBeVisible()
-  }, { times: 1 })
+  }, { times: 1, noWaitAfter: true })
   await openPage(page, 'System')
+  await expect(page).toHaveURL(/\/system$/)
   await expect(page.locator('header.top .menu-button')).toBeVisible()
   await expect(page.locator('section.recorder')).toContainText('5 Sekunden')
 

@@ -6,7 +6,7 @@ test.beforeEach(async () => { await reset() })
 
 /** The unit pages are in the DOM once the discovery of the parts has answered; the group «Anlagenteile» holds them closed. */
 const partsKnown = async (page: Page): Promise<void> => {
-  await expect(page.getByRole('navigation', { includeHidden: true }).getByRole('link', { name: 'Heiz-/Kühlkreis 50', includeHidden: true })).toBeAttached()
+  await expect(page.locator('header.top nav a[href$="/unit/1/1"]')).toBeAttached()
 }
 
 test('F2 F17 F27 login with the SmartGuard login opens the overview', async ({ page }) => {

@@ -1,5 +1,6 @@
-//! Installation names and personal display choices for the heating and cooling circuits.
+//! Personal names of installation units and display choices for the heating and cooling circuits.
 
+use crate::format::{default_unit_name, technical_unit_name};
 use crate::state::{configured_unit_label, t, units};
 use catalogue::{Unit, UnitKind};
 use leptos::prelude::*;
@@ -11,6 +12,7 @@ fn preference(unit: Unit) -> CircuitPreference {
 
 thread_local! {
     static PREFERENCES: ArcMemo<std::collections::BTreeMap<String, CircuitPreference>> = ArcMemo::new(|_| layout().circuits);
+    static UNIT_NAMES: ArcMemo<std::collections::BTreeMap<String, String>> = ArcMemo::new(|_| layout().unit_names);
 }
 
 /// Use an explicit manufacturer description where available. A circuit number alone has no use.
@@ -46,12 +48,20 @@ pub fn role(unit: Unit) -> CircuitRole {
 }
 
 pub fn name(unit: Unit) -> Option<String> {
-    let name = preference(unit).name;
+    let name = if unit.kind() == UnitKind::Circuit {
+        preference(unit).name
+    } else {
+        UNIT_NAMES.with(|names| names.with(|map| map.get(&unit.key()).cloned()))?
+    };
     (!name.trim().is_empty()).then_some(name)
 }
 
+pub fn is_pool(unit: Unit) -> bool {
+    role(unit) == CircuitRole::Pool
+}
+
 pub fn pool_view(unit: Unit) -> bool {
-    level() != Level::Expert && role(unit) == CircuitRole::Pool
+    level() != Level::Expert && is_pool(unit)
 }
 
 /// SmartGuard Netzwerk und Datenzugangspunkte, p. 20. Flow, return and circuit state are shared.
@@ -74,7 +84,7 @@ fn change(unit: Unit, edit: impl FnOnce(&mut CircuitPreference)) {
 }
 
 #[component]
-fn CircuitName(unit: Unit) -> impl IntoView {
+fn UnitName(unit: Unit) -> impl IntoView {
     let field = NodeRef::<leptos::html::Input>::new();
     let timer = StoredValue::new_local(None::<TimeoutHandle>);
     let focused = RwSignal::new(false);
@@ -85,15 +95,23 @@ fn CircuitName(unit: Unit) -> impl IntoView {
     on_cleanup(cancel);
     let flush = move || {
         let Some(input) = field.get_untracked() else { return };
-        let name = input.value().trim().to_owned();
-        if name != untrack(|| preference(unit).name) { change(unit, |p| p.name = name); }
+        let entered = input.value().trim().to_owned();
+        if entered == untrack(|| name(unit)).unwrap_or_default() { return; }
+        if unit.kind() == UnitKind::Circuit {
+            change(unit, |p| p.name = entered);
+        } else {
+            update_layout(|view| {
+                if entered.is_empty() { view.unit_names.remove(&unit.key()); }
+                else { view.unit_names.insert(unit.key(), entered); }
+            });
+        }
     };
     Effect::new(move |_| {
-        let saved = preference(unit).name;
+        let saved = name(unit).unwrap_or_default();
         if let Some(input) = field.get() && !focused.get_untracked() && input.value() != saved { input.set_value(&saved); }
     });
     view! {
-        <input type="text" node_ref=field on:focus=move |_| focused.set(true)
+        <input type="text" data-unit-name=unit.key() node_ref=field placeholder=move || default_unit_name(unit) on:focus=move |_| focused.set(true)
             on:input=move |_| {
                 cancel();
                 timer.set_value(set_timeout_with_handle(flush, std::time::Duration::from_millis(700)).ok());
@@ -103,30 +121,57 @@ fn CircuitName(unit: Unit) -> impl IntoView {
     }
 }
 
+fn preferences_for(unit: Unit) -> impl IntoView {
+    view! {
+        <fieldset data-circuit-preference=(unit.kind() == UnitKind::Circuit).then(|| unit.key())>
+            <legend>{move || {
+                let device = default_unit_name(unit);
+                let technical = technical_unit_name(unit);
+                if device == technical || device.starts_with(&format!("{technical} · ")) { device }
+                else { format!("{device} · {technical}") }
+            }}</legend>
+            <label>{t("circuit.name")}<UnitName unit=unit /></label>
+            {(unit.kind() == UnitKind::Circuit).then(|| view! {
+                <label>{t("circuit.use")}<select prop:value=move || match preference(unit).role { CircuitRole::Auto => "auto", CircuitRole::Building => "building", CircuitRole::Pool => "pool" }
+                    on:change=move |ev| {
+                        let role = match event_target_value(&ev).as_str() {
+                            "building" => CircuitRole::Building, "pool" => CircuitRole::Pool, _ => CircuitRole::Auto,
+                        };
+                        change(unit, |p| p.role = role);
+                    }>
+                    <option value="auto">{t("circuit.auto")}</option>
+                    <option value="building">{t("circuit.building")}</option>
+                    <option value="pool">{t("circuit.pool")}</option>
+                </select></label>
+            })}
+        </fieldset>
+    }
+}
+
 #[component]
 pub fn CircuitPreferences() -> impl IntoView {
-    let circuits = Memo::new(move |_| units().and_then(Result::ok).map(|d| d.enabled().into_iter().filter(|u| u.kind() == UnitKind::Circuit).collect::<Vec<_>>()).unwrap_or_default());
+    let devices = Memo::new(move |_| {
+        let Some(Ok(discovery)) = units() else { return (Vec::new(), Vec::new()) };
+        let enabled = discovery.enabled();
+        let disabled = discovery.units.iter().filter(|s| s.config.is_some() && !s.enabled()).filter_map(|s| s.unit()).collect();
+        (enabled, disabled)
+    });
     move || {
-        let items = circuits.get();
-        (!items.is_empty()).then(|| view! {
+        let (enabled, disabled) = devices.get();
+        (!enabled.is_empty() || !disabled.is_empty()).then(|| view! {
             <section class="circuit-preferences" aria-labelledby="circuit-preferences-title"
                 on:change=|ev| ev.stop_propagation() on:input=|ev| ev.stop_propagation()>
-                <h2 id="circuit-preferences-title">{t("circuit.preferences")}</h2>
-                <p>{t("circuit.intro")}</p>
-                {items.into_iter().map(|unit| {
-                    let technical = crate::format::circuit_number(unit);
-                    let caption = crate::format::circuit_labels(&technical, None, configured_unit_label(unit).as_deref());
-                    view! {
-                        <fieldset data-circuit-preference=unit.key()>
-                            <legend>{caption}</legend>
-                            <label>{t("circuit.name")}<CircuitName unit=unit /></label>
-                            <label>{t("circuit.use")}<select prop:value=move || match preference(unit).role { CircuitRole::Auto => "auto", CircuitRole::Building => "building", CircuitRole::Pool => "pool" }
-                                on:change=move |ev| { let role = match event_target_value(&ev).as_str() { "building" => CircuitRole::Building, "pool" => CircuitRole::Pool, _ => CircuitRole::Auto }; change(unit, |p| p.role = role); }>
-                                <option value="auto">{t("circuit.auto")}</option><option value="building">{t("circuit.building")}</option><option value="pool">{t("circuit.pool")}</option>
-                            </select></label>
-                        </fieldset>
-                    }
-                }).collect_view()}
+                <header class="with-help">
+                    <h2 id="circuit-preferences-title">{t("nav.parts")}</h2>
+                    <crate::widgets::Help text_key="unit.name_hint".to_owned() name=Signal::derive(|| t("nav.parts")) />
+                </header>
+                {enabled.into_iter().map(preferences_for).collect_view()}
+                {(!disabled.is_empty()).then(|| view! {
+                    <details class="inactive-preferences">
+                        <summary>{t("system.disabled_units")}</summary>
+                        <div>{disabled.into_iter().map(preferences_for).collect_view()}</div>
+                    </details>
+                })}
             </section>
         })
     }

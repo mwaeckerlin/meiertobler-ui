@@ -39,13 +39,11 @@ fn place(anchor: &HtmlElement, panel: &HtmlElement) {
     let left = rect.left().min(view_width - width - margin).max(margin);
     let below = rect.bottom() + gap;
     let above = rect.top() - gap - height;
-    let top = if below + height <= view_height - margin {
-        below
-    } else if above >= margin {
-        above
-    } else {
-        (view_height - height - margin).max(margin)
-    };
+    let last_top = (view_height - height - margin).max(margin);
+    // Scrolling can move the anchor beyond either edge while its panel remains open.
+    let top = if below + height <= view_height - margin { below.max(margin) }
+              else if above >= margin { above.min(last_top) }
+              else { last_top };
     let style = panel.style();
     let _ = style.set_property("--popover-left", &format!("{:.3}rem", left / unit));
     let _ = style.set_property("--popover-top", &format!("{:.3}rem", top / unit));
@@ -70,6 +68,7 @@ pub fn Popover(
     label: Signal<String>,
     closable: Signal<bool>,
     #[prop(optional)] top_layer: bool,
+    #[prop(optional, into)] explicit_dismiss: Signal<bool>,
     children: Children,
 ) -> impl IntoView {
     let panel = NodeRef::<html::Div>::new();
@@ -171,9 +170,9 @@ pub fn Popover(
             on_dismiss.run(());
         }
     });
-    // a click elsewhere closes a popover that only tells something; one that asks stays until it is answered
+    // Informational panels dismiss on an outside press. Errors stay available to read and copy.
     let pressed = window_event_listener(ev::pointerdown, move |event| {
-        if open.try_get_untracked() != Some(true) || closable.try_get_untracked() != Some(true) {
+        if open.try_get_untracked() != Some(true) || closable.try_get_untracked() != Some(true) || explicit_dismiss.try_get_untracked() == Some(true) {
             return;
         }
         let target = event.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok());

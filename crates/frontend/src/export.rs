@@ -284,8 +284,6 @@ pub fn ExportPanel(database: Signal<Option<bool>>) -> impl IntoView {
                 disabled=move || unavailable.get() on:change=move |ev| {
                     let checked = event_target_checked(&ev);
                     value.set(checked);
-                    monitor.failure.set(None);
-                    monitor.browser_error.set(None);
                     if key == "series" && !checked { csv.set(false); }
                 }/>
             <span>{move || ui_kit::text::abbreviated(&t(&format!("system.export.{key}")))}</span>
@@ -311,7 +309,6 @@ pub fn ExportPanel(database: Signal<Option<bool>>) -> impl IntoView {
         <section class="export" aria-labelledby="export-title">
             <div class="export-intro">
                 <h2 id="export-title">{move || t("system.export.title")}</h2>
-                <p>{move || t("system.export.intro")}</p>
             </div>
             <div class="export-form">
                 <div class="export-choices">
@@ -323,7 +320,7 @@ pub fn ExportPanel(database: Signal<Option<bool>>) -> impl IntoView {
                         {choice("csv", csv, Signal::derive(move || offline_choice.get() || !series.get()))}
                     </fieldset>
                 </div>
-                <p data-export="csv-help">{move || ui_kit::text::abbreviated(&t("system.export.csv_help"))}</p>
+                <p data-export="format">{move || ui_kit::text::abbreviated(&t(if csv.get() { "system.export.zip" } else { "system.export.json" }))}</p>
                 {move || (database.get() == Some(false)).then(|| view! {
                     <p class="message info" data-export="needs-database">{ui_kit::text::abbreviated(&t("system.export.needs_database"))}</p>
                 })}
@@ -356,7 +353,11 @@ pub fn ExportPanel(database: Signal<Option<bool>>) -> impl IntoView {
                     reason.map(|reason| view! { <p class="message error" role="alert" data-export="failed">{tf("system.export.failed", &[("reason", reason)])}</p> })
                 }}
             </div>
-            <p class="export-privacy" data-export="who">{move || t("system.export.who")}</p>
+            <details class="export-privacy" data-export="details">
+                <summary>{move || t("system.export.details")}</summary>
+                <p>{move || t("system.export.intro")}</p>
+                <p data-export="who">{move || t("system.export.who")}</p>
+            </details>
         </section>
     }
 }

@@ -1,17 +1,16 @@
-//! Recorded operating states of the heating circuits during the selected energy report.
+//! Operating history for a single heating circuit.
 
-use crate::energy::{consumer_label, limits_text};
 use crate::format::{date_text, option_label};
 use crate::state::{Failure, get, t, tf};
 use crate::widgets::ErrorBox;
-use catalogue::{Catalogue, Unit, energy::{Consumer, ConsumerCost, zurich}, graphs::{CIRCUIT_STATE, Series}};
+use catalogue::{Catalogue, Unit, energy::zurich, graphs::{CIRCUIT_STATE, Series}};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use wasm_bindgen::JsCast;
 
-const DETAIL: &str = "energy-circuit-history";
+const DETAIL: &str = "circuit-history";
 
 #[derive(Clone, Deserialize)]
 struct History {
@@ -50,107 +49,109 @@ fn observation(reading: &Reading, raw: bool, codes: &[i64]) -> Observation {
 }
 
 fn local_time(seconds: i64) -> String {
-    let clock = zurich::local(seconds).rem_euclid(86400);
-    format!("{} {:02}:{:02}", date_text(zurich::local_day(seconds)), clock / 3600, clock / 60 % 60)
+    let wall = zurich::local(seconds);
+    let day = wall.div_euclid(zurich::DAY);
+    let clock = wall.rem_euclid(zurich::DAY);
+    let time = format!("{} {:02}:{:02}", date_text(day), clock / 3600, clock / 60 % 60);
+    if zurich::at_clock(day, clock).1 == zurich::Clock::Twice {
+        format!("{time} UTC+{}", zurich::offset(seconds) / 3600)
+    } else {
+        time
+    }
 }
 
-
-pub(super) fn history_link(label: String) -> impl IntoView {
-    view! { <a href=format!("#{DETAIL}") on:click=move |event| {
-        event.prevent_default();
-        if let Some(summary) = document().get_element_by_id(DETAIL).and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
-            && let Some(details) = summary.parent_element().and_then(|el| el.dyn_into::<web_sys::HtmlDetailsElement>().ok()) {
-            details.set_open(true);
-            let _ = summary.focus();
-            summary.scroll_into_view();
+/// Only adjacent equal observations represent a single entry in the timeline.
+fn chronology(readings: &[Reading], start: i64, end: i64, raw: bool, codes: &[i64]) -> Vec<(i64, Observation)> {
+    let mut entries = Vec::new();
+    for point in readings.iter().filter(|p| p.t >= start && p.t < end) {
+        let state = observation(point, raw, codes);
+        if entries.last().map(|(_, previous)| *previous) != Some(state) {
+            entries.push((point.t, state));
         }
-    }>{label}</a> }
+    }
+    entries
+}
+
+pub(super) fn history_link(label: String, unit: Unit, start: i64, end: i64) -> impl IntoView {
+    let href = format!("{}?from={start}&to={end}#{DETAIL}", crate::format::unit_href(unit));
+    view! { <a href=href>{label}</a> }
 }
 
 #[component]
-pub(super) fn CircuitHistory(circuits: Vec<Consumer>, start: i64, end: i64, amounts: BTreeMap<String, ConsumerCost>, partial: bool) -> impl IntoView {
-    let keys: Vec<_> = circuits.iter().filter_map(|c| c.circuit().map(|unit| (*c, Series::new(unit, CIRCUIT_STATE).key()))).collect();
-    let series = keys.iter().map(|(_, key)| key.as_str()).collect::<Vec<_>>().join(",");
+pub(super) fn CircuitHistory(unit: Unit) -> impl IntoView {
+    let query = leptos_router::hooks::use_query_map();
+    let hash = leptos_router::hooks::use_location().hash;
+    move || {
+        let query = query.read();
+        let bound = |name| query.get(name)?.parse::<i64>().ok().filter(|n| (0..=253402300799).contains(n));
+        let now = (js_sys::Date::now() / 1000.0) as i64;
+        let (start, end) = bound("from").zip(bound("to")).unwrap_or((now - 86400, now));
+        let open = hash.get().trim_start_matches('#') == DETAIL;
+        view! { <PeriodHistory unit=unit start=start end=end open=open /> }
+    }
+}
+
+#[component]
+fn PeriodHistory(unit: Unit, start: i64, end: i64, open: bool) -> impl IntoView {
+    let series = Series::new(unit, CIRCUIT_STATE).key();
+    let path = format!("/api/history?series={series}&from={start}&to={end}&whole_intervals=true");
     let result = RwSignal::new(None::<Result<History, Failure>>);
     let started = RwSignal::new(false);
     let load = Callback::new(move |()| {
         if end <= start || started.get_untracked() { return }
         started.set(true);
         result.set(None);
-        let path = format!("/api/history?series={series}&from={start}&to={end}&whole_intervals=true");
+        let path = path.clone();
         spawn_local(async move {
             let answer = get::<History>(&path).await;
             let _ = result.try_set(Some(answer));
         });
     });
-    let retry = move |_| {
-        started.set(false);
-        load.run(());
-    };
-    let bounds = circuits.iter().filter_map(|code| {
-        let v = amounts.get(code.code())?;
-        let actual = v.possible_kwh > 0.0 || v.possible_chf != 0.0 || v.possible_negative_chf != 0.0;
-        let projected = v.projected_possible_kwh > 0.0 || v.projected_possible_chf != 0.0 || v.projected_possible_negative_chf != 0.0;
-        if !actual && !projected { return None }
-        let amounts = |key, energy: [f64; 2], money: [f64; 2]| {
-            let value = format!("{} kWh · {} CHF", limits_text(energy[0], energy[1], 1), limits_text(money[0], money[1], 2));
-            tf(key, &[("value", value)])
-        };
-        let recorded = actual.then(|| amounts("energy.circuit_bounds_recorded", [v.kwh, v.kwh + v.possible_kwh], [v.chf + v.possible_negative_chf, v.chf + v.possible_chf]));
-        let forecast = projected.then(|| amounts("energy.circuit_bounds_projected",
-            [v.projected_kwh, v.projected_kwh + v.projected_possible_kwh], [v.projected_chf + v.projected_possible_negative_chf, v.projected_chf + v.projected_possible_chf]));
-        Some(view! {
-            <dt>{consumer_label(code.code())}</dt>
-            <dd>{recorded}{forecast.map(|text| view! { <span class="note">{text}</span> })}{partial.then(|| view! { " " {t("energy.partial_short")} })}
-            </dd>
-        })
-    }).collect::<Vec<_>>();
+    if open { load.run(()); }
     let body = move || {
-        if end <= start { return view! { <p>{t("energy.circuit_history_future")}</p> }.into_any() }
+        if end <= start { return view! { <p>{t("energy.circuit_history_empty")}</p> }.into_any() }
         result.with(|answer| match answer {
             None => view! { <p role="status">{t("value.loading")}</p> }.into_any(),
-            Some(Err(error)) => view! { <ErrorBox failure=error.clone() /><button type="button" on:click=retry>{t("ui.view.retry")}</button> }.into_any(),
+            Some(Err(error)) => view! {
+                <ErrorBox failure=error.clone() />
+                <button type="button" on:click=move |_| { started.set(false); load.run(()); }>{t("ui.view.retry")}</button>
+            }.into_any(),
             Some(Ok(history)) => {
-                let dp = Catalogue::embedded().find(Unit::sub(1, 1), CIRCUIT_STATE).expect("catalogued circuit operating state");
+                let dp = Catalogue::embedded().find(unit, CIRCUIT_STATE).expect("catalogued circuit operating state");
                 let codes: Vec<_> = dp.options().into_iter().map(|(code, _)| code).collect();
-                let rows = keys.iter().map(|(consumer, key)| {
-                    let mut observations: BTreeSet<_> = history.series.get(key).into_iter().flatten().filter(|p| p.t >= start && p.t < end)
-                        .map(|p| observation(p, history.resolution == "raw", &codes)).collect();
-                    if history.incomplete.contains(key) { observations.insert(Observation::Gap); }
-                    let none = observations.is_empty() || observations.iter().all(|v| *v == Observation::Gap);
-                    let values = observations.into_iter().filter(|v| !none || *v != Observation::Gap).map(|value| {
-                        let (code, label) = match value {
-                            Observation::State(code) => (Some(code.to_string()), option_label(dp, code)),
-                            Observation::Mixed => (None, t("energy.circuit_history_mixed")),
-                            Observation::Unknown => (None, t("energy.circuit_history_unknown")),
-                            Observation::Gap => (None, t("energy.circuit_history_gap")),
-                        };
-                        view! { <li data-state-code=code>{label}</li> }
-                    }).collect_view();
-                    view! { <tr data-history-series=key.clone()><th scope="row">{consumer_label(consumer.code())}</th><td>
-                        {none.then(|| view! { <span>{t("energy.circuit_history_empty")}</span> })}
-                        {(!none).then(|| view! { <ul class="circuit-state-list">{values}</ul> })}
-                    </td></tr> }
+                let points = history.series.get(&series).map_or(&[][..], Vec::as_slice);
+                let states = chronology(points, start, end, history.resolution == "raw", &codes);
+                if states.iter().all(|(_, state)| *state == Observation::Gap) {
+                    return view! { <p data-history-series=series.clone()>{t("energy.circuit_history_empty")}</p> }.into_any();
+                }
+                let gap = history.incomplete.contains(&series) && !states.iter().any(|(_, state)| *state == Observation::Gap);
+                let rows = states.into_iter().map(|(at, state)| {
+                    let (code, label) = match state {
+                        Observation::State(code) => (Some(code.to_string()), option_label(dp, code)),
+                        Observation::Mixed => (None, t("energy.circuit_history_mixed")),
+                        Observation::Unknown => (None, t("energy.circuit_history_unknown")),
+                        Observation::Gap => (None, t("energy.circuit_history_gap")),
+                    };
+                    view! { <tr data-at=at data-state-code=code><td>{local_time(at)}</td><td>{label}</td></tr> }
                 }).collect_view();
                 view! {
-                    <table class="circuit-history-table">
+                    <table data-history-series=series.clone()>
                         <caption>{tf("energy.circuit_history_range", &[("from", local_time(start)), ("to", local_time(end))])}</caption>
-                        <thead><tr><th scope="col">{t("table.unit")}</th><th scope="col">{t("energy.circuit_history_observed")}</th></tr></thead>
+                        <thead><tr><th scope="col">{t("changes.time")}</th><th scope="col">{t("table.state")}</th></tr></thead>
                         <tbody>{rows}</tbody>
                     </table>
+                    {gap.then(|| view! { <small>{t("energy.circuit_history_gap")}</small> })}
                 }.into_any()
             }
         })
     };
     view! {
-        <details class="energy-circuit-history" on:toggle=move |ev: web_sys::Event| {
-            if ev.target().and_then(|node| node.dyn_into::<web_sys::HtmlDetailsElement>().ok()).is_some_and(|details| details.open()) { load.run(()) }
+        <details class="energy-circuit-history" open=open on:toggle=move |ev: web_sys::Event| {
+            if ev.target().and_then(|el| el.dyn_into::<web_sys::HtmlDetailsElement>().ok()).is_some_and(|details| details.open()) {
+                load.run(());
+            }
         }>
             <summary id=DETAIL>{t("energy.circuit_history")}</summary>
-            {(!bounds.is_empty()).then(|| view! {
-                <p>{t("energy.circuit_history_limits")}</p>
-                <dl class="circuit-bounds-list" data-energy="possible_amounts">{bounds}</dl>
-            })}
             {body}
         </details>
     }
@@ -159,6 +160,14 @@ pub(super) fn CircuitHistory(circuits: Vec<Consumer>, start: i64, end: i64, amou
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chronological_states_keep_returns_and_interruptions_in_the_selected_period() {
+        let readings: Vec<_> = [Some(1.), Some(0.), Some(0.), Some(1.), Some(0.), None, Some(0.), Some(1.)]
+            .into_iter().enumerate().map(|(i, v)| Reading { t: i as i64, v, min: None, max: None }).collect();
+        use Observation::{Gap, State};
+        assert_eq!(chronology(&readings, 1, 7, true, &[0, 1]), [(1, State(0)), (3, State(1)), (4, State(0)), (5, Gap), (6, State(0))]);
+    }
 
     #[test]
     fn f24_a_mixed_or_missing_circuit_reading_never_invents_a_state() {

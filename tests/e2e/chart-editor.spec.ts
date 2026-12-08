@@ -14,7 +14,12 @@ test.beforeEach(async ({ page }) => { await reset(); await loggedIn(page, 'postg
 test.afterEach(async ({ page }) => { if (page.url().startsWith(base('postgres'))) await resetView(page,'postgres') })
 
 test('F30 creates and edits independently named charts with five chosen readings, mixed units and keyboard ordering (postgres)', async ({ page }) => {
-  await add(page).click()
+  const plus = page.getByRole('button', { name: 'Kachel hinzufügen', exact: true })
+  await expect(plus).toHaveText('')
+  await expect(plus.locator('svg[aria-hidden="true"]')).toBeVisible()
+  await expect(plus).toHaveAttribute('title', 'Kachel hinzufügen')
+  await plus.focus()
+  await plus.press('Enter')
   const dialog = editor(page)
   await expect(dialog).toBeVisible()
   await dialog.getByRole('textbox',{name:'Titel',exact:true}).fill(chartTitle)
@@ -54,6 +59,13 @@ test('F30 creates and edits independently named charts with five chosen readings
   const units = mixed.locator('svg.plot text.tick.unit')
   await expect(units).toHaveText(['°C', 'kW'])
   await openChartMenu(mixed)
+  for (const id of [ids[2],ids[3]]) await mixed.locator(`[data-series="${id}"] input`).uncheck()
+  await page.keyboard.press('Escape')
+  await expect(mixed.locator('.chart-no-series')).toHaveText('Keine Datenreihe ausgewählt.')
+  await expect(mixed.locator('svg.plot')).toHaveCount(1)
+  await openChartMenu(mixed)
+  for (const id of [ids[2],ids[3]]) await mixed.locator(`[data-series="${id}"] input`).check()
+  await expect(mixed.locator('svg.plot')).toHaveCount(2)
   const chosenNames=[]
   for (const id of [ids[0],ids[2],ids[1],ids[3],ids[4]]) {
     const name = await mixed.locator('.series-row[data-series="'+id+'"] .series-name').textContent()
@@ -109,7 +121,7 @@ test('F28 an existing untitled custom chart keeps its series, order and card ide
   expect(response.ok()).toBe(true)
   await page.goto(origin)
   const plot=page.locator('.slot[data-card="custom:1"]')
-  await expect(plot.getByRole('heading',{name:/Heiz-\/Kühlkreis 60.*Vorlauftemperatur IST.*Heiz-\/Kühlkreis 50.*Vorlauftemperatur IST/})).toBeVisible()
+  await expect(plot.getByRole('heading',{name:/60 Radiatoren.*Vorlauftemperatur IST.*50 FBH Haus.*Vorlauftemperatur IST/})).toBeVisible()
   await expect(page.locator('.slot[data-card="cost"]')).toHaveCount(0)
   await plot.locator('button[data-chart-menu]').click()
   await plot.locator('[data-board-action="configure"]').click()
@@ -134,7 +146,7 @@ test('F30 the modal series picker contains focus and Escape returns to the uncha
   await page.keyboard.press('Enter')
   const dialog=editor(page)
   await expect(dialog.getByRole('textbox',{name:'Titel',exact:true})).toBeFocused()
-  expect(await dialog.getByRole('heading',{name:'Grafik hinzufügen'}).evaluate(heading=>{
+  expect(await dialog.getByRole('heading',{name:'Kachel hinzufügen'}).evaluate(heading=>{
     const word='hinzufügen'
     const text=heading.firstChild!
     const at=text.textContent!.indexOf(word)

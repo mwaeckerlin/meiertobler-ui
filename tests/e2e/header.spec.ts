@@ -8,7 +8,8 @@ test('F30 overview title, recording source and period controls stay readable wit
   await loggedIn(page, 'postgres')
   const head = page.locator('.overview .page-head')
   await expect(head.locator('.range button').first()).toBeVisible()
-  await expect(head.locator('.source')).toHaveAttribute('data-recorder', 'active')
+  await head.getByRole('button', { name: '7 Tage' }).click()
+  await expect(head.locator('.source')).toHaveText('15-Minuten-Mittelwerte')
   await page.evaluate(() => document.fonts.ready)
   const findings: string[] = []
   const viewports = [320, 390, 430, 768, 960, 1024, 1280, 1440].map(width => ({ width, spaced: false }))
@@ -247,7 +248,7 @@ test('F27 F4 every layout keeps the brand, the status, the account and every pag
     const [headerBox, panelBox] = [await header.boundingBox(), await panel.boundingBox()]
     expect(panelBox?.y ?? 0, `${what}: the menu below the header`).toBeGreaterThanOrEqual((headerBox?.y ?? 0) + (headerBox?.height ?? 0) - 1)
     expect((panelBox?.x ?? 0) + (panelBox?.width ?? 0), `${what}: the menu inside the window`).toBeLessThanOrEqual(width + 0.5)
-    for (const name of ['Übersicht', 'Raumtemperatur', 'Energiekosten', 'Änderungen', 'Fehler', 'System', 'Regler', 'Heiz-/Kühlkreis 50']) {
+    for (const name of ['Übersicht', 'Raumtemperatur', 'Energiekosten', 'Änderungen', 'Fehler', 'System', 'SmartGuard 2.0', '50 FBH Haus']) {
       const link = panel.getByRole('link', { name, exact: true })
       await expect(link, `${what}: «${name}» in the menu`).toBeVisible()
       const box = await link.boundingBox()

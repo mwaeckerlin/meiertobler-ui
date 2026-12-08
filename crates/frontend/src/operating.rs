@@ -122,7 +122,7 @@ fn RecorderLoginPanel(may_configure: bool) -> impl IntoView {
                         {removable.then(|| view! {
                             <button type="button" class="reset" disabled=move || busy.get() on:click=clear>{t("recorder.login_clear")}</button>
                         })}
-                        {move || failure.get().map(|f| view! { <ErrorBox failure=f /> })}
+                        {move || failure.get().map(|f| view! { <ErrorBox failure=f write_failure=true /> })}
                     </section>
                 }
                 .into_any()
@@ -230,7 +230,7 @@ fn FieldRow(
                 " · "
                 <code>{variable.clone()}</code>
             </p>
-            {move || errors.with(|e| e.get(&name.get_value()).cloned()).map(|f| view! { <ErrorBox failure=f /> })}
+            {move || errors.with(|e| e.get(&name.get_value()).cloned()).map(|f| view! { <ErrorBox failure=f write_failure=true /> })}
         }
     };
     // the children of `FormRow` are a closure that owns its values
@@ -537,7 +537,6 @@ pub fn OperatingPage() -> impl IntoView {
                 <form class="settings-form" novalidate=true on:submit=save
                     on:input=move |_| edited() on:change=move |_| edited() on:click=move |_| bump()>
                     <fieldset class="settings-draft" disabled=move || busy.get() || crate::state::offline_target() == Some(crate::state::OfflineTarget::Backend)>
-                        <p>{move || t("operating.intro")}</p>
                         {body}
                         // the removal of the stored login is an action of its own, outside the draft
                         {move || operating_loaded.get().then(|| view! { <RecorderLoginPanel may_configure=may_configure.get() /> })}
@@ -554,7 +553,7 @@ pub fn OperatingPage() -> impl IntoView {
                     <button type="submit" class="primary" disabled=move || busy.get() || !dirty() || crate::state::offline_target() == Some(crate::state::OfflineTarget::Backend)>{move || t("operating.save")}</button>
                     <button type="button" disabled=move || busy.get() || !dirty() on:click=cancel>{move || t("operating.cancel")}</button>
                 </div>
-                {move || failure.get().map(|f| view! { <ErrorBox failure=f /> })}
+                {move || failure.get().map(|f| view! { <ErrorBox failure=f write_failure=true /> })}
                 </form>
                 <p><a href=url("changes?scope=local")>{move || t("operating.changes")}</a></p>
             </Show>

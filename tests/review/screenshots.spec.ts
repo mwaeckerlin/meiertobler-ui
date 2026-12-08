@@ -7,6 +7,7 @@ import {
   settingsActions, settled, username, type Language, type Level, type Variant
 } from '../e2e/stack'
 import { helpBlocks, helpParts } from '../e2e/help'
+import { captureCompressorCharts } from '../compressor-screenshot.mjs'
 
 // The pages of the review against the fake SmartGuard, in two parts.
 //
@@ -215,9 +216,7 @@ async function readmeOverview (page: Page): Promise<void> {
   await expect(page.locator('.source').filter({ hasText: 'Mittelwerte' })).toBeVisible()
   // the seeded history gives daily bars with a filled area
   await expect(chartTitled(page, 'Laufstunden pro Tag').locator('path.fill').nth(1)).toBeAttached()
-  // the row «Verdichter» of the overview: its heading and its cards
-  await expect(page.locator('h2#row-compressor')).toHaveText('Verdichter: Laufzeit und Schaltungen pro Tag')
-  await clip(page, [page.locator('h2#row-compressor'), page.locator('.board-cards[data-row="compressor"]')], `${readmeDirectory}/compressor.png`)
+  await captureCompressorCharts(page, (targets: Locator[]) => clip(page, targets, `${readmeDirectory}/compressor.png`))
   if (chosen !== '7 Tage') await page.locator('fieldset.range').getByRole('button', { name: chosen, exact: true }).click()
   await expect(page.locator('fieldset.range button[aria-pressed="true"]').first()).toHaveText(chosen)
 }
@@ -233,7 +232,8 @@ async function clip (page: Page, targets: Locator[], path: string): Promise<void
     Math.max(...boxes.map((b) => (b as { x: number, width: number }).x + (b as { width: number }).width)),
     Math.max(...boxes.map((b) => (b as { y: number, height: number }).y + (b as { height: number }).height))
   ]
-  await page.screenshot({ path, clip: { x: left, y: top, width: right - left, height: bottom - top } })
+  const scroll = await page.evaluate(() => ({ x: scrollX, y: scrollY }))
+  await page.screenshot({ path, fullPage: true, clip: { x: left + scroll.x, y: top + scroll.y, width: right - left, height: bottom - top } })
 }
 
 /** write.png: the row of datapoint 3106 and the confirmation popover at its button, in one clip. */
@@ -276,8 +276,8 @@ async function temperatureReady (page: Page): Promise<void> {
   await expect(page.locator('section.shift-page .loading')).toHaveCount(0)
   await expect(page.locator('section.shift[data-unit="1/1"][data-datapoint="5203"] .shift-value')).toHaveText(/^\+1[.,]5/)
   await expect(page.locator('section.shift[data-unit="1/2"][data-datapoint="5204"] .shift-value')).toHaveText(/^[−-]1([.,]0)?/)
-  await expect(page.locator('section.shift-circuit[data-unit="1/1"] h2')).toHaveText('Heiz-/Kühlkreis 50 · 50 FBH Haus')
-  await expect(page.locator('section.shift-circuit[data-unit="1/2"] h2')).toHaveText('Heiz-/Kühlkreis 60 · 60 Radiatoren')
+  await expect(page.locator('section.shift-circuit[data-unit="1/1"] h2')).toHaveText('50 FBH Haus')
+  await expect(page.locator('section.shift-circuit[data-unit="1/2"] h2')).toHaveText('60 Radiatoren')
 }
 
 /** The settings page in any language: the operating groups stand, and no message of loading. */
@@ -433,7 +433,7 @@ async function capture (page: Page, shot: Shot, view: View, as = view.name): Pro
   }
   await view.ready(page)
   // the closed menu is display:none, which takes the navigation itself out of the accessibility tree too
-  await expect(page.getByRole('navigation', { includeHidden: true }).getByRole('link', { name: 'Heiz-/Kühlkreis 50', includeHidden: true })).toBeAttached()
+  await expect(page.locator('header.top nav a[href$="/unit/1/1"]')).toBeAttached()
   await page.evaluate(() => document.fonts.ready)
   if (await view.prepare?.(page) === false) return
   const level = view.level ?? 'standard'
@@ -890,8 +890,9 @@ const PAGE_STATES: PageState[] = [
       await cardsReady(page)
       await page.getByRole('button', { name: 'Übersicht anpassen' }).click()
       await expect(editBar(page)).toBeVisible()
+      await expect(page.locator('.board-cards[data-row="dashboard"] > .slot > [data-chart-grip]').first()).toBeVisible()
       await withEnd(page, shot, 'overview-customize', true)
-      await editBar(page).getByRole('button', { name: 'Abbrechen' }).click()
+      await editBar(page).getByRole('button', { name: 'Fertig' }).click()
     }
   },
   {
@@ -900,13 +901,19 @@ const PAGE_STATES: PageState[] = [
       await page.goto(`${base(variant)}/`)
       await cardsReady(page)
       await page.getByRole('button', { name: 'Übersicht anpassen' }).click()
-      await page.getByRole('button', { name: 'Ausblenden' }).first().click()
       await page.route('**/api/view', (route) => route.request().method() === 'POST' ? route.fulfill({ status: 500, json: { code: 'internal', message: 'Testfehler' } }) : route.continue())
-      await editBar(page).getByRole('button', { name: 'Speichern' }).click()
-      await expect(page.getByText(/^Speichern fehlgeschlagen/)).toBeVisible()
-      await withEnd(page, shot, 'overview-save-failed', true)
-      await page.unroute('**/api/view')
-      await editBar(page).getByRole('button', { name: 'Abbrechen' }).click()
+      const note = page.locator('.view-note[role="alert"]')
+      try {
+        await page.locator('.board .slot .edit').getByRole('button', { name: /ausblenden/i }).first().click()
+        await expect(note).toContainText('Deine Ansicht ist nicht gespeichert.')
+        await withEnd(page, shot, 'overview-save-failed', true)
+      } finally {
+        await page.unroute('**/api/view')
+      }
+      await note.getByRole('button', { name: 'Erneut versuchen' }).click()
+      await expect(note).toHaveCount(0)
+      await editBar(page).getByRole('button', { name: 'Fertig' }).click()
+      await resetView(page, variant)
     }
   },
   {
@@ -942,7 +949,8 @@ const PAGE_STATES: PageState[] = [
     run: async (page, shot) => {
       await page.goto(`${base(variant)}/energy`)
       await energyLoaded(page)
-      await page.locator('section.energy-page details > summary').filter({ hasText: 'Mehr dazu' }).first().click()
+      await page.locator('caption[data-energy="scope"] button.help').click()
+      await expect(page.locator('.popover:not([hidden]) .help-text')).toBeVisible()
       await withEnd(page, shot, 'energy-more', true)
     }
   },

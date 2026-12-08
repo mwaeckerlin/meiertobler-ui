@@ -1,20 +1,22 @@
 //! The view of the signed-in user for ui-kit: the display level and his overview, stored by the
 //! service per sign-in, or in this browser where the service has no database.
 
-use crate::state::{Failure, generation, get, is_current, post, session};
+use crate::state::{Failure, base, generation, get, is_current, post, session, t};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use ui_kit::view::{Done, Layout, Level, Stored, install, install_reload, loaded, local_load, local_save};
 
-/// Where this browser keeps the view where the service cannot.
+/// The old unscoped item has no record of its original user and is left untouched.
 const LOCAL_KEY: &str = "meiertobler-ui.view";
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 struct ViewAnswer {
     stored: bool,
     user: String,
+    #[serde(default)]
+    browser_scope: Option<String>,
     level: Option<String>,
     #[serde(default)]
     layout: Value,
@@ -24,7 +26,12 @@ struct ViewAnswer {
 
 thread_local! {
     static TOGETHER: ArcRwSignal<f64> = ArcRwSignal::new(0.5);
-    static ON_SERVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LOCAL_PROFILE: std::cell::RefCell<Option<(u64, String)>> = const { std::cell::RefCell::new(None) };
+}
+
+fn profile_key() -> Option<String> {
+    LOCAL_PROFILE.with(|profile| profile.borrow().as_ref()
+        .filter(|(owner, _)| is_current(*owner)).map(|(_, key)| key.clone()))
 }
 
 /// The threshold of the setting «Gleichlaufende Fühler zusammenfassen bis», in kelvin.
@@ -38,9 +45,7 @@ pub fn together_k() -> f64 {
 /// Reads no other browser-storage entry.
 pub fn export_preferences() -> String {
     let mut preferences = json!({ "language": ui_kit::text::language_untracked() });
-    if !ON_SERVER.with(|s| s.get())
-        && let Some((level, layout)) = local_load(LOCAL_KEY)
-    {
+    if let Some(key) = profile_key() && let Some((level, layout)) = local_load(&key) {
         preferences["view"] = json!({ "level": level.map(Level::code), "layout": layout });
     }
     preferences.to_string()
@@ -57,8 +62,8 @@ pub fn set_together_k(kelvin: f64) {
 }
 
 fn save(level: Level, layout: &Layout, done: Done) {
-    if !ON_SERVER.with(|s| s.get()) {
-        done(local_save(LOCAL_KEY, level, layout));
+    if let Some(key) = profile_key() {
+        done(local_save(&key, level, layout));
         return;
     }
     let body = json!({ "level": level.code(), "layout": layout });
@@ -79,6 +84,7 @@ pub fn load() {
     install(save);
     install_reload(load);
     let started = generation();
+    LOCAL_PROFILE.with(|p| *p.borrow_mut() = None);
     spawn_local(async move {
         let answer: Result<ViewAnswer, Failure> = get("/api/view").await;
         if !is_current(started) || session().is_none() {
@@ -87,7 +93,6 @@ pub fn load() {
         let user = session().map(|s| s.username).unwrap_or_default();
         let stored = match answer {
             Ok(a) if a.stored => {
-                ON_SERVER.with(|s| s.set(true));
                 set_together_k(a.together_k);
                 Stored {
                     on_server: true,
@@ -97,14 +102,17 @@ pub fn load() {
                     load_error: None,
                 }
             }
-            Ok(a) => {
-                ON_SERVER.with(|s| s.set(false));
-                set_together_k(a.together_k);
-                let (level, layout) = local_load(LOCAL_KEY).unwrap_or_default();
-                Stored { on_server: false, user, level, layout, load_error: None }
-            }
+            Ok(a) => match a.browser_scope {
+                Some(scope) if !scope.is_empty() => {
+                    set_together_k(a.together_k);
+                    let key = format!("{LOCAL_KEY}:{}:{scope}", base());
+                    let (level, layout) = local_load(&key).unwrap_or_default();
+                    LOCAL_PROFILE.with(|p| *p.borrow_mut() = Some((started, key)));
+                    Stored { on_server: false, user, level, layout, load_error: None }
+                }
+                _ => Stored { on_server: false, user, level: None, layout: Layout::default(), load_error: Some(t("ui.view.browser_failed")) },
+            },
             Err(failure) => {
-                ON_SERVER.with(|s| s.set(true));
                 Stored { on_server: true, user, level: None, layout: Layout::default(), load_error: Some(crate::format::failure_text(&failure)) }
             }
         };

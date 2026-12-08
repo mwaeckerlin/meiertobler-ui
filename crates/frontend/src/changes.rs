@@ -401,8 +401,10 @@ pub fn ChangesPage() -> impl IntoView {
 
     view! {
         <section class="changes-page">
-            <h1>{move || t("changes.title")}</h1>
-            <p>{move || t("changes.intro")}</p>
+            <header class="with-help">
+                <h1>{move || t("changes.title")}</h1>
+                <crate::widgets::Help text_key="changes.intro".to_owned() name=Signal::derive(|| t("changes.title")) />
+            </header>
             {body}
         </section>
     }

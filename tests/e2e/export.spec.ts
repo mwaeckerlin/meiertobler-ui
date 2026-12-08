@@ -2,7 +2,7 @@ import { test, expect, request, type Page } from '@playwright/test'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { base, chooseLanguage, chooseLevel, csrf, fake, loggedIn, openPage, reset, writeValue } from './stack'
+import { base, browserViewKey, chooseLanguage, chooseLevel, csrf, fake, loggedIn, openPage, reset, writeValue } from './stack'
 import { CONFIG_TABLES, LOG_TABLES, SERIES_TABLES, csvRecords, tableRows, unzip } from './archive'
 // @ts-expect-error the stack module is plain JavaScript
 import { compose, stackState, waitFor } from '../stack.mjs'
@@ -130,10 +130,10 @@ async function clickWhileLoading (page: Page, scenario: 'healthy' | 'fault' | 'c
     const button = section(page).getByRole('button', { name: de['system.export.download'] })
     await expect(button).toBeDisabled()
     if (!enlarged) await expect(button).toBeInViewport({ ratio: 1 })
-    const privacy = section(page).locator('[data-export="who"]')
+    const privacy = section(page).locator('[data-export="details"] summary')
     await expect(privacy).toBeAttached()
     const placement = await button.evaluate(control => {
-      const notice = control.closest('section.export')!.querySelector('[data-export="who"]')!
+      const notice = control.closest('section.export')!.querySelector('[data-export="details"] summary')!
       return {
         noticeFollows: Boolean(control.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING),
         controlBottom: control.getBoundingClientRect().bottom,
@@ -148,12 +148,15 @@ async function clickWhileLoading (page: Page, scenario: 'healthy' | 'fault' | 'c
     const status = page.locator('header.top .status')
     await expect(status).toHaveAttribute('data-state', 'loading')
     await expect(status).toHaveAccessibleName(/Wird gelesen/)
-    await button.scrollIntoViewIfNeeded()
+    // Hover waits for a stable, unobstructed button after the browser scrolls it into view.
+    await button.hover()
     const position = () => button.evaluate(el => {
       const header = document.querySelector('header.top')!
       const { x, y, width, height } = el.getBoundingClientRect()
+      const actions = el.closest<HTMLElement>('.export-actions')!
       return { x, y, width, height, header: header.getAttribute('data-layout'),
-        headerHeight: header.getBoundingClientRect().height, exportTop: el.closest('section.export')!.getBoundingClientRect().top, scrollY }
+        headerHeight: header.getBoundingClientRect().height, exportTop: el.closest('section.export')!.getBoundingClientRect().top,
+        held: actions.hasAttribute('data-pressed'), pressTop: actions.style.getPropertyValue('--press-top'), scrollY }
     })
     const before = await position()
     await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2)
@@ -167,6 +170,8 @@ async function clickWhileLoading (page: Page, scenario: 'healthy' | 'fault' | 'c
     }
     await page.mouse.down()
     pointerDown = true
+    const atPress = await position()
+    expect(atPress.held, 'the native button received the press before the device answered').toBe(true)
     release()
     await expect(page.locator('.system .document dl')).toHaveCount(2)
     await expect(status).toHaveAttribute('data-state', fault ? 'error' : 'ok')
@@ -176,7 +181,7 @@ async function clickWhileLoading (page: Page, scenario: 'healthy' | 'fault' | 'c
       await expect(page.locator('header.top .account-button')).toHaveAccessibleName(/\S+/)
     }
     const after = await position()
-    expect(Math.abs(after.y - before.y), `location while device details and status load: ${JSON.stringify({ before, after })}`).toBeLessThan(1)
+    expect(Math.abs(after.y - before.y), `location while device details and status load: ${JSON.stringify({ before, atPress, after })}`).toBeLessThan(1)
     expect(Math.abs(after.x - before.x)).toBeLessThan(1)
     if (scenario === 'cancel') {
       await page.mouse.move(before.x - 4, before.y + before.height / 2)
@@ -234,13 +239,18 @@ test('F34 System spaces its export and equipment panels by the same gutter as th
 test('F34 the choices of the page System: nothing chosen gives an instruction and no download, CSV belongs to the time series, the button follows the selection', async ({ page }) => {
   await systemPage(page, 'mariadb')
   const panel = section(page)
+  const details = panel.locator('[data-export="details"] summary')
+  await expect(panel.locator('[data-export="who"]')).toBeHidden()
+  await details.click()
+  await expect(panel.locator('[data-export="who"]')).toBeVisible()
   await expect(panel.locator('[data-export="who"]')).toHaveText(de['system.export.who'])
   await expect(panel.locator('p').filter({ hasText: de['system.export.intro'] })).toBeVisible()
+  await details.click()
   for (const key of ['current', 'series', 'log', 'config', 'csv'] as const) {
     await expect(panel.locator(`label:has([data-export-choice="${key}"])`)).toContainText(de[`system.export.${key}`])
     await expect(choice(page, key)).not.toBeChecked()
   }
-  await expect(panel.locator('[data-export="csv-help"]')).toContainText(de['system.export.csv_help'])
+  await expect(panel.locator('[data-export="format"]')).toHaveText(de['system.export.json'])
   // the choices are the shared group of the interface: a fieldset.choices labelled by the heading, with no legend of its own
   const group = panel.locator('fieldset.choices')
   await expect(group).toHaveCount(1)
@@ -295,11 +305,13 @@ test('F34 the choices of the page System: nothing chosen gives an instruction an
   await choose(page, 'series')
   await expect(choice(page, 'csv')).toBeEnabled()
   await choose(page, 'csv')
+  await expect(panel.locator('[data-export="format"]')).toHaveText(de['system.export.zip'])
   await expect(link).toBeEnabled()
   // without the time series the CSV choice goes away with them
   await choice(page, 'series').uncheck()
   await expect(choice(page, 'csv')).toBeDisabled()
   await expect(choice(page, 'csv')).not.toBeChecked()
+  await expect(panel.locator('[data-export="format"]')).toHaveText(de['system.export.json'])
   await expect(link).toBeEnabled()
   for (const key of ['current', 'log', 'config'] as const) await choice(page, key).uncheck()
   await expect(panel.locator('[data-export="empty"]')).toBeVisible()
@@ -495,7 +507,7 @@ test('F34 without a database the page greys out the areas that need one, exports
   const layout = { version: 1, hidden, custom }
   expect(JSON.stringify(hidden).length, 'larger than 8192 bytes').toBeGreaterThan(8192)
   expect(JSON.stringify(layout).length, 'larger than a stored view').toBeGreaterThan(65_000)
-  await page.evaluate((view) => localStorage.setItem('meiertobler-ui.view', JSON.stringify(view)), { level: 'expert', layout })
+  await page.evaluate(({key, view}) => localStorage.setItem(key, JSON.stringify(view)), { key: await browserViewKey(page), view: { level: 'expert', layout } })
   const exportRequests: Array<{ url: string, method: string, body: string | null }> = []
   page.on('request', (request) => {
     if (request.url().includes('/api/export')) exportRequests.push({ url: request.url(), method: request.method(), body: request.postData() })
@@ -618,6 +630,8 @@ test('F34 a download that the browser refuses to start is shown as an error of t
   // nothing stays locked: the choice and the button work, and the second attempt downloads
   await expect(section(page).locator('fieldset.choices')).not.toHaveAttribute('disabled')
   await expect(button).toBeEnabled()
+  await choose(page, 'config')
+  await expect(failed, 'changing a choice keeps the failure available to copy').toBeVisible()
   const file = await download(page)
   expect(JSON.parse(file.bytes.toString('utf8')).integrity.complete).toBe(true)
   await expect(failed).toHaveCount(0)

@@ -76,14 +76,26 @@ fn label_of(unit: Unit, id: u32) -> String {
     dp_of(unit, id).map(datapoint_name).unwrap_or_default()
 }
 
+fn circuit_card_points(pool: bool, level: Level) -> &'static [u32] {
+    const STATUS: u32 = graphs::CIRCUIT_STATUS[0];
+    const ROOM_TARGET: u32 = graphs::CIRCUIT_SETPOINTS[0];
+    match (pool, level) {
+        (true, Level::Beginner) => &[graphs::FLOW, 5801, STATUS],
+        (true, Level::Standard) => &[graphs::FLOW, 5803, 5801, STATUS],
+        (true, Level::Expert) => &[graphs::FLOW, 5803, 5801, STATUS, 5804],
+        (false, Level::Expert) => &[graphs::FLOW, ROOM_TARGET, STATUS, shift::HEATING, graphs::CIRCUIT_STATUS[1]],
+        (false, _) => &[graphs::FLOW, ROOM_TARGET, STATUS],
+    }
+}
+
 /// The datapoints of the cards of the current values, in their order; the heat pump alarm feeds
 /// the status of the header and the fault banner.
 fn card_series(discovery: &Discovery) -> Vec<Series> {
     let enabled = discovery.enabled();
     let mut series = vec![Series::new(Unit::Controller, graphs::OUTDOOR)];
     for u in enabled.iter().filter(|u| u.kind() == UnitKind::Circuit) {
-        let readings = if crate::circuit_preferences::pool_view(*u) { vec![graphs::FLOW, 5801, 5803, 5804] } else { vec![graphs::FLOW, graphs::CIRCUIT_SETPOINTS[0]] };
-        series.extend(readings.iter().chain(graphs::CIRCUIT_STATUS.iter()).map(|id| Series::new(*u, *id)));
+        let readings = circuit_card_points(crate::circuit_preferences::is_pool(*u), level());
+        series.extend(readings.iter().map(|id| Series::new(*u, *id)));
     }
     if enabled.contains(&Unit::sub(3, 1)) {
         series.push(Series::new(Unit::sub(3, 1), graphs::TANK_TEMPERATURE));
@@ -225,8 +237,8 @@ fn worst(states: &[&'static str]) -> &'static str {
 
 /// What a card with one figure shows now: its value, its state and its context line.
 type FigureBody = Arc<dyn Fn() -> (String, &'static str, Option<String>) + Send + Sync>;
-/// What a card of rows shows now: name, value and plain line of each row, and its state.
-type RowsBody = Arc<dyn Fn() -> (Vec<(String, String, Option<String>)>, &'static str) + Send + Sync>;
+/// Device readings link back to their source. A calculated value has no single datapoint.
+type RowsBody = Arc<dyn Fn() -> (Vec<(Option<u32>, String, String, Option<String>)>, &'static str) + Send + Sync>;
 
 /// The title of a card (a link where it has a page) with its help, drawn once: only the values
 /// below it follow the readings, so an open help stays open.
@@ -247,6 +259,9 @@ fn card_header(symbol: Icon, title: String, href: Option<String>, help: Option<(
 
 /// Keep the quantity together when an incomplete reading also carries a qualification.
 fn metric_value(value: &str) -> AnyView {
+    if value == t("value.loading") {
+        return view! { <span role="img" aria-label=value.to_owned()>"…"</span> }.into_any();
+    }
     let currency_first = value.starts_with("CHF ") || value.starts_with("CHF\u{a0}");
     if !currency_first && !value.trim_start_matches(['+', '-', '−']).starts_with(|c: char| c.is_ascii_digit()) {
         return abbreviated(value);
@@ -260,20 +275,30 @@ fn metric_value(value: &str) -> AnyView {
             <span class="metric-unit">{abbreviated("CHF")}</span>{quantity[3..].to_owned()}
         }.into_any(),
         Some(at) if at > 0 => view! {
-            {quantity[..at].to_owned()}<span class="metric-unit">{abbreviated(&quantity[at..])}</span>
+            <span class="metric-number">{quantity[..at].trim_end().to_owned()}</span>
+            <span class="metric-unit">" "{abbreviated(&quantity[at..])}</span>
         }.into_any(),
-        _ => abbreviated(quantity),
+        _ => view! { <span class="metric-number">{quantity.to_owned()}</span> }.into_any(),
     };
     view! { <span class="metric-quantity">{reading}</span>{suffix} }.into_any()
 }
 
-/// A card with one figure: its title, help, value and context line.
-fn figure_card(symbol: Icon, title: String, href: Option<String>, help: Option<(String, Option<Unit>)>, body: FigureBody, action: Option<AnyView>) -> AnyView {
+fn linked_value(value: &str, name: &str, href: Option<&str>) -> AnyView {
+    let content = metric_value(value);
+    match href {
+        Some(href) => view! { <a class="metric-link" href=href.to_owned() aria-label=format!("{name}: {value}")>{content}</a> }.into_any(),
+        None => content,
+    }
+}
+
+/// Its title opens the component. A measured value opens the specific datapoint.
+fn figure_card(symbol: Icon, title: String, href: String, datapoint: Option<u32>, help: Option<(String, Option<Unit>)>, body: FigureBody, action: Option<AnyView>) -> AnyView {
     let shown = Memo::new(move |_| body());
+    let value_href = datapoint.map(|id| format!("{href}#dp-{id}")).unwrap_or_else(|| href.clone());
     view! {
         <article class="card figure" data-state=move || shown.get().1>
-            {card_header(symbol, title, href, help)}
-            <p class="value">{move || metric_value(&shown.get().0)}</p>
+            {card_header(symbol, title.clone(), Some(href), help)}
+            <p class="value">{move || linked_value(&shown.get().0, &title, Some(&value_href))}</p>
             {move || shown.get().2.map(|c| view! { <p class="context">{abbreviated(&c)}</p> })}
             {action}
         </article>
@@ -282,19 +307,20 @@ fn figure_card(symbol: Icon, title: String, href: Option<String>, help: Option<(
 }
 
 /// A card of rows: name and value of each datapoint the device offers, and at most one action.
-fn rows_card(class: &'static str, symbol: Icon, title: String, href: Option<String>, help: Option<(String, Option<Unit>)>, body: RowsBody, action: Option<AnyView>) -> AnyView {
+fn rows_card(class: &'static str, symbol: Icon, title: String, unit: Unit, help: Option<(String, Option<Unit>)>, body: RowsBody, action: Option<AnyView>) -> AnyView {
     let shown = Memo::new(move |_| body());
     view! {
         <article class=format!("card {class}") data-state=move || shown.get().1>
-            {card_header(symbol, title, href, help)}
+            {card_header(symbol, title, Some(unit_href(unit)), help)}
             <dl>
                 {move || {
                     shown
                         .get()
                         .0
                         .into_iter()
-                        .map(|(name, value, small)| view! {
-                            <div class="metric-pair"><dt>{abbreviated(&name)}</dt><dd>{metric_value(&value)}{small.map(|s| view! { <small>{abbreviated(&s)}</small> })}</dd></div>
+                        .map(|(id, name, value, small)| {
+                            let href = id.map(|id| format!("{}#dp-{id}", unit_href(unit)));
+                            view! { <div class="metric-pair"><dt>{abbreviated(&name)}</dt><dd>{linked_value(&value, &name, href.as_deref())}{small.map(|s| view! { <small>{abbreviated(&s)}</small> })}</dd></div> }
                         })
                         .collect_view()
                 }}
@@ -385,9 +411,6 @@ async fn elapsed_since(start: i64, until: i64) -> Result<Elapsed, String> {
 struct CostToday {
     /// The time the estimate runs until.
     at: f64,
-    /// How the clock time of `at` existed yesterday: a time the clock skipped compares with
-    /// 03:00, a time it showed twice with the first one.
-    clock: zurich::Clock,
     tariffs: bool,
     today: f64,
     yesterday: f64,
@@ -399,10 +422,23 @@ struct CostToday {
     assumed_from: Option<String>,
 }
 
+impl CostToday {
+    fn amount(&self, value: f64, incomplete: bool) -> String {
+        let amount = if self.tariffs { tf("overview.chf", &[("amount", number(value, 2))]) }
+                     else { format!("{} kWh", number(value, 1)) };
+        let amount = amount.replace(' ', "\u{a0}");
+        if incomplete { format!("{amount} {}", t("energy.partial_short")) } else { amount }
+    }
+
+    fn needs_tariff(&self) -> bool {
+        !self.tariffs || self.assumed_from.is_some()
+    }
+}
+
 async fn cost_today(now: i64) -> Result<CostToday, String> {
     let today_start = zurich::midnight(zurich::local_day(now));
     let today = elapsed_since(today_start, now).await?;
-    let (cutoff, clock) = zurich::yesterday_at_clock(now);
+    let (cutoff, _) = zurich::yesterday_at_clock(now);
     let yesterday = elapsed_since(zurich::midnight(zurich::local_day(now) - 1), cutoff).await?;
     let pick = |(chf, kwh): (f64, f64)| if today.tariffs { chf } else { kwh };
     let mut largest: Vec<_> = today.consumers.iter().filter_map(|(code, value)| {
@@ -413,7 +449,6 @@ async fn cost_today(now: i64) -> Result<CostToday, String> {
     largest.truncate(2);
     Ok(CostToday {
         at: now as f64,
-        clock,
         tariffs: today.tariffs,
         today: pick((today.chf, today.kwh)),
         yesterday: pick((yesterday.chf, yesterday.kwh)),
@@ -502,7 +537,7 @@ impl Data {
 
 /// The ratio is undefined when either power reading is missing or the heat pump draws no electricity.
 fn cop_line(key: String, heating: &Line, electrical: &Line) -> Line {
-    let mut line = Line::new(key, t("chart.cop"), t("short.cop"), 3, Vec::new());
+    let mut line = Line::new(key, t("short.cop"), t("short.cop"), 3, Vec::new());
     line.explicit_gaps = heating.explicit_gaps && electrical.explicit_gaps;
     line.gaps.extend_from_slice(&heating.gaps);
     line.gaps.extend_from_slice(&electrical.gaps);
@@ -616,6 +651,7 @@ fn selected_chart(data: &Data, keys: &[String], title: String, card: String) -> 
 }
 
 fn chart_cards(data: &Data) -> Vec<Card> {
+    let beginner = level() == Level::Beginner;
     let enabled = data.discovery.enabled();
     let circuits: Vec<Unit> = enabled.iter().copied().filter(|u| u.kind() == UnitKind::Circuit).collect();
     let pumps: Vec<Unit> = enabled.iter().copied().filter(|u| u.kind() == UnitKind::HeatPump).collect();
@@ -629,7 +665,11 @@ fn chart_cards(data: &Data) -> Vec<Card> {
         cards.push(Card { key, row, name, detail: detail.clone(), size, series, view });
     };
     let range = (data.from, data.to);
-    let line_chart = move |title: String, unit: String, lines: Vec<Line>, note: Option<String>, key: String, together: Vec<Together>, facts: Vec<(String, String)>| {
+    let line_chart = move |title: String, unit: String, mut lines: Vec<Line>, note: Option<String>, key: String, together: Vec<Together>, facts: Vec<(String, String)>| {
+        // The first series on these charts is the measurement shown on the corresponding card.
+        if beginner && (key == "chart:outdoor" || key == "chart:hot_water" || key.starts_with("chart:circuit:")) {
+            for line in lines.iter_mut().skip(1) { line.default_off = true; }
+        }
         let series = lines.iter().filter(|line| Series::parse(&line.key).is_some()).map(|line| line.key.clone()).collect();
         (series, ViewFn::from(move || {
             let (title, unit, lines, key, together, facts) = (title.clone(), unit.clone(), lines.clone(), key.clone(), together.clone(), facts.clone());
@@ -646,15 +686,15 @@ fn chart_cards(data: &Data) -> Vec<Card> {
         outdoor.push(data.line(*u, graphs::CONDENSER_IN, &prefix(*u), 2 + 2 * i));
         outdoor.push(data.line(*u, graphs::CONDENSER_OUT, &prefix(*u), 3 + 2 * i));
     }
-    let title = title_for("chart:outdoor", t("chart.outdoor_heat_pump"));
+    let title = title_for("chart:outdoor", t(if beginner { "short.outdoor" } else { "chart.outdoor_heat_pump" }));
     chart("chart:outdoor".into(), "temperatures", title.clone(), Size::Medium, line_chart(title, "°C".into(), outdoor, None, "chart:outdoor".into(), Vec::new(), Vec::new()));
 
     for c in &circuits {
         let mut lines = vec![data.line(*c, graphs::FLOW, "", 1), data.line(*c, graphs::RETURN, "", 2)];
-        if crate::circuit_preferences::pool_view(*c) {
+        if crate::circuit_preferences::is_pool(*c) {
             lines.extend([5801, 5803].into_iter().enumerate().map(|(i, id)| data.line(*c, id, "", i + 3)));
             let key = format!("chart:circuit:{}", c.key());
-            let title = title_for(&key, tf("circuit.pool_chart", &[("name",unit_name(*c))]));
+            let title = title_for(&key, if beginner { unit_name(*c) } else { tf("circuit.pool_chart", &[("name", unit_name(*c))]) });
             chart(key.clone(), "temperatures", title.clone(), Size::Medium, line_chart(title, "°C".into(), lines, None, key, vec![], vec![]));
             continue;
         }
@@ -700,7 +740,7 @@ fn chart_cards(data: &Data) -> Vec<Card> {
             facts.push((t("overview.room"), text));
         }
         let card_key = format!("chart:circuit:{}", c.key());
-        let title = title_for(&card_key, tf("chart.circuit", &[("name", unit_name(*c))]));
+        let title = title_for(&card_key, if beginner { unit_name(*c) } else { tf("chart.circuit", &[("name", unit_name(*c))]) });
         chart(card_key.clone(), "temperatures", title.clone(), Size::Medium, line_chart(title, "°C".into(), lines, None, card_key, Vec::new(), facts));
     }
 
@@ -716,7 +756,8 @@ fn chart_cards(data: &Data) -> Vec<Card> {
             together.push(Together { first: key(Unit::sub(3, 1), graphs::TANK_TEMPERATURE), second: key(*u, graphs::HEAT_PUMP_HOT_WATER), threshold: together_k });
         }
     }
-    let title = title_for("chart:hot_water", t("chart.hot_water"));
+    let tank = Unit::sub(3, 1);
+    let title = title_for("chart:hot_water", if enabled.contains(&tank) { unit_name(tank) } else { t("chart.hot_water") });
     chart("chart:hot_water".into(), "temperatures", title.clone(), Size::Medium, line_chart(title, "°C".into(), hot_water, None, "chart:hot_water".into(), together, Vec::new()));
 
     let buffers: Vec<Line> = [(Unit::sub(2, 1), 1), (Unit::sub(4, 1), 2)].into_iter().filter(|(u, _)| enabled.contains(u)).map(|(u, slot)| data.line(u, graphs::TANK_TEMPERATURE, "", slot)).collect();
@@ -829,7 +870,7 @@ fn chart_cards(data: &Data) -> Vec<Card> {
 
 /// The cards of the current values: outdoor, hot water, costs, heat pumps, circuits, grid, and
 /// the value cards the user added. Each card draws its title once; its values follow the readings.
-fn value_cards(discovery: &Discovery, latest: RwSignal<Latest>, bounds: Memo<Option<(f64, f64)>>, cost: RwSignal<Option<Result<CostToday, String>>>, range: RwSignal<f64>) -> Vec<Card> {
+fn value_cards(discovery: &Discovery, latest: RwSignal<Latest>, bounds: Memo<Option<(&'static str, f64, f64)>>, cost: RwSignal<Option<Result<CostToday, String>>>) -> Vec<Card> {
     let enabled = discovery.enabled();
     let mut cards: Vec<Card> = Vec::new();
     let mut card = |key: String, row: &'static str, name: String, detail: String, size: Size, view: ViewFn| cards.push(Card { key, row, name, detail, size, series: Vec::new(), view });
@@ -838,19 +879,25 @@ fn value_cards(discovery: &Discovery, latest: RwSignal<Latest>, bounds: Memo<Opt
     card(
         "outdoor".into(),
         "now",
-        label_of(Unit::Controller, graphs::OUTDOOR),
+        t("short.outdoor"),
         detail.clone(),
         Size::Small,
         ViewFn::from(move || {
             let body: FigureBody = Arc::new(move || {
                 latest.with(|l| {
-                    let (value, state, note) = value_text(l, Unit::Controller, graphs::OUTDOOR).unwrap_or((t("value.unavailable"), "error", None));
-                    let range_name = RANGES.iter().find(|(span, _)| *span == range.get()).map(|(_, k)| t(k)).unwrap_or_default();
-                    let context = note.or_else(|| bounds.get().map(|(low, high)| tf("overview.outdoor_range", &[("range", range_name), ("min", with_unit(low, Some("°C")).replace(' ', "\u{a0}")), ("max", with_unit(high, Some("°C")).replace(' ', "\u{a0}"))])));
-                    (value, state, context)
+                    value_text(l, Unit::Controller, graphs::OUTDOOR).unwrap_or((t("value.unavailable"), "error", None))
                 })
             });
-            figure_card(Icon::Temperature, label_of(Unit::Controller, graphs::OUTDOOR), Some(unit_href(Unit::Controller)), Some(("help.controller.1115".into(), Some(Unit::Controller))), body, None)
+            let extremes = move || bounds.get().map(|(period, low, high)| view! {
+                <div class="temperature-range">
+                    <span class="period">{t(period)}</span>
+                    <dl aria-label=t(period)>
+                        <div><dt><span aria-hidden="true">"↓"</span>{t("overview.minimum")}</dt><dd>{with_unit(low, Some("°C"))}</dd></div>
+                        <div><dt><span aria-hidden="true">"↑"</span>{t("overview.maximum")}</dt><dd>{with_unit(high, Some("°C"))}</dd></div>
+                    </dl>
+                </div>
+            });
+            figure_card(Icon::Temperature, t("short.outdoor"), unit_href(Unit::Controller), Some(graphs::OUTDOOR), None, body, Some(extremes.into_any()))
         }),
     );
 
@@ -867,17 +914,9 @@ fn value_cards(discovery: &Discovery, latest: RwSignal<Latest>, bounds: Memo<Opt
             Size::Small,
             ViewFn::from(move || {
                 let body: FigureBody = Arc::new(move || {
-                    latest.with(|l| {
-                        let (value, state, note) = value_text(l, unit, id).unwrap_or((t("value.unavailable"), "error", None));
-                        let setpoint = pump.and_then(|p| reading_of(l, p, graphs::HOT_WATER_SETPOINT).map(|v| (p, v)));
-                        let context = note.unwrap_or_else(|| match setpoint {
-                            Some((p, v)) => tf("overview.hot_water_context", &[("name", label_of(unit, id)), ("setpoint", with_unit(v, dp_of(p, graphs::HOT_WATER_SETPOINT).and_then(|d| d.unit.as_deref())).replace(' ', "\u{a0}"))]),
-                            None => label_of(unit, id),
-                        });
-                        (value, state, Some(context))
-                    })
+                    latest.with(|l| value_text(l, unit, id).unwrap_or((t("value.unavailable"), "error", None)))
                 });
-                figure_card(Icon::Water, t("chart.hot_water"), Some(unit_href(unit)), None, body, None)
+                figure_card(Icon::Water, t("chart.hot_water"), unit_href(unit), Some(id), None, body, None)
             }),
         );
     }
@@ -889,46 +928,43 @@ fn value_cards(discovery: &Discovery, latest: RwSignal<Latest>, bounds: Memo<Opt
         detail.clone(),
         Size::Small,
         ViewFn::from(move || {
+            let title = Memo::new(move |_| if cost.with(|answer| matches!(answer, Some(Ok(c)) if !c.tariffs)) {
+                t("overview.energy_today")
+            } else {
+                t("overview.cost_today")
+            });
             let body: FigureBody = Arc::new(move || match cost.get() {
                 None => (t("value.loading"), "loading", None),
-                Some(Err(text)) => (t("value.unavailable"), "info", Some(text)),
+                Some(Err(reason)) => ("—".into(), "info", Some(reason)),
                 Some(Ok(c)) => {
-                    let amount = |v: f64| if c.tariffs { tf("overview.chf", &[("amount", number(v, 2))]).replace(' ', "\u{a0}") } else { tf("overview.kwh", &[("amount", number(v, 1))]) };
-                    let parts = c.largest.iter().map(|(code, value)| {
-                        format!("{} {}", consumer_label(code), amount(*value))
-                    }).collect::<Vec<_>>().join(" · ");
-                    let time = crate::format::time_of_day(c.at);
-                    let mut yesterday = amount(c.yesterday);
-                    if c.yesterday_incomplete {
-                        yesterday.push_str(&format!(" {}", t("energy.partial_short")));
-                    }
-                    let context = if parts.is_empty() { "overview.cost_context_total" } else { "overview.cost_context" };
-                    let mut lines = vec![tf(context, &[("time", time.clone()), ("parts", parts), ("yesterday", yesterday)])];
-                    if c.heater_unrated {
-                        lines.push(t("overview.cost_heater_missing"));
-                    }
-                    // a clock time the change of the clock skipped or repeated yesterday is named
-                    match c.clock {
-                        zurich::Clock::Missing => lines.push(tf("overview.cost_yesterday_missing", &[("time", time)])),
-                        zurich::Clock::Twice => lines.push(tf("overview.cost_yesterday_twice", &[("time", time)])),
-                        zurich::Clock::Once => {}
-                    }
-                    // the qualifications of the page «Energiekosten»: no tariff, a missing price,
-                    // time before the first tariff period
-                    if !c.tariffs {
-                        lines.push(t("overview.cost_no_tariff"));
-                    }
-                    if let Some(from) = &c.assumed_from {
-                        let date = zurich::parse_date(from).map(crate::format::date_text).unwrap_or_else(|| from.clone());
-                        lines.push(tf("energy.tariff_assumed", &[("date", date)]));
-                    }
-                    let value = if c.incomplete { format!("{} {}", amount(c.today), t("energy.partial_short")) } else { amount(c.today) };
-                    let state = if !c.tariffs || c.incomplete || c.yesterday_incomplete || c.assumed_from.is_some() { "warning" } else { "ok" };
-                    (value, state, Some(lines.join(" ")))
+                    let stale = crate::state::offline_target() == Some(crate::state::OfflineTarget::Backend);
+                    let note = stale.then(|| tf("value.last_read", &[("time", crate::format::date_time(c.at))]));
+                    let state = if stale { "stale" } else if c.needs_tariff() || c.incomplete || c.yesterday_incomplete { "warning" } else { "ok" };
+                    (c.amount(c.today, c.incomplete), state, note)
                 }
             });
-            let action = move || cost.with(|answer| matches!(answer, Some(Ok(c)) if c.heater_unrated)).then(|| view! { <p class="actions">{crate::energy::heater_settings_link()}</p> });
-            figure_card(Icon::Energy, t("nav.energy"), Some(url("energy")), Some(("help.overview.cost".into(), None)), body, Some(action.into_any()))
+            (move || {
+                let details = move || cost.with(|answer| {
+                    let Some(Ok(c)) = answer else { return None };
+                    let yesterday = c.amount(c.yesterday, c.yesterday_incomplete);
+                    let parts = c.largest.iter().map(|(code, value)| {
+                        view! { <div class="metric-pair"><dt>{abbreviated(&consumer_label(code))}</dt><dd>{metric_value(&c.amount(*value, false))}</dd></div> }
+                    }).collect_view();
+                    Some(view! {
+                        <dl class="cost-breakdown">
+                            <div class="metric-pair" data-comparison="yesterday"><dt>{t("overview.yesterday")}</dt><dd>{metric_value(&yesterday)}</dd></div>
+                            {parts}
+                        </dl>
+                        {(c.needs_tariff() || c.heater_unrated).then(|| view! {
+                            <p class="actions">
+                                {c.needs_tariff().then(|| view! { <a href=crate::energy::settings_href()>{t("energy.setup_tariff")}</a> })}
+                                {c.heater_unrated.then(crate::energy::heater_settings_link)}
+                            </p>
+                        })}
+                    })
+                });
+                figure_card(Icon::Energy, title.get(), url("energy"), None, Some(("help.overview.cost".into(), None)), body.clone(), Some(details.into_any()))
+            }).into_any()
         }),
     );
 
@@ -946,36 +982,28 @@ fn value_cards(discovery: &Discovery, latest: RwSignal<Latest>, bounds: Memo<Opt
                         let mut states = Vec::new();
                         for id in [graphs::POWER_HEATING, graphs::POWER_ELECTRICAL] {
                             if let Some((value, state, note)) = value_text(l, u, id) {
-                                rows.push((label_of(u, id), value, note));
+                                rows.push((Some(id), short_of(u, id), value, note));
                                 states.push(state);
                             }
                         }
                         let cop = match (reading_of(l, u, graphs::POWER_HEATING), reading_of(l, u, graphs::POWER_ELECTRICAL)) {
                             (Some(h), Some(e)) if e > 0.0 => number(h / e, 1),
-                            (Some(_), Some(_)) => t("chart.cop_idle"),
+                            (Some(_), Some(_)) => String::from("—"),
+                            _ if l.contains_key(&key(u, graphs::POWER_HEATING)) && l.contains_key(&key(u, graphs::POWER_ELECTRICAL)) => t("value.no_reading"),
                             _ => t("value.loading"),
                         };
-                        rows.push((t("chart.cop"), cop, None));
+                        rows.push((None, t("short.cop"), cop, None));
                         (rows, worst(&states))
                     })
                 });
-                rows_card("pump", Icon::Brand, unit_name(u), Some(unit_href(u)), None, body, None)
+                rows_card("pump", Icon::Brand, unit_name(u), u, None, body, None)
             }),
         );
     }
 
-    let circuits: Vec<(Unit, Option<String>)> = discovery
-        .units
-        .iter()
-        .filter(|state| state.enabled())
-        .filter_map(|state| {
-            let unit = state.unit().filter(|u| u.kind() == UnitKind::Circuit)?;
-            Some((unit, state.config.as_ref().and_then(|c| c.label.clone()).filter(|l| !l.is_empty())))
-        })
-        .collect();
-    for (u, label) in circuits {
-        let pool = crate::circuit_preferences::pool_view(u);
-        let name = crate::format::circuit_name(u, label.as_deref());
+    for u in enabled.iter().copied().filter(|u| u.kind() == UnitKind::Circuit) {
+        let pool = crate::circuit_preferences::is_pool(u);
+        let name = unit_name(u);
         let card_name = name.clone();
         card(
             format!("circuit:{}", u.key()),
@@ -988,12 +1016,16 @@ fn value_cards(discovery: &Discovery, latest: RwSignal<Latest>, bounds: Memo<Opt
                     latest.with(|l| {
                         let mut rows = Vec::new();
                         let mut states = Vec::new();
-                        let ids = if pool { [5801, 5803, 5804, graphs::CIRCUIT_STATUS[0], graphs::FLOW] }
-                                  else { [graphs::CIRCUIT_SETPOINTS[0], shift::HEATING, graphs::CIRCUIT_STATUS[0], graphs::CIRCUIT_STATUS[1], graphs::FLOW] };
-                        for id in ids {
+                        for &id in circuit_card_points(pool, level()) {
                             if let Some((value, state, note)) = value_text(l, u, id) {
-                                let note = if id == 5804 && reading_of(l, u, id) == Some(0.0) { Some(t("circuit.external_request")) } else { note };
-                                rows.push((label_of(u, id), value, note));
+                                let label = match id {
+                                    graphs::FLOW => t("chart.flow_axis"),
+                                    5801 => t("overview.pool_target"),
+                                    5803 => t("overview.flow_target"),
+                                    _ if id == graphs::CIRCUIT_STATUS[0] => t("overview.circuit_status"),
+                                    _ => label_of(u, id),
+                                };
+                                rows.push((Some(id), label, value, note));
                                 states.push(state);
                             }
                         }
@@ -1004,7 +1036,7 @@ fn value_cards(discovery: &Discovery, latest: RwSignal<Latest>, bounds: Memo<Opt
                                      else { (format!("{}#shift-{}", url("temperature"), u.key().replace('/', "-")), "overview.circuit_adjust") };
                 let action = view! { <a href=adjust class:button=move || level() == Level::Beginner>{move || t(text)}</a> }.into_any();
                 let help = if pool { "help.circuit.5801" } else { "overview.circuit_help" };
-                rows_card("circuit", Icon::Circuit, name.clone(), Some(unit_href(u)), Some((help.into(), Some(u))), body, Some(action))
+                rows_card("circuit", Icon::Circuit, name.clone(), u, Some((help.into(), Some(u))), body, Some(action))
             }),
         );
     }
@@ -1020,16 +1052,16 @@ fn value_cards(discovery: &Discovery, latest: RwSignal<Latest>, bounds: Memo<Opt
                 latest.with(|l| {
                     let (lock_value, lock_state, lock_plain) = crate::status::lock_line();
                     let (grid_value, grid_state, _) = crate::status::grid_line();
-                    let mut rows = vec![(label_of(Unit::Controller, crate::status::LOCK), lock_value, lock_plain), (label_of(Unit::Controller, crate::status::GRID), grid_value, None)];
+                    let mut rows = vec![(Some(crate::status::LOCK), label_of(Unit::Controller, crate::status::LOCK), lock_value, lock_plain.filter(|_| lock_state != "ok")), (Some(crate::status::GRID), label_of(Unit::Controller, crate::status::GRID), grid_value, None)];
                     // the operating mode of the SmartGuard, where the device offers it
                     if let Some((value, _, note)) = value_text(l, Unit::Controller, 1106) {
-                        rows.push((label_of(Unit::Controller, 1106), value, note));
+                        rows.push((Some(1106), label_of(Unit::Controller, 1106), value, note));
                     }
                     let state = if lock_state == "loading" || grid_state == "loading" { "loading" } else if lock_state == "info" || grid_state == "info" { "info" } else { "ok" };
                     (rows, state)
                 })
             });
-            rows_card("grid", Icon::Energy, t("overview.grid"), Some(unit_href(Unit::Controller)), Some(("help.overview.grid".into(), Some(Unit::Controller))), body, None)
+            rows_card("grid", Icon::Energy, t("overview.grid"), Unit::Controller, Some(("help.overview.grid".into(), Some(Unit::Controller))), body, None)
         }),
     );
 
@@ -1047,7 +1079,7 @@ fn value_cards(discovery: &Discovery, latest: RwSignal<Latest>, bounds: Memo<Opt
                 format!("value:{}", series.key()),
                 "now",
                 datapoint_name(dp),
-                tf("board.detail_part", &[("part", part.clone())]),
+                part.clone(),
                 Size::Small,
                 ViewFn::from(move || {
                     let part = part.clone();
@@ -1057,7 +1089,7 @@ fn value_cards(discovery: &Discovery, latest: RwSignal<Latest>, bounds: Memo<Opt
                             (value, state, Some(note.unwrap_or_else(|| part.clone())))
                         })
                     });
-                    figure_card(Icon::Parts, label_of(u, id), Some(unit_href(u)), None, body, None)
+                    figure_card(Icon::Parts, label_of(u, id), unit_href(u), Some(id), None, body, None)
                 }),
             );
         }
@@ -1072,22 +1104,25 @@ fn defaults(discovery: &Discovery, level: Level) -> Vec<String> {
     let pumps: Vec<String> = enabled.iter().filter(|u| u.kind() == UnitKind::HeatPump).map(Unit::key).collect();
     let water = enabled.contains(&Unit::sub(3, 1)) || !pumps.is_empty();
     let mut keys = vec!["outdoor".to_owned()];
+    if level == Level::Beginner {
+        keys.extend(circuits.iter().map(|c| format!("circuit:{c}")));
+        if water { keys.push("hot_water".into()); }
+        keys.push("chart:outdoor".into());
+        keys.extend(circuits.iter().map(|c| format!("chart:circuit:{c}")));
+        if water { keys.push("chart:hot_water".into()); }
+        keys.push("cost".into());
+        return keys;
+    }
     if water {
         keys.push("hot_water".into());
     }
     keys.push("cost".into());
-    if level == Level::Beginner {
-        keys.extend(circuits.iter().map(|c| format!("circuit:{c}")));
-        keys.push("chart:outdoor".into());
-        keys.push("chart:hot_water".into());
-        return keys;
-    }
     keys.extend(pumps.iter().map(|p| format!("pump:{p}")));
     keys.extend(circuits.iter().map(|c| format!("circuit:{c}")));
     keys.push("grid".into());
     keys.push("chart:outdoor".into());
     keys.extend(circuits.iter().map(|c| format!("chart:circuit:{c}")));
-    keys.push("chart:hot_water".into());
+    if water { keys.push("chart:hot_water".into()); }
     if enabled.contains(&Unit::sub(2, 1)) || enabled.contains(&Unit::sub(4, 1)) {
         keys.push("chart:buffers".into());
     }
@@ -1154,11 +1189,14 @@ pub fn Overview() -> impl IntoView {
     let latest = RwSignal::new(Latest::new());
     let history = RwSignal::new(None::<Result<HistoryAnswer, Failure>>);
     let report = RwSignal::new(None::<Report>);
-    let pressed_summary = StoredValue::new(None::<i32>);
+    #[derive(Clone, Copy, PartialEq)]
+    enum ChartPress { Pointer(i32), Space, Released }
+    let chart_press = StoredValue::new(None::<ChartPress>);
     let pending_report = StoredValue::new(None::<Report>);
     let cost = RwSignal::new(None::<Result<CostToday, String>>);
     let range = RwSignal::new(RANGES[0].0);
     let editing = RwSignal::new(false);
+    let adding = RwSignal::new(false);
     // the settings lead here with `#customize`: the overview opens for arranging
     let hash = leptos_router::hooks::use_location().hash;
     Effect::new(move |_| {
@@ -1222,7 +1260,7 @@ pub fn Overview() -> impl IntoView {
             let days = (span / 86400.0).ceil() as i64;
             let path = format!("/api/energy/report?from={}&to={}&step=day", zurich::format_date(today - days + 1), zurich::format_date(today));
             if let Ok(ReportAnswer { active: true, report: Some(r) }) = get::<ReportAnswer>(&path).await {
-                if pressed_summary.try_get_value().flatten().is_some() {
+                if chart_press.try_get_value().flatten().is_some() {
                     let _ = pending_report.try_set_value(Some(r));
                 } else {
                     ui_kit::charts::preserve_chart_focus();
@@ -1342,7 +1380,7 @@ pub fn Overview() -> impl IntoView {
                     (k, p.into_iter().filter_map(|q| q.v.map(|v| (q.t, v))).collect())
                 })
                 .collect();
-            let source = if answer.resolution == "raw" { t("overview.source_raw") } else { t("overview.source_aggregate") };
+            let source = if answer.resolution == "raw" { String::new() } else { t("overview.source_aggregate") };
             let (span, end) = displayed_window.get_value().unwrap_or((range.get(), now));
             Some((Some(Data { discovery, points, bounds, gaps, explicit_gaps: answer.explicit_gaps, from: end - span, to: end, report: report.get() }), source))
         } else {
@@ -1353,27 +1391,39 @@ pub fn Overview() -> impl IntoView {
 
     let outdoor_bounds = Memo::new(move |_| {
         data.with(|d| {
-            let points = d.as_ref()?.0.as_ref()?.points.get(&key(Unit::Controller, graphs::OUTDOOR))?;
-            let (low, high) = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.1), b.max(p.1)));
-            low.is_finite().then_some((low, high))
+            let data = d.as_ref()?.0.as_ref()?;
+            let key = key(Unit::Controller, graphs::OUTDOOR);
+            let bounds = data.bounds.get(&key).copied().unwrap_or((f64::INFINITY, f64::NEG_INFINITY));
+            let (low, high) = data.points.get(&key)?.iter().fold(bounds, |(lo, hi), p| (lo.min(p.1), hi.max(p.1)));
+            let period = RANGES.iter().find(|(seconds, _)| (seconds - (data.to - data.from)).abs() < 0.01)
+                .map(|(_, name)| if *name == "range.day" { "overview.day_short" } else { *name })
+                .unwrap_or("overview.source_live");
+            low.is_finite().then_some((period, low, high))
         })
     });
 
     let has_report = Memo::new(move |_| report.with(Option::is_some));
     let charts_config = Memo::new(move |_| {
         let saved = layout();
-        (saved.custom, saved.titles, saved.chart_series, saved.circuits, level())
+        (saved.custom, saved.titles, saved.chart_series, saved.circuits, saved.unit_names, level())
     });
-    // A redraw between pointerdown and pointerup can replace the button under the pointer.
-    // Readings keep arriving. Paint the latest drawings after the native click or cancellation.
+    // A chart control must stay mounted until the browser activates it on pointerup or Space keyup.
+    // Keep collecting readings and paint them after the native click or cancellation.
     let pressed_details = StoredValue::new_local(None::<web_sys::Element>);
+    let pinned_slot = StoredValue::new_local(None::<web_sys::HtmlElement>);
+    let release_slot = move || {
+        if let Some(Some(slot)) = pinned_slot.try_update_value(Option::take) {
+            let _ = slot.remove_attribute("data-chart-press");
+        }
+    };
     let deferred = StoredValue::new(false);
     let resume_drawings = Trigger::new();
     let hold_summary = move |event: web_sys::PointerEvent| {
         if !event.is_primary() || event.button() != 0 { return; }
         let details = event.target().and_then(|target| target.dyn_into::<web_sys::Element>().ok())
-            .and_then(|element| element.closest(".slot[data-plot] :is(button, label, input, summary)").ok().flatten());
+            .and_then(|element| element.closest(".slot[data-plot] .chart :is(button, label, input, summary)").ok().flatten());
         if let Some(details) = details {
+            release_slot();
             // Pin to the overview while cards and alarms inside it update.
             // Scrolling still moves it through the viewport and dragging away still cancels the click.
             if let Some(frame) = details.closest(".slot[data-plot]").ok().flatten()
@@ -1388,21 +1438,21 @@ pub fn Overview() -> impl IntoView {
                     let _ = style.set_property(property, &format!("{value}px"));
                 }
                 let _ = slot.set_attribute("data-chart-press", "");
+                // A native click can replace the checkbox before the next animation frame.
+                pinned_slot.set_value(Some(slot));
             }
-            pressed_summary.set_value(Some(event.pointer_id()));
+            chart_press.set_value(Some(ChartPress::Pointer(event.pointer_id())));
             pressed_details.set_value(Some(details));
         }
     };
     let resume = move || {
+        release_slot();
         if let Some(Some(details)) = pressed_details.try_update_value(Option::take) {
             if let Some(parent) = details.parent_element().and_then(|p| p.dyn_into::<web_sys::HtmlDetailsElement>().ok()) {
                 ui_kit::charts::remember_disclosure(&parent);
             }
-            if let Some(slot) = details.closest(".slot[data-chart-press]").ok().flatten() {
-                let _ = slot.remove_attribute("data-chart-press");
-            }
         }
-        pressed_summary.set_value(None);
+        chart_press.set_value(None);
         if let Some(Some(latest)) = pending_report.try_update_value(Option::take) {
             ui_kit::charts::preserve_chart_focus();
             report.set(Some(latest));
@@ -1412,27 +1462,39 @@ pub fn Overview() -> impl IntoView {
             resume_drawings.notify();
         }
     };
-    let finish_press = move |event: web_sys::PointerEvent| {
-        let id = Some(event.pointer_id());
-        if pressed_summary.get_value() == id {
+    let hold_space = move |event: web_sys::KeyboardEvent| {
+        if event.key() == " " && !event.repeat() && event.target()
+            .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+            .is_some_and(|el| el.matches(".slot[data-plot] .chart :is(button, input[type=checkbox], summary)").unwrap_or(false)) {
+            chart_press.set_value(Some(ChartPress::Space));
+        }
+    };
+    let finish_press = move |press| {
+        if chart_press.get_value() == Some(press) {
+            chart_press.set_value(Some(ChartPress::Released));
             request_animation_frame(move || {
-                if pressed_summary.try_get_value() == Some(id) { resume(); }
+                if chart_press.try_get_value() == Some(Some(ChartPress::Released)) { resume(); }
             });
         }
     };
-    let up = window_event_listener(leptos::ev::pointerup, finish_press);
-    let cancel = window_event_listener(leptos::ev::pointercancel, finish_press);
+    let finish_pointer = move |event: web_sys::PointerEvent| finish_press(ChartPress::Pointer(event.pointer_id()));
+    let up = window_event_listener(leptos::ev::pointerup, finish_pointer);
+    let cancel = window_event_listener(leptos::ev::pointercancel, finish_pointer);
+    let key_up = window_event_listener(leptos::ev::keyup, move |event| {
+        if event.key() == " " { finish_press(ChartPress::Space); }
+    });
     let blur = window_event_listener(leptos::ev::blur, move |_| resume());
-    on_cleanup(move || { up.remove(); cancel.remove(); blur.remove(); });
+    on_cleanup(move || { up.remove(); cancel.remove(); key_up.remove(); blur.remove(); });
     // Prepare the series once per history update. Each card picks its own drawing
     // from this index; its ResizeObserver independently measures the space available.
     let drawings = Memo::new_owning(move |previous| {
+        let _ = level();
         resume_drawings.track();
         charts_config.track();
         let _ = ui_kit::text::language();
         let _ = crate::userview::together_k();
         data.track();
-        if pressed_summary.get_value().is_some() && let Some(views) = previous {
+        if chart_press.get_value().is_some() && let Some(views) = previous {
             deferred.set_value(true);
             return (views, false);
         }
@@ -1445,7 +1507,7 @@ pub fn Overview() -> impl IntoView {
     // New readings do not change the board arrangement.
     let cards = Signal::derive(move || {
         let Some(Ok(discovery)) = units() else { return Vec::new() };
-        let mut cards = value_cards(&discovery, latest, outdoor_bounds, cost, range);
+        let mut cards = value_cards(&discovery, latest, outdoor_bounds, cost);
         let skeleton = Data { discovery, points: Points::new(), bounds: Bounds::new(), gaps: Gaps::new(), explicit_gaps: false, from: 0.0, to: 1.0, report: if has_report.get() { report.get_untracked() } else { None } };
         charts_config.track();
         cards.extend(untrack(|| chart_cards(&skeleton)).into_iter().map(|card| {
@@ -1474,7 +1536,7 @@ pub fn Overview() -> impl IntoView {
         _ => Vec::new(),
     });
 
-    let source = move || data.get().map(|(_, s)| s).unwrap_or_default();
+    let source = move || data.with(|value| value.as_ref().map(|(_, label)| label.clone()).filter(|label| !label.is_empty()));
     let active = move || matches!(recorder.get(), Some(Ok(info)) if info.active);
 
     // the first visits of a user who chose no level: the other two levels, one click each
@@ -1482,37 +1544,24 @@ pub fn Overview() -> impl IntoView {
         let s = stored()?;
         (!s.layout.chosen && s.layout.visits <= LEVEL_HINT_VISITS && level() == Level::Standard).then(|| {
             view! {
-                <p class="level-hint">
-                    {tf("ui.level.hint", &[("level", Level::Standard.name())])}
+                <p class="level-hint" role="group" aria-label=t("ui.level.title")>
                     <button type="button" class="link" on:click=move |_| set_level(Level::Beginner)>{tf("ui.level.less", &[("level", Level::Beginner.name())])}</button>
                     <button type="button" class="link" on:click=move |_| set_level(Level::Expert)>{tf("ui.level.more", &[("level", Level::Expert.name())])}</button>
                 </p>
             }
         })
     };
-    let beginner_end = move || {
-        (level() == Level::Beginner).then(|| {
-            view! {
-                <p class="level-more">
-                    {t("ui.level.beginner_more")}
-                    <button type="button" class="link" on:click=move |_| set_level(Level::Standard)>{tf("ui.level.switch_to", &[("level", Level::Standard.name())])}</button>
-                </p>
-            }
-        })
-    };
-
     let body = move || match blocked.get() {
         Some(None) => view! { <p class="message info" role="status">{t("overview.loading")}</p> }.into_any(),
         Some(Some(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
         None => view! {
-            <Board rows=Signal::derive(rows) cards=cards defaults=default_keys editing=editing series=options />
-            {beginner_end}
+            <Board rows=Signal::derive(rows) cards=cards defaults=default_keys editing=editing adding=adding series=options />
         }
         .into_any(),
     };
 
     view! {
-        <section class="overview" on:pointerdown=hold_summary>
+        <section class="overview" on:pointerdown=hold_summary on:keydown=hold_space>
             <div class="page-head">
                 <h1>{move || t("overview.title")}</h1>
                 {move || active().then(|| view! {
@@ -1531,11 +1580,15 @@ pub fn Overview() -> impl IntoView {
                             .collect_view()}
                     </fieldset>
                 })}
+                <div class="board-tools">
+                <button type="button" class="chart-add" data-board-action="add" disabled=move || !matches!(units(), Some(Ok(_)))
+                    aria-label=move || t("ui.board.add_tile") title=move || t("ui.board.add_tile") on:click=move |_| adding.set(true)>{icon(Icon::Plus)}</button>
                 <button type="button" class="customize" aria-label=move || t("ui.board.customize") title=move || t("ui.board.customize")
                     aria-pressed=move || editing.get().to_string() on:click=move |_| editing.update(|e| *e = !*e)>
                     {icon(Icon::Settings)} <span class="customize-label">{move || t("ui.board.customize")}</span>
                 </button>
-                <p class="source" data-recorder=move || if active() { "active" } else { "inactive" }>{source}</p>
+                </div>
+                {move || source().map(|label| view! { <p class="source" data-recorder=if active() { "active" } else { "inactive" }>{label}</p> })}
             </div>
             {hint}
             <Alarm />

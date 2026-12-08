@@ -3,7 +3,7 @@ use crate::board::SeriesOption;
 use crate::icons::{Icon, icon};
 use crate::text::{abbreviated, t, tf};
 use leptos::{html, prelude::*};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use wasm_bindgen::JsCast;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -47,10 +47,12 @@ pub fn ChartEditor(
     initial: ChartEdit,
     #[prop(optional)] creating: bool,
     options: Vec<SeriesOption>,
+    #[prop(optional)] tiles: Vec<(String, String, String)>,
+    #[prop(optional)] on_add_tile: Option<Callback<String>>,
     on_save: Callback<ChartEdit>,
     on_cancel: Callback<()>,
 ) -> impl IntoView {
-    let heading = if creating { t("ui.editor.add") } else { t("ui.editor.edit") };
+    let heading = if creating && on_add_tile.is_some() { t("ui.board.add_tile") } else if creating { t("ui.editor.add") } else { t("ui.editor.edit") };
     let dialog_name = heading.clone();
     let last = StoredValue::new(initial.clone());
     let timer = StoredValue::new_local(None::<TimeoutHandle>);
@@ -62,6 +64,10 @@ pub fn ChartEditor(
     let title = RwSignal::new(initial.title);
     let chosen = RwSignal::new(initial.series);
     let query = RwSignal::new(String::new());
+    let tile_mode = RwSignal::new(false);
+    let tile_key = RwSignal::new(String::new());
+    let mut tile_options = BTreeMap::<String, Vec<(String, String)>>::new();
+    for (part, key, name) in tiles { tile_options.entry(part).or_default().push((key, name)); }
     let terms = Memo::new(move |_| query.get().to_lowercase().split_whitespace().map(str::to_owned).collect::<Vec<_>>());
     let dialog = NodeRef::<html::Dialog>::new();
     let title_input = NodeRef::<html::Input>::new();
@@ -83,26 +89,38 @@ pub fn ChartEditor(
     };
     let changed = move || { if !creating { publish(); } };
     let keywords: Vec<_> = options.iter().map(|o| format!("{} {} {} {}", o.name, o.part, o.unit, o.key).to_lowercase()).collect();
-    let available = options.into_iter().zip(keywords.iter().cloned()).map(|(o, words)| {
-        let subtitle = metadata(&o);
-        let key = o.key;
-        let toggle = key.clone();
-        let current = key.clone();
-        let fixed = key.clone();
+    let mut parts: BTreeMap<String, Vec<_>> = BTreeMap::new();
+    for (option, words) in options.into_iter().zip(keywords.iter().cloned()) {
+        parts.entry(option.part.clone()).or_default().push((option, words));
+    }
+    let available = parts.into_iter().map(|(part, options)| {
+        let group_words: Vec<_> = options.iter().map(|(_, words)| words.clone()).collect();
+        let readings = options.into_iter().map(|(o, words)| {
+            let unit = o.unit;
+            let key = o.key;
+            let toggle = key.clone();
+            let current = key.clone();
+            let fixed = key.clone();
+            view! {
+                <label data-option="" hidden=move || terms.with(|tokens| !tokens.iter().all(|term| words.contains(term)))>
+                    <input type="checkbox" value=key disabled=move || !creating && chosen.with(|v| v.len() == 1 && v.contains(&fixed))
+                        prop:checked=move || chosen.with(|keys| keys.contains(&current))
+                        on:change=move |ev| {
+                            let check = event_target_checked(&ev);
+                            chosen.update(|keys| {
+                                if check && !keys.contains(&toggle) { keys.push(toggle.clone()); }
+                                if !check { keys.retain(|k| k != &toggle); }
+                            });
+                            changed();
+                        } />
+                    <span class="chart-editor-reading"><span>{abbreviated(&o.name)}</span><small>{abbreviated(&unit)}</small></span>
+                </label>
+            }
+        }).collect_view();
         view! {
-            <label data-option="" hidden=move || terms.with(|tokens| !tokens.iter().all(|term| words.contains(term)))>
-                <input type="checkbox" value=key disabled=move || !creating && chosen.with(|v| v.len() == 1 && v.contains(&fixed))
-                    prop:checked=move || chosen.with(|keys| keys.contains(&current))
-                    on:change=move |ev| {
-                        let check = event_target_checked(&ev);
-                        chosen.update(|keys| {
-                            if check && !keys.contains(&toggle) { keys.push(toggle.clone()); }
-                            if !check { keys.retain(|k| k != &toggle); }
-                        });
-                        changed();
-                    } />
-                <span class="chart-editor-reading"><span>{abbreviated(&o.name)}</span><small>{abbreviated(&subtitle)}</small></span>
-            </label>
+            <fieldset hidden=move || terms.with(|tokens| !group_words.iter().any(|words| tokens.iter().all(|term| words.contains(term))))>
+                <legend>{abbreviated(&part)}</legend>{readings}
+            </fieldset>
         }
     }).collect_view();
     let no_results = move || terms.with(|tokens| !keywords.iter().any(|text| tokens.iter().all(|term| text.contains(term))));
@@ -118,6 +136,14 @@ pub fn ChartEditor(
     };
     let submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
+        if creating && tile_mode.get_untracked() {
+            let key = tile_key.get_untracked();
+            if let Some(add) = on_add_tile.filter(|_| !key.is_empty()) {
+                if let Some(node) = dialog.get_untracked() { node.close(); }
+                add.run(key);
+            }
+            return;
+        }
         if creating && !chosen.with_untracked(Vec::is_empty) {
             if let Some(node) = dialog.get_untracked() { node.close(); }
             publish();
@@ -176,7 +202,21 @@ pub fn ChartEditor(
                 <header class="chart-editor-heading"><h2>{heading}</h2>
                     <button type="button" aria-label=t("ui.editor.close") on:click=move |_| close()>{icon(Icon::Close)}</button>
                 </header>
-                <label class="chart-editor-field"><span>{t("ui.editor.title")}</span>
+                {(creating && on_add_tile.is_some()).then(|| view! {
+                    <div class="chart-kinds" role="group" aria-label=t("ui.board.add_tile")>
+                        <button type="button" aria-pressed=move || (!tile_mode.get()).to_string() on:click=move |_| tile_mode.set(false)>{t("ui.board.custom")}</button>
+                        <button type="button" aria-pressed=move || tile_mode.get().to_string() on:click=move |_| tile_mode.set(true)>{t("ui.board.existing_tile")}</button>
+                    </div>
+                })}
+                <label class="chart-editor-field" hidden=move || !tile_mode.get()><span>{t("ui.board.choose")}</span>
+                    <select aria-label=t("ui.board.choose") on:change=move |event| tile_key.set(event_target_value(&event))>
+                        <option value="" selected disabled>{t("ui.board.choose")}</option>
+                        {tile_options.into_iter().map(|(part, choices)| view! {
+                            <optgroup label=part>{choices.into_iter().map(|(key, name)| view! { <option value=key>{name}</option> }).collect_view()}</optgroup>
+                        }).collect_view()}
+                    </select>
+                </label>
+                <label class="chart-editor-field" hidden=move || tile_mode.get()><span>{t("ui.editor.title")}</span>
                     <input type="text" node_ref=title_input prop:value=move || title.get() on:input=move |ev| {
                         title.set(event_target_value(&ev));
                         if !creating {
@@ -185,7 +225,7 @@ pub fn ChartEditor(
                         }
                     } on:blur=move |_| { stop_timer(); changed(); } />
                 </label>
-                <div class="chart-editor-panes">
+                <div class="chart-editor-panes" hidden=move || tile_mode.get()>
                     <section class="chart-editor-pane">
                         <h3>{t("ui.editor.available")}</h3>
                         <label class="chart-editor-field"><span>{t("ui.editor.search")}</span>
@@ -205,7 +245,7 @@ pub fn ChartEditor(
                 </div>
                 {creating.then(|| view! {
                     <footer class="chart-editor-footer">
-                        <button type="submit" class="primary" disabled=move || chosen.with(Vec::is_empty)>{t("ui.editor.add")}</button>
+                        <button type="submit" class="primary" disabled=move || if tile_mode.get() { tile_key.with(String::is_empty) } else { chosen.with(Vec::is_empty) }>{move || if tile_mode.get() { t("ui.board.add_one") } else { t("ui.editor.add") }}</button>
                     </footer>
                 })}
             </form>

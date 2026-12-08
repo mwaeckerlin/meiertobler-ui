@@ -549,6 +549,7 @@ impl ChartMenu {
     }
 
     fn set(&self, open: bool, table: bool) {
+        let previous_focus = document().active_element();
         OPEN.with(|states| {
             let mut states = states.borrow_mut();
             states.insert(format!("{}:options", self.key), open);
@@ -560,6 +561,11 @@ impl ChartMenu {
             let anchor = self.anchor;
             request_animation_frame(move || {
                 use wasm_bindgen::JsCast;
+                // The user can tab to another visible control before this frame is painted.
+                if let Some(current) = document().active_element()
+                    && current.tag_name() != "BODY" && previous_focus.as_ref() != Some(&current) {
+                    return;
+                }
                 let selector = if table { "[data-chart-series]" } else { ".chart-config input, .chart-config button" };
                 let target = anchor.try_get_untracked().flatten().and_then(|button| button.closest("figure").ok().flatten())
                     .and_then(|chart| chart.query_selector(selector).ok().flatten())
@@ -804,13 +810,19 @@ pub fn LineChart(
             {notes}{descriptions()}
         }.into_any(), Some(table_view()))
     };
+    let selection_menu = menu.clone();
     let drawing = move || {
         let off = off.get();
         let lines = all_lines.get_value();
         let shown: Vec<&Line> = lines.iter().filter(|l| !off.contains(&l.key)).collect();
         if shown.is_empty() {
+            let selection_menu = selection_menu.clone();
             return view! {
-                <p class="empty chart-no-series">{t("ui.chart.select_series")}</p>
+                <div class="empty chart-no-series">{if band {
+                    view! { <span>{t("ui.chart.none_selected")}</span> }.into_any()
+                } else {
+                    view! { <button type="button" on:click=move |_| selection_menu.set(true, false)>{t("ui.chart.select_series")}</button> }.into_any()
+                }}</div>
                 {panel(().into_any())}
             }.into_any();
         }

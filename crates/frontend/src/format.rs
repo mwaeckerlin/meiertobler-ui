@@ -238,37 +238,43 @@ mod circuit_name_tests {
     use super::*;
 
     #[test]
-    fn f36_circuit_names_show_the_number_and_each_distinct_name_once() {
+    fn device_name_follows_the_controller_until_the_user_overrides_it() {
         let number = "Heiz-/Kühlkreis 50";
-        assert_eq!(circuit_labels(number, None, None), number);
-        assert_eq!(circuit_labels(number, Some(number), Some(number)), number);
-        assert_eq!(circuit_labels(number, Some("Gebäude"), Some(" GEBÄUDE ")), "Heiz-/Kühlkreis 50 · Gebäude");
-        assert_eq!(circuit_labels(number, None, Some("50: Pool Anforderung extern")), "Heiz-/Kühlkreis 50 · 50: Pool Anforderung extern");
-        assert_eq!(circuit_labels(number, Some("Schwimmbad"), Some("50: Pool Anforderung extern")), "Heiz-/Kühlkreis 50 · Schwimmbad · 50: Pool Anforderung extern");
+        assert_eq!(display_name(number, None, None), number);
+        assert_eq!(display_name(number, Some("  "), Some("  ")), number);
+        assert_eq!(display_name(number, None, Some("50")), number);
+        assert_eq!(display_name("Regler", None, Some("3165")), "Regler · 3165");
+        assert_eq!(display_name(number, None, Some(" 50: Pool Anforderung extern ")), "50: Pool Anforderung extern");
+        assert_eq!(display_name(number, Some(" Schwimmbad "), Some("50: Pool Anforderung extern")), "Schwimmbad");
+        assert_eq!(display_name("Warmwassererwärmer", None, Some("Speicher West")), "Speicher West");
     }
 }
 
-/// Keep the circuit designation first, then the user's and the device's distinct names.
-pub fn circuit_labels(technical: &str, personal: Option<&str>, configured: Option<&str>) -> String {
-    let mut labels = vec![technical];
-    for label in [personal, configured].into_iter().flatten().map(str::trim).filter(|v| !v.is_empty()) {
-        let folded = label.to_lowercase();
-        if !labels.iter().any(|existing| existing.to_lowercase() == folded) {
-            labels.push(label);
-        }
+fn display_name(technical: &str, personal: Option<&str>, configured: Option<&str>) -> String {
+    if let Some(alias) = personal.map(str::trim).filter(|s| !s.is_empty()) {
+        return alias.to_owned();
     }
-    labels.join(" · ")
-}
-
-pub fn circuit_name(unit: Unit, configured: Option<&str>) -> String {
-    circuit_labels(&circuit_number(unit), crate::circuit_preferences::name(unit).as_deref(), configured)
+    let Some(name) = configured.map(str::trim).filter(|s| !s.is_empty()) else { return technical.to_owned() };
+    if name.bytes().all(|b| b.is_ascii_digit()) {
+        if technical.split_whitespace().last() == Some(name) { return technical.to_owned(); }
+        return format!("{technical} · {name}");
+    }
+    name.to_owned()
 }
 
 pub fn unit_name(unit: Unit) -> String {
+    display_name(&technical_unit_name(unit), crate::circuit_preferences::name(unit).as_deref(), crate::state::configured_unit_label(unit).as_deref())
+}
+
+pub fn default_unit_name(unit: Unit) -> String {
+    display_name(&technical_unit_name(unit), None, crate::state::configured_unit_label(unit).as_deref())
+}
+
+pub fn technical_unit_name(unit: Unit) -> String {
     match unit {
         Unit::Controller => t("unit.controller"),
         Unit::Sub { subsystem, instance } => match unit.kind() {
-            UnitKind::Circuit => circuit_name(unit, None),
+            UnitKind::Circuit => circuit_number(unit),
             UnitKind::HeatingBuffer => t("unit.heating_buffer"),
             UnitKind::HotWater => t("unit.hot_water"),
             UnitKind::CoolingBuffer => t("unit.cooling_buffer"),

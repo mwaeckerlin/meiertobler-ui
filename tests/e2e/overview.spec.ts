@@ -227,7 +227,7 @@ test('F6 F3 F27 the lock signal reads Deaktiviert in the form the device sends i
   const grid = card(page, 'grid').locator('article.card.grid')
   await expect(grid.locator('h3')).toHaveText('Stromnetz')
   const lock = (await gridRows(page)).find((r) => r.name === 'EVU-Sperre Status')
-  expect(lock, 'the row of 2053 in the card «Stromnetz»').toEqual({ name: 'EVU-Sperre Status', value: 'Deaktiviert', small: 'keine EVU-Sperre gemeldet' })
+  expect(lock, 'the row of 2053 in the card «Stromnetz»').toEqual({ name: 'EVU-Sperre Status', value: 'Deaktiviert', small: '' })
   // no note of the type the device sent, and the card is in order
   await expect(grid.locator('.note')).toHaveCount(0)
   await expect(grid).toHaveAttribute('data-state', 'ok')
@@ -302,7 +302,7 @@ test('F7 F30 each bar of the state timeline starts at the time of its first valu
   expect(lefts.length).toBeGreaterThanOrEqual(8)
   expect(Math.max(...lefts) - Math.min(...lefts), `bars start between ${Math.min(...lefts)} and ${Math.max(...lefts)}`).toBeLessThanOrEqual(1.5)
   // the axis names the times: distinct, in order, side by side
-  const readTicks = () => figure.locator('svg text.tick, .timeline-tick').evaluateAll((els) => els
+  const readTicks = () => figure.locator('svg text.tick:visible, .timeline-tick:visible').evaluateAll((els) => els
     .map((e) => ({ text: (e.textContent ?? '').trim(), box: e.getBoundingClientRect() }))
     .filter((t) => /^\d{2}:\d{2}(:\d{2})?$/.test(t.text))
     .map((t) => ({ text: t.text, left: t.box.left, right: t.box.right })))
@@ -334,7 +334,7 @@ test('F7 F30 the recorded history starts a few minutes ago, so every bar of the 
   }))
   expect(places.length).toBeGreaterThanOrEqual(2)
   for (const p of places) expect(p.start, 'the bar starts at its first value, minutes before the end of 24 hours').toBeGreaterThan(0.9)
-  const ticks = await timeline(page).locator('.timeline-tick').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().left))
+  const ticks = await timeline(page).locator('.timeline-tick:visible').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().left))
   expect(ticks.length, 'labels on the axis of 24 hours').toBeGreaterThanOrEqual(3)
   expect(new Set(ticks.map(Math.round)).size,'the labels of the axis stand at different places').toBe(ticks.length)
 })
@@ -395,7 +395,7 @@ test('F30 the state timeline draws only the rows that changed, folds the others,
 test('F7 the ticks of every axis differ from each other', async ({ page }) => {
   await loggedIn(page, 'live')
   await overviewReady(page)
-  await expect(page.locator('figure.chart').filter({ has: page.getByRole('heading', { name: 'Heiz-/Kühlkreis 50: Vorlauf in Abhängigkeit von der Aussentemperatur' }) }).locator('circle.dot').first()).toBeVisible()
+  await expect(page.locator('figure.chart').filter({ has: page.getByRole('heading', { name: '50 FBH Haus: Vorlauf in Abhängigkeit von der Aussentemperatur' }) }).locator('circle.dot').first()).toBeVisible()
   expect(await tickProblems(page)).toEqual([])
 })
 
@@ -415,7 +415,7 @@ test('F7 a chart already drawn takes the width of its card when resized, without
   page.on('response', (response) => { if (new URL(response.url()).pathname === '/api/history') answers++ })
   await loggedIn(page, 'postgres')
   await overviewReady(page)
-  await expect(page.locator('.page-head .source')).toContainText('Aufgezeichneter Verlauf')
+  await expect(page.locator('.page-head .source')).toHaveText('Einzelmessungen')
   hold = true
   // the next round asks again and waits; the answer before it was drawn a round earlier
   await expect.poll(() => held, { timeout: 30_000 }).toBeGreaterThan(0)

@@ -39,6 +39,8 @@ pub enum FaultKind {
     NotFound,
     Refuse,
     Slow,
+    /// Delay the read following an accepted write to the same datapoint.
+    SlowReadback,
 }
 
 /// A fault applies to every request whose path contains `path` and whose method is `method`.
@@ -214,11 +216,18 @@ impl FakeState {
         inner
             .faults
             .iter()
-            .find(|f| {
+            .filter(|f| {
                 f.path.as_deref().is_none_or(|p| path.contains(p))
                     && f.method.as_deref().is_none_or(|m| m.eq_ignore_ascii_case(method.as_str()))
             })
-            .map(|f| f.kind)
+            .find_map(|f| match f.kind {
+                FaultKind::SlowReadback => {
+                    let previous = inner.requests.iter().rev().find(|r| r.path == path);
+                    (method == Method::GET && previous.is_some_and(|r| r.method == "POST" && (200..300).contains(&r.status)))
+                        .then_some(FaultKind::Slow)
+                }
+                other => Some(other),
+            })
     }
 
     fn log(&self, received: Received) {

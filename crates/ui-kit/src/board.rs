@@ -1,12 +1,11 @@
-//! The configurable overview: cards in rows under their headings. The application names every
-//! card, its initial group and its default size. The board saves each change to the user profile.
-//! card, its initial group and its default size. The board saves each change to the user profile.
+//! A dashboard of readings and charts in the user's chosen order.
 
 use crate::chart_editor::{ChartEdit, ChartEditor};
+use crate::icons::{Icon, icon};
 use crate::board_move::ChartGrip;
 use crate::charts::BoardChartActions;
-use crate::text::{abbreviated, t, tf};
-use crate::view::{Layout, Level, Size, layout, level, stored, update_layout};
+use crate::text::{t, tf};
+use crate::view::{Layout, Size, layout, level, update_layout};
 use leptos::prelude::*;
 use leptos::context::Provider;
 use wasm_bindgen::JsCast;
@@ -52,7 +51,7 @@ struct Placed {
 
 /// The cards of each row in their order, the hidden cards, and the number of stored keys the
 /// application no longer offers (a part that left the installation).
-fn arrange(rows: &[Row], cards: &[Card], defaults: &[String], layout: &Layout) -> (Vec<(Row, Vec<Placed>)>, Vec<Card>, usize) {
+fn arrange(rows: &[Row], cards: &[Card], defaults: &[String], layout: &Layout) -> (Vec<Placed>, usize) {
     // an own chart of the draft has its card once the layout is stored; until then a card says so
     let pending: Vec<Card> = layout
         .custom
@@ -77,44 +76,20 @@ fn arrange(rows: &[Row], cards: &[Card], defaults: &[String], layout: &Layout) -
             shown.push(card);
         }
     }
-    let hidden: Vec<Card> = layout.hidden.iter().filter_map(|k| find(k).cloned()).collect();
     let known = |key: &String| cards.iter().any(|c| c.key == *key);
     let missing = layout.hidden.iter().chain(layout.added.iter()).filter(|k| !known(k)).count();
     let changed = layout.changed();
-    let arranged = rows
-        .iter()
-        .map(|row| {
-            let mut members: Vec<&Card> = shown.iter().copied().filter(|c| {
-                layout.chart_groups.get(&c.key).filter(|group| rows.iter().any(|r| r.id == group.as_str())).map(String::as_str).unwrap_or(c.row) == row.id
-            }).collect();
-            if let Some(order) = layout.order.get(row.id) {
-                let place = |c: &Card| order.iter().position(|k| *k == c.key).unwrap_or(usize::MAX);
-                members.sort_by_key(|c| place(c));
-            }
-            let placed = members
-                .into_iter()
-                .map(|c| Placed {
-                    card: c.clone(),
-                    size: if is_chart(&c.key) { Size::Medium } else { layout.size.get(&c.key).copied().unwrap_or(c.size) },
-                    new: changed && !layout.known.is_empty() && defaults.contains(&c.key) && !layout.known.contains(&c.key),
-                })
-                .collect();
-            (row.clone(), placed)
+    let keys: Vec<_> = shown.iter().map(|card| card.key.clone()).collect();
+    let legacy = rows.iter().map(|row| (row.id, shown.iter().filter(|c| c.row == row.id).map(|c| c.key.clone()).collect())).collect::<Vec<_>>();
+    let arranged = layout.dashboard_card_order(&keys, &legacy).into_iter().filter_map(|key| {
+        let c = find(&key)?;
+        Some(Placed {
+            card: c.clone(),
+            size: if is_chart(&key) { Size::Medium } else { layout.size.get(&key).copied().unwrap_or(c.size) },
+            new: changed && !layout.known.is_empty() && defaults.contains(&key) && !layout.known.contains(&key),
         })
-        .collect();
-    (arranged, hidden, missing)
-}
-
-/// Moves a card one place within its row of the draft.
-fn shift(draft: &mut Layout, row: &'static str, order: Vec<String>, key: &str, by: isize) {
-    let mut order = order;
-    let Some(at) = order.iter().position(|k| k == key) else { return };
-    let to = at as isize + by;
-    if to < 0 || to as usize >= order.len() {
-        return;
-    }
-    order.swap(at, to as usize);
-    draft.order.insert(row.to_owned(), order);
+    }).collect();
+    (arranged, missing)
 }
 
 fn is_chart(key: &str) -> bool {
@@ -201,6 +176,7 @@ pub fn Board(
     /// The keys of the default of the current level, in their order.
     defaults: Signal<Vec<String>>,
     editing: RwSignal<bool>,
+    adding: RwSignal<bool>,
     /// The series an own chart may show; empty where the application offers none.
     #[prop(optional, into)]
     series: Signal<Vec<SeriesOption>>,
@@ -208,17 +184,11 @@ pub fn Board(
     let confirm_reset = RwSignal::new(false);
     let edit_chart = RwSignal::new(None::<(Option<String>, ChartEdit)>);
     let rename = RwSignal::new(None::<(String, String)>);
-    // the number of own changes kept when the level changes
-    let kept = RwSignal::new(None::<usize>);
-    Effect::new(move |was: Option<Option<Level>>| {
-        let now = stored().is_some().then(level);
-        if let (Some(Some(before)), Some(after)) = (was, now) {
-            if before != after {
-                let count = layout().changes();
-                kept.set((count > 0).then_some(count));
-            }
+    Effect::new(move |_| {
+        if adding.get() {
+            adding.set(false);
+            edit_chart.set(Some((None, ChartEdit::default())));
         }
-        now
     });
     // the parts of the layout that arrange the board: a switch of a series or a counted visit
     // leaves the board as it stands
@@ -235,26 +205,19 @@ pub fn Board(
     let move_chart = Callback::new(move |(from, to, after): (String, String, bool)| {
         if from == to { return; }
         let mut next = read_layout();
-        let (groups, _, _) = arrange(&rows.get_untracked(), &cards.get_untracked(), &defaults.get_untracked(), &next);
-        let Some((row, members)) = groups.iter().find(|(_, cards)| cards.iter().any(|p| p.card.key == to)) else { return };
-        let Some(source) = groups.iter().flat_map(|(_, cards)| cards).find(|p| p.card.key == from) else { return };
-        for order in next.order.values_mut() { order.retain(|k| k != &from); }
-        if row.id == source.card.row { next.chart_groups.remove(&from); }
-        else { next.chart_groups.insert(from.clone(), row.id.into()); }
-        let mut order: Vec<_> = members.iter().map(|p| p.card.key.clone()).filter(|k| k != &from).collect();
-        let Some(index) = order.iter().position(|k| k == &to) else { return };
+        let (shown, _) = arrange(&rows.get_untracked(), &cards.get_untracked(), &defaults.get_untracked(), &next);
+        let mut order: Vec<_> = shown.into_iter().map(|p| p.card.key).collect();
+        if !order.contains(&from) { return; }
+        order.retain(|key| key != &from);
+        let Some(index) = order.iter().position(|key| key == &to) else { return };
         order.insert(index + usize::from(after), from.clone());
-        next.order.insert(row.id.into(), order);
+        next.set_dashboard_card_order(order);
         apply(next, Some((from, "[data-chart-grip]")));
     });
     let click = move |event: leptos::ev::MouseEvent| {
         let Some(button) = event.target().and_then(|node| node.dyn_into::<web_sys::Element>().ok())
             .and_then(|el| el.closest("button[data-board-action]").ok().flatten()) else { return };
         let action = button.get_attribute("data-board-action").unwrap_or_default();
-        if action == "add" {
-            edit_chart.set(Some((None, ChartEdit { title: String::new(), series: Vec::new() })));
-            return;
-        }
         let Some(key) = button.closest(".slot[data-plot]").ok().flatten().and_then(|slot| slot.get_attribute("data-card")) else { return };
         let mut next = read_layout();
         let Some(card) = cards.get_untracked().into_iter().find(|c| c.key == key) else { return };
@@ -270,7 +233,7 @@ pub fn Board(
         }
     };
     let save_series = Callback::new(move |values: ChartEdit| {
-        let Some((key, _)) = edit_chart.get_untracked() else { return };
+        let Some((key, opened)) = edit_chart.get_untracked() else { return };
         let mut next = read_layout();
         let creating = key.is_none();
         let key = if let Some(key) = key {
@@ -284,7 +247,10 @@ pub fn Board(
             next.added.push(key.clone());
             key
         };
-        next.titles.insert(key.clone(), values.title);
+        // Editing only the series keeps a built-in title linked to the current device name.
+        if creating || next.titles.contains_key(&key) || values.title != opened.title {
+            next.titles.insert(key.clone(), values.title);
+        }
         if creating { edit_chart.set(None); }
         apply(next, creating.then_some((key, "[data-board-action=rename]")));
     });
@@ -293,42 +259,23 @@ pub fn Board(
         let cards = cards.get();
         let defaults = defaults.get();
         let layout = current.get();
-        let (arranged, hidden, missing) = arrange(&rows, &cards, &defaults, &layout);
-        let first_charts = arranged.iter().find(|(_, cards)| cards.iter().any(|p| is_chart(&p.card.key))).map(|(row, _)| row.id);
-        let available = !series.get().is_empty();
-        let add_chart = || view! {
-            <button type="button" class="chart-add" data-board-action="add">{t("ui.board.custom_add")}</button>
-        };
+        let (arranged, missing) = arrange(&rows, &cards, &defaults, &layout);
         let edit = editing.get();
-        let sections = arranged
-            .into_iter()
-            .filter(|(_, placed)| !placed.is_empty())
-            .map(|(row, placed)| {
-                let order: Vec<String> = placed.iter().map(|p| p.card.key.clone()).collect();
-                let count = placed.len();
-                let tracks: usize = placed.iter().map(|p| if p.size == Size::Small { 1 } else { 2 }).sum();
-                let slots = placed
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, p)| {
+        let slots = arranged.into_iter().map(|p| {
                         let key = p.card.key.clone();
                         let plot = is_chart(&key);
                         let tools = (edit && !plot).then(|| {
-                            let (back, forward, hide, size_key) = (key.clone(), key.clone(), key.clone(), key.clone());
-                            let (order_back, order_forward) = (order.clone(), order.clone());
-                            let row_id = row.id;
+                            let (hide, size_key) = (key.clone(), key.clone());
                             let default_size = p.card.size;
                             view! {
                                 <div class="edit">
-                                    <button type="button" disabled={index == 0} on:click=move |_| update_layout(|d| shift(d, row_id, order_back.clone(), &back, -1))>{t("ui.board.forward")}</button>
-                                    <button type="button" disabled={index + 1 == count} on:click=move |_| update_layout(|d| shift(d, row_id, order_forward.clone(), &forward, 1))>{t("ui.board.back")}</button>
-                                    <button type="button" on:click=move |_| update_layout(|d| {
+                                    <button type="button" class="board-icon" aria-label=tf("ui.board.hide", &[("name", p.card.name.clone())]) title=tf("ui.board.hide", &[("name", p.card.name.clone())]) on:click=move |_| update_layout(|d| {
                                         if d.added.contains(&hide) {
                                             d.added.retain(|k| *k != hide);
                                         } else if !d.hidden.contains(&hide) {
                                             d.hidden.push(hide.clone());
                                         }
-                                    })>{t("ui.board.hide")}</button>
+                                    })>{icon(Icon::Close)}</button>
                                     <label class="size">
                                         <span>{t("ui.board.size")}</span>
                                         <select on:change=move |ev| {
@@ -352,12 +299,12 @@ pub fn Board(
                         let view = if plot {
                             view! { <Provider value=BoardChartActions(key.clone())>{draw.run()}</Provider> }.into_any()
                         } else { draw.run() };
-                        let grip = plot.then(|| view! {
+                        let grip = view! {
                             <ChartGrip key=key.clone() label=tf("ui.board.move_chart", &[("name", p.card.name.clone())]) on_move=move_chart />
-                        });
+                        };
                         let chart_key = StoredValue::new(key.clone());
                         view! {
-                            <div class="slot" data-card=key.clone() data-size=p.size.code() data-plot=plot.then_some("") data-new=p.new.then_some("true")>
+                            <div class="slot" data-card=key.clone() data-source-row=p.card.row data-size=p.size.code() data-plot=plot.then_some("") data-new=p.new.then_some("true")>
                                 {p.new.then(|| view! { <span class="new-mark">{t("ui.board.new")}</span> })}
                                 {view}
                                 {grip}
@@ -382,78 +329,15 @@ pub fn Board(
                         }
                     })
                     .collect_view();
-                view! {
-                    <section class="board-group" data-group=row.id aria-labelledby=format!("row-{}", row.id) style:--group-tracks=tracks.to_string()>
-                        <div class="board-group-head">
-                            <h2 class="board-row" id=format!("row-{}", row.id)>{abbreviated(&row.title)}</h2>
-                            {(available && first_charts == Some(row.id)).then(add_chart)}
-                        </div>
-                        <div class="board-cards" data-row=row.id>{slots}</div>
-                    </section>
-                }
-            })
-            .collect_view();
-        let shown_keys: Vec<String> = {
-            let (arranged, _, _) = arrange(&rows, &cards, &defaults, &layout);
-            arranged.into_iter().flat_map(|(_, p)| p.into_iter().map(|p| p.card.key)).collect()
-        };
-        let addable: Vec<Card> = cards.iter().filter(|c| !shown_keys.contains(&c.key) && !layout.hidden.contains(&c.key)).cloned().collect();
-        let editor = edit.then(|| {
-            let hidden_list = (!hidden.is_empty()).then(|| {
-                view! {
-                    <section class="card hidden-cards" data-size="m">
-                        <h3>{t("ui.board.hidden")}</h3>
-                        <ul>
-                            {hidden
-                                .into_iter()
-                                .map(|c| {
-                                    let key = c.key.clone();
-                                    view! { <li><span>{abbreviated(&c.name)}</span><button type="button" on:click=move |_| update_layout(|d| d.hidden.retain(|k| *k != key))>{t("ui.board.show")}</button></li> }
-                                })
-                                .collect_view()}
-                        </ul>
-                    </section>
-                }
-            });
-            let add_list = (!addable.is_empty()).then(|| view! {
-                <section class="card add-cards">
-                    <h3>{t("ui.board.add")}</h3>
-                    <ul>
-                        {addable
-                            .into_iter()
-                            .map(|c| {
-                                let key = c.key.clone();
-                                view! {
-                                    <li>
-                                        <span>{abbreviated(&c.name)}<small>{abbreviated(&c.detail)}</small></span>
-                                        <button type="button" on:click=move |_| update_layout(|d| d.added.push(key.clone()))>{t("ui.board.add_one")}</button>
-                                    </li>
-                                }
-                            })
-                            .collect_view()}
-                    </ul>
-                </section>
-            });
-            let gone = (missing > 0).then(|| view! { <p class="message info">{tf("ui.board.missing", &[("count", missing.to_string())])}</p> });
-            view! {
-                {gone}
-                <div class="board-cards editor-cards">{hidden_list}{add_list}</div>
-            }
-        });
+        let missing = (edit && missing > 0).then(|| view! { <p class="message info">{tf("ui.board.missing", &[("count", missing.to_string())])}</p> });
         view! {
-            {editor}
-            {(available && first_charts.is_none()).then(add_chart)}
-            {sections}
+            {missing}
+            <div class="board-cards plot-grid" data-row="dashboard">{slots}</div>
         }
     };
-    let on_server = move || stored().is_some_and(|s| s.on_server);
-    let user = move || stored().map(|s| s.user).unwrap_or_default();
     view! {
         <Show when=move || editing.get()>
             <div class="edit-bar" role="region" aria-label=move || t("ui.board.customize")>
-                <p>
-                    {move || if on_server() { tf("ui.board.edit_title", &[("user", user())]) } else { t("ui.board.browser_only") }}
-                </p>
                 <Show
                     when=move || confirm_reset.get()
                     fallback=move || view! { <button type="button" on:click=move |_| confirm_reset.set(true)>{t("ui.board.reset")}</button> }
@@ -471,17 +355,29 @@ pub fn Board(
                 <button type="button" class="primary" on:click=move |_| editing.set(false)>{t("ui.board.done")}</button>
             </div>
         </Show>
-        {move || kept.get().map(|count| view! { <p class="message info" role="status">{tf("ui.level.kept", &[("count", count.to_string())])}</p> })}
         <section class="board" aria-label=move || t("ui.board.label") data-editing=move || editing.get().to_string() on:click=click>{board}</section>
         {move || edit_chart.get().map(|(key, initial)| view! {
-            <ChartEditor creating=key.is_none() initial=initial options=series.get_untracked() on_save=save_series on_cancel=Callback::new(move |()| {
+            <ChartEditor creating=key.is_none() initial=initial options=series.get_untracked()
+                tiles={
+                    let all = cards.get_untracked();
+                    let (placed, _) = arrange(&rows.get_untracked(), &all, &defaults.get_untracked(), &read_layout());
+                    let visible: std::collections::BTreeSet<_> = placed.into_iter().map(|p| p.card.key).collect();
+                    all.into_iter().filter(|c| !visible.contains(&c.key)).map(|c| (c.detail, c.key, c.name)).collect()
+                }
+                on_add_tile=Callback::new(move |key: String| {
+                    let mut next = read_layout();
+                    next.hidden.retain(|k| k != &key);
+                    if !defaults.get_untracked().contains(&key) && !next.added.contains(&key) { next.added.push(key.clone()); }
+                    edit_chart.set(None);
+                    apply(next, Some((key, "[data-chart-grip]")));
+                }) on_save=save_series on_cancel=Callback::new(move |()| {
                 if let Some((Some(key), _)) = edit_chart.get_untracked() {
                     edit_chart.set(None);
                     focus_chart(key, "[data-chart-menu]");
                 } else {
                     edit_chart.set(None);
                     request_animation_frame(|| {
-                        if let Ok(Some(el)) = document().query_selector(".board [data-board-action=add]")
+                        if let Ok(Some(el)) = document().query_selector(".overview [data-board-action=add]")
                             && let Ok(button) = el.dyn_into::<web_sys::HtmlElement>() { let _ = button.focus(); }
                     });
                 }

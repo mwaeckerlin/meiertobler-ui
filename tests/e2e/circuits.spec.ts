@@ -1,5 +1,29 @@
 import { expect, test } from '@playwright/test'
-import { base, chooseLevel, csrf, fake, loggedIn, reset } from './stack'
+import { base, chooseLevel, csrf, fake, loggedIn, openChartMenu, reset } from './stack'
+
+test('without a database names are retained only in the confirmed browser profile and legacy data stays untouched', async ({ page }) => {
+  await reset()
+  const root = base('live')
+  await page.goto(root)
+  const legacy = JSON.stringify({ level: 'expert', layout: { chosen: true, circuits: { '1/2': { name: 'Legacy private name' } } } })
+  await page.evaluate(value => {
+    localStorage.setItem('meiertobler-ui.view', value)
+    localStorage.setItem('meiertobler-ui.view:/:' + 'f'.repeat(64), value)
+  }, legacy)
+  await loggedIn(page, 'live')
+  const profile = (await (await page.request.get(root + '/api/view')).json()).browser_scope
+  expect(profile).toMatch(/^[0-9a-f]{64}$/)
+  await page.goto(root + '/settings?all')
+  const name = page.locator('[data-unit-name="1/2"]')
+  await expect(name).toHaveValue('')
+  await name.fill('Glashaus')
+  await name.press('Tab')
+  await expect.poll(async () => page.evaluate(scope => JSON.parse(localStorage.getItem('meiertobler-ui.view:/:' + scope) ?? '{}').layout?.circuits?.['1/2']?.name, profile)).toBe('Glashaus')
+  await page.reload()
+  await expect(name).toHaveValue('Glashaus')
+  expect(await page.evaluate(() => localStorage.getItem('meiertobler-ui.view'))).toBe(legacy)
+  expect(await page.evaluate(() => localStorage.getItem('meiertobler-ui.view:/:' + 'f'.repeat(64)))).toBe(legacy)
+})
 
 test('F36 personal names and pool or building settings follow the circuit and the user across pages and reloads', async ({ page }) => {
   await reset()
@@ -23,7 +47,7 @@ test('F36 personal names and pool or building settings follow the circuit and th
     await expect.poll(async () => (await (await page.request.get(root + '/api/view')).json()).layout.circuits?.['1/2'])
       .toEqual({ name: 'Hallenbad', role: 'pool' })
     await page.goto(root + '/unit/1/2')
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText(/Heiz-.Kühlkreis 60.*Hallenbad/)
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Hallenbad')
     for (const id of [5071, 5072, 5201]) await expect(page.locator(`tr[data-datapoint="${id}"]`)).toHaveCount(0)
     for (const id of [5201, 5202, 5203, 5204]) await expect(page.locator(`a[data-datapoint="${id}"]`)).toHaveCount(0)
     for (const id of [1001, 5003, 5801, 5802, 5803, 5804]) await expect(page.locator(`tr[data-datapoint="${id}"]`)).toHaveCount(1)
@@ -33,8 +57,19 @@ test('F36 personal names and pool or building settings follow the circuit and th
     await page.goto(root)
     await expect(page.locator('[data-card="circuit:1/2"]')).toContainText('Hallenbad')
     await expect(page.locator('[data-card="circuit:1/2"]')).toContainText('Schwimmbad')
+    const poolReadings = page.locator('[data-card="circuit:1/2"] .metric-pair')
+    await expect(poolReadings.locator('dt')).toHaveText([
+      'Vorlauftemperatur', 'Vorlauftemperatur (Vorgabe)', 'Beckentemperatur (Soll)', 'Betriebsstatus',
+    ])
+    for (const [index, id] of [1001, 5803, 5801, 5003].entries()) {
+      await expect(poolReadings.nth(index).getByRole('link')).toHaveAttribute('href', new RegExp('#dp-' + id + '$'))
+    }
     await expect(page.locator('[data-card="chart:curve:1/2"]')).toHaveCount(0)
     await chooseLevel(page, 'expert')
+    await expect(poolReadings.first().getByRole('link')).toHaveAttribute('href', /#dp-1001$/)
+    await expect(poolReadings.last().getByRole('link')).toHaveAttribute('href', /#dp-5804$/)
+    await expect(page.locator('[data-card="circuit:1/2"] .actions a')).toHaveAttribute('href', /#dp-5801$/)
+    await expect(page.locator('[data-card="chart:circuit:1/2"] h3')).toContainText('Schwimmbadheizung')
     await page.goto(root + '/unit/1/2')
     for (const id of [5071, 5072, 5201, 5222, 5801, 5804]) await expect(page.locator(`tr[data-datapoint="${id}"]`)).toHaveCount(1)
     await page.goto(root + '/settings?all')
@@ -49,7 +84,7 @@ test('F36 personal names and pool or building settings follow the circuit and th
     await name.fill('Zweiter Abgang')
     await name.press('Tab')
     await expect.poll(async () => (await (await page.request.get(root + '/api/view')).json()).layout.circuits['1/2'].name).toBe('Zweiter Abgang')
-    const heading = 'Heiz-/Kühlkreis 60 · Zweiter Abgang'
+    const heading = 'Zweiter Abgang'
     await page.goto(root)
     await expect(page.locator('[data-card="circuit:1/2"] h3')).toHaveText(heading)
     await page.goto(root + '/temperature')
@@ -58,5 +93,76 @@ test('F36 personal names and pool or building settings follow the circuit and th
     await expect(page.locator('.energy-costs [data-consumer="circuit_1_2"] th')).toHaveText(heading)
   } finally {
     await page.request.post(root + '/api/view', { headers: { 'x-csrf-token': await csrf(page, root) }, data: { level: before.level ?? 'standard', layout: before.layout ?? {} } })
+  }
+})
+
+test('device labels follow the installation across views, personal names survive reload and clearing restores the current label', async ({ page }) => {
+  await reset()
+  await fake('config', 'POST', { unit: '1/2', config: { label: 'Circuit Nord', enabled: true } })
+  await fake('config', 'POST', { unit: '3/1', config: { label: 'Boiler B', enabled: true } })
+  await loggedIn(page, 'postgres')
+  const root = base('postgres')
+  const before = await (await page.request.get(root + '/api/view')).json()
+  const beforeCsrf = await csrf(page, root)
+  const saveView = (layout: unknown, level = 'standard') => page.request.post(root + '/api/view', {
+    headers: { 'x-csrf-token': beforeCsrf }, data: { level, layout }
+  })
+  const saved = async () => (await (await page.request.get(root + '/api/view')).json()).layout
+  try {
+    // A chart explicitly renamed in an older profile keeps its title. Its unrenamed neighbour follows the device.
+    expect((await saveView({ version: 1, chosen: true, titles: { 'chart:curve:1/2': 'Ma courbe' } })).ok()).toBeTruthy()
+    await page.reload()
+    const chart = page.locator('[data-card="chart:circuit:1/2"]')
+    await expect(chart.locator('h3')).toContainText('Circuit Nord')
+    await expect(page.locator('[data-card="chart:curve:1/2"] h3')).toHaveText('Ma courbe')
+    await expect(page.locator('header nav a[href$="/unit/3/1"]')).toHaveText('Boiler B')
+    await openChartMenu(chart)
+    await chart.locator('[data-board-action="configure"]').click()
+    await page.getByRole('dialog').locator('input[value="controller/1115"]').check()
+    await expect.poll(async () => (await saved()).chart_series?.['chart:circuit:1/2']).toContain('controller/1115')
+    expect((await saved()).titles?.['chart:circuit:1/2']).toBeUndefined()
+    await page.keyboard.press('Escape')
+
+    await page.goto(root + '/settings?all')
+    const circuit = page.locator('[data-unit-name="1/2"]')
+    const boiler = page.locator('[data-unit-name="3/1"]')
+    await expect(circuit).toHaveValue('')
+    await expect(circuit).toHaveAttribute('placeholder', 'Circuit Nord')
+    await expect(boiler).toHaveAttribute('placeholder', 'Boiler B')
+    const inactive = page.locator('.circuit-preferences details')
+    await inactive.locator('summary').click()
+    const backup = inactive.locator('[data-unit-name="1/3"]')
+    await expect(backup).toHaveAttribute('placeholder', 'Heiz-/Kühlkreis 70')
+    await backup.fill('Reserve')
+    await backup.press('Tab')
+    await expect.poll(async () => (await saved()).circuits?.['1/3']?.name).toBe('Reserve')
+    await circuit.fill('Werkstatt')
+    await circuit.press('Tab')
+    await boiler.fill('Reservoir')
+    await boiler.press('Tab')
+    await expect.poll(async () => (await saved()).unit_names?.['3/1']).toBe('Reservoir')
+    await expect.poll(async () => (await saved()).circuits?.['1/2']?.name).toBe('Werkstatt')
+    await fake('config', 'POST', { unit: '1/2', config: { label: 'Anbau', enabled: true } })
+    await page.goto(root + '/system')
+    await page.getByRole('button', { name: 'Konfiguration neu lesen' }).click()
+    const row = page.locator('table.units tr[data-unit="1/2"]')
+    await expect(row.locator('th a')).toHaveText('Werkstatt')
+    await expect(row).toContainText('Anbau')
+    await expect(page.locator('table.units tr[data-unit="1/3"] th a')).toHaveText('Reserve')
+    await page.goto(root + '/unit/3/1')
+    await expect(page.locator('h1')).toHaveText('Reservoir')
+    await page.goto(root + '/settings?all')
+    await circuit.fill('')
+    await circuit.press('Tab')
+    await expect(circuit).toHaveAttribute('placeholder', 'Anbau')
+    await expect.poll(async () => (await saved()).circuits?.['1/2']?.name ?? '').toBe('')
+    await page.goto(root)
+    await expect(chart.locator('h3')).toContainText('Anbau')
+    await expect(page.locator('[data-card="chart:curve:1/2"] h3')).toHaveText('Ma courbe')
+    await page.goto(root + '/energy')
+    await expect(page.locator('.energy-costs [data-consumer="circuit_1_2"] th')).toHaveText('Anbau')
+  } finally {
+    expect((await saveView(before.layout ?? {}, before.level ?? 'standard')).ok()).toBeTruthy()
+    await reset()
   }
 })

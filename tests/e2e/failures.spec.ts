@@ -62,13 +62,23 @@ test('F10 a dropped connection is reported as an unreachable device', async ({ p
   await loggedIn(page, 'live')
   await page.goto(`${base('live')}/unit/5/1`)
   await settled(page)
-  // the recorders of the other variants share the fake and never read this datapoint
-  await fake('drop', 'POST', { count: 1, path: '/5/1/datapoints/4801' })
-  await page.getByRole('button', { name: 'Alle Werte neu lesen' }).click()
-  await expect(page.locator('tr[data-datapoint="4801"] .message.error')).toContainText('Der SmartGuard ist nicht erreichbar')
-  await expect(page.locator('tr[data-datapoint="4801"] .reading[data-state="stale"]')).toHaveText('Aus')
-  await page.getByRole('button', { name: 'Alle Werte neu lesen' }).click()
-  await expect(page.locator('tr[data-datapoint="4801"] .reading')).toHaveText('Aus')
+  const row = page.locator('tr[data-datapoint="4801"]')
+  const refresh = page.getByRole('button', { name: 'Alle Werte neu lesen' })
+  await expect(row.locator('.reading[data-state="ok"]')).toHaveText('Aus')
+  // Keep this one device path broken until the browser has displayed the failed read.
+  await fake('drop', 'POST', { count: 100_000, path: '/5/1/datapoints/4801' })
+  try {
+    await refresh.click()
+    await expect(row.locator('.message.error')).toContainText('Der SmartGuard ist nicht erreichbar')
+    await expect(row.locator('.reading[data-state="stale"]')).toHaveText('Aus')
+    await expect(row.locator('time[datetime]')).toBeVisible()
+    await expect(page.locator('header.top button.status')).not.toContainText('offline')
+  } finally {
+    await fake('drop', 'POST', { count: 0 })
+  }
+  await refresh.click()
+  await expect(row.locator('.reading[data-state="ok"]')).toHaveText('Aus')
+  await expect(row.locator('.message.error')).toHaveCount(0)
 })
 
 test('F10 F27 the controller goes offline while the server stays reachable; readings keep their timestamps and writes resume after recovery', async ({ page }) => {

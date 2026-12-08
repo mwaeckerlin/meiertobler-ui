@@ -34,14 +34,16 @@ Open your user name to choose Language or Display, open All settings or Sign out
 
 Language and Display are also in Settings; the login page has its own language choice. A saved language takes priority over the first supported browser language, with German as the fallback. Numbers and dates follow that language. Colours follow the browser's light or dark theme.
 
-<img src="doc/screenshots/phone.png" alt="Interface on a phone" width="320">
+<img src="doc/screenshots/phone.png" alt="Beginner overview on a phone" width="320">
 
 ### Overview and history
 
-The first row gives the current readings. Temperature charts follow directly below it. The room cards show how each circuit is running.
+The **Beginner** overview pairs each current temperature with its history. It shows the outdoor temperature, hot water temperature where available, and the measured flow temperature of each active heating or cooling circuit. Select a temperature to open its datapoint. The energy card shows today’s cost. Circuit names come from your controller or from the names you set in **Settings**.
 
-- Now shows the outdoor temperature and its lowest and highest recorded values for the selected period, hot water with its target temperature, today's estimated energy costs with the two largest consumers and yesterday's cost up to the same time. Each heat pump has a card with heating power, electrical power and coefficient of performance (COP).
-- Each active heating/cooling circuit has its own card. For a building, it shows the room temperature target, heating correction, operating state, mode and flow temperature. For a swimming pool, it shows the pool water target, the heating-water flow temperature and whether a pool sensor is present. The link on each card opens the corresponding adjustment.
+**Standard** and **Expert** also show the following readings and charts.
+
+- The outdoor card shows the lowest and highest temperatures for the selected period. The electricity card shows consumption in kWh until you enter a tariff. Each heat pump shows its heating power, electrical power and the heat delivered per kilowatt of electricity (coefficient of performance, COP).
+- Each circuit card starts with its measured flow temperature and shows its operating state. Building circuits also show the room temperature target. Pool circuits show the pool water target and the flow temperature set for pool heating. Select the link on the card to adjust the temperature. **Expert** adds the heating correction and mode for building circuits and shows whether a pool temperature sensor is present for pool circuits.
 - Electricity grid shows the reported blocking and grid signals.
 
 A fault banner appears while a fault is reported. Card values refresh at the recording interval.
@@ -58,15 +60,15 @@ Open the menu at the top right of a chart to choose data series or open its tabl
 
 #### Arrange your overview
 
-1. Choose **Add chart**, give it a title and search for a measurement by name, component, unit or datapoint number. Select the readings to compare and choose **Add chart**. Measurements with different units appear on separate scales within the same card.
-2. To rename a chart, select its title. To change its measurements or remove it from the overview, open its menu. Drag the handle at the right of the title to move a chart between positions. On the keyboard, focus the handle and use the arrow keys.
-3. **Customize overview** gives access to the available and hidden cards. **Restore default** asks for confirmation before replacing your arrangement with the one for your display level.
+1. Select **+** to add a reading, a chart template or your own chart. For your own chart, give it a title, search by measurement name, component, unit or datapoint number, then select **Add chart**. Measurements with different units get separate scales. You can use the same measurement in several charts.
+2. Drag any tile by the handle at its top right to place a reading beside a chart or move it elsewhere on the overview. For keyboard control, focus the handle and use the arrow keys. Where space permits, a chart is two small tiles wide. Neighbouring charts align, and each reading tile uses the height its contents need.
+3. Select a chart title to rename it. Its menu lets you change the measurements, open the data table or remove the chart. Under **Customize overview**, you can hide or resize reading tiles. **Restore default** asks for confirmation before replacing your arrangement with the default for your display level.
 
 These changes save as you make them. With a database, your arrangement follows your sign-in to other devices. Without one, it stays in this browser.
 
-| Read the curve legend | Choose which measurements to display | Build a chart for your overview |
+| Read the curve legend | Choose which measurements to display | Arrange readings and charts |
 | --- | --- | --- |
-| ![The time cursor and the readings for that time below the curve](doc/screenshots/chart-legend.png) | ![Chart menu with a switch beside each data series](doc/screenshots/chart-settings.png) | ![The overview editor with the measurement search](doc/screenshots/overview-customize.png) |
+| ![The time cursor and the readings for that time below the curve](doc/screenshots/chart-legend.png) | ![Chart menu with a switch beside each data series](doc/screenshots/chart-settings.png) | ![A circuit temperature chart beside current readings, with a move handle on each tile](doc/screenshots/overview-customize.png) |
 
 | Temperatures | Heating curve |
 | --- | --- |
@@ -76,7 +78,7 @@ These changes save as you make them. With a database, your arrangement follows y
 
 Each dot on the heating curve pairs the outdoor temperature on the horizontal axis with the heating circuit’s flow temperature on the vertical axis. Point to a dot to read both values below the chart. With the keyboard, focus the plot and use the arrow keys to step through the readings. Home selects the first reading and End selects the latest.
 
-With recording enabled, choose 24 hours, 7 days, 30 days or 1 year. The chart identifies its source as individual readings or 15-minute averages. Without recording, the charts show readings collected since you opened the page.
+With recording enabled, choose 24 hours, 7 days, 30 days or 1 year. The overview indicates when it uses 15-minute averages. Without recording, the charts show readings collected since you opened the page.
 
 A change in the recording interval keeps the earlier readings visible. A break in the line marks a period without a valid reading. An isolated reading appears as a dot. New 15-minute averages preserve interruptions within each quarter hour. Older averages can show a missing quarter hour, but carry no detail about shorter interruptions.
 
@@ -90,7 +92,9 @@ The documented range describes the manufacturer's catalogue. The actual installa
 
 #### Building and swimming pool circuits
 
-Under **Settings → Heating/cooling circuits**, enter a name and choose **Building** or **Swimming pool** for each circuit. With Beginner or Standard display, a building circuit shows room heating and cooling controls. A swimming pool circuit shows pool heating controls. Expert displays all documented circuit parameters supported by the controller. Your choices save automatically. The circuit number remains visible beside the name.
+The parts menu, dashboard and energy report use the names your SmartGuard returns. Under **Settings**, enter a personal name for a part to use it throughout your view. Clear the field to use the current device name again. **System** lists the original device labels and addresses.
+
+Choose **Building** or **Swimming pool** under the settings for a heating circuit to select its controls. In Beginner and Standard views, building circuits show the room and heating-curve settings. Pool circuits show the pool heating settings. Expert shows every supported circuit parameter. These choices save automatically.
 
 The automatic choice uses the installation label when it identifies the building or pool. Any of circuits 50, 60 and 70 can provide pool heating. If the label is inconclusive, the circuit keeps its general view until you choose its use. Your choice changes your display only. The controller configuration and energy calculation use their own settings and readings.
 
@@ -105,7 +109,7 @@ An external pool controller can enable heating through the contact marked N58M. 
 
 ### Datapoint help
 
-An information button beside a datapoint opens its explanation. The interface includes 83 help texts describing values, units, model-specific limits and chart relationships where those facts are known. At Beginner the help shows its first paragraph and More; at Expert it ends with the datapoint number, its page in the manufacturer's document and its data type. Close the text with Close, Escape or a click outside the popover.
+An information button beside a datapoint opens its explanation. The help explains units, model-specific limits and related controls. At Beginner the help shows its first paragraph and More; at Expert it ends with the datapoint number, its page in the manufacturer's document and its data type. Close the text with Close, Escape or a click outside the popover.
 
 A documented writable range does not guarantee that every installed heat pump accepts that value. Read-only points stay read-only. The help links to related settings on the same component where they are available.
 
@@ -148,7 +152,7 @@ Choose Day, Month, Year or Custom range. A day shows hours, a month shows days a
 
 #### Read the costs per circuit
 
-Select a circuit name to see which operating states the controller recorded and the dates those readings cover. The heat pump reports electrical power for the whole appliance. The recorder compares it with the operating states of the individual circuits.
+Select a circuit name to open its history for the same reporting period. Each change of operating state has a timestamp. The heat pump reports electrical power for the whole appliance. The recorder compares it with the operating states of the individual circuits.
 
 - **One circuit active.** When one circuit reports the matching heating or cooling state and the other circuit states are known, SmartGuard assigns that electricity to it. The controller uses 0 for Standby, 1 for Heating and 2 for Cooling. Heat pump models 1004 and 1008 also report heating, cooling, hot water and defrosting. During defrosting the preceding assignment can apply for up to one hour. The heat pump's pool status alone identifies no circuit.
 - **Several circuits active.** The report shows their combined consumption and cost. A dash means the recordings cannot determine that circuit’s individual value. Flow temperature tells you how hot the water was. To measure how much heat a circuit delivered, you also need its water flow rate and return temperature.
@@ -162,17 +166,17 @@ SmartGuard estimates the electricity used by each immersion heater from its reco
 
 #### Recorded and projected consumption
 
-SmartGuard calculates recorded electricity in kilowatt-hours (kWh) from the heat pump's reported power in whole kilowatts (kW) and how long it was drawn. The coverage figure shows how much of the elapsed time has usable power readings. A reading holds until the next valid reading if it arrives within the sampling interval plus the maximum allowed time between repeat readings. After a longer interruption, only the original sampling interval counts. A missing value adds no recorded energy.
+SmartGuard calculates recorded electricity in kilowatt-hours (kWh) from the heat pump's reported power in whole kilowatts (kW) and how long it was drawn. A reading holds until the next valid reading if it arrives within the sampling interval plus the maximum allowed time between repeat readings. After a longer interruption, only the original sampling interval counts. A missing value adds no recorded energy.
 
 For gaps and for the rest of the selected period, SmartGuard uses up to 365 days of recordings to project consumption. It applies the tariff for each projected quarter-hour. Fixed fees can still accrue during a gap.
 
 - **Heating circuits.** The calculation uses heating degree hours, which measure how cold it was and for how long. With at least 48 covered hours, it can also estimate a base load. With fewer hours it uses the recorded energy per heating degree hour. If an hourly outdoor reading is missing, the calculation uses the 1991–2020 monthly mean for the MeteoSwiss station Aadorf/Tänikon.
 - **Hot water.** When there are enough observations at the corresponding times, the projection uses a weekly or daily pattern. Otherwise it uses the consumer's mean recorded power. Immersion heaters and historical pool classifications have no projection. Hours containing an old pool classification are excluded from the model and remain visible in historical reports.
-- **Uncertainty.** The report names each consumer's projection method. When every projecting model has at least 48 covered hours, it can also show a range for the total. The range reflects the scatter in past readings. Changes in weather or usage shared by several consumers can put actual consumption outside it.
+- **Estimated periods.** A period calculated entirely from earlier readings carries the label **Projection**. The chart legend distinguishes recorded and projected consumption for each consumer.
 
 #### Enter your tariff
 
-Open **Energy costs** and choose **Open energy settings**. In the tariff period, choose your city and the tariff named on your bill. Check the energy and network prices in rappen per kilowatt-hour, the fixed fees in Swiss francs per month or year, and whether the prices include value added tax. If your tariff is missing, enter the prices from your bill. Choose **Save** at the bottom of Settings.
+Open **Energy costs** and follow the tariff link below the cost table. In the tariff period, choose your city and the tariff named on your bill. Check the energy and network prices in rappen per kilowatt-hour, the fixed fees in Swiss francs per month or year, and whether the prices include value added tax. If your tariff is missing, enter the prices from your bill. Choose **Save** at the bottom of Settings.
 
 ![Winterthur tariff with separate high and low prices for electricity and network use](doc/screenshots/energy-settings.png)
 
@@ -251,7 +255,9 @@ Open **All settings** in the account menu to change recording and settings-check
 
 ![Operating settings](doc/screenshots/settings.png)
 
-Language, display level, circuit names and uses, and the overview arrangement are personal preferences. The interface saves each choice automatically.
+The interface saves your language, display level, names for parts, circuit use and dashboard layout automatically. With a database, your saved view follows your sign-in. Without a database, it stays in this browser.
+
+When upgrading a system without a database from 1.0.10 or earlier, each user starts with a fresh dashboard. Those versions kept one dashboard for the whole browser and recorded no owner. From 1.0.11, each sign-in has its own dashboard for each controller.
 
 Operating settings and tariff entries share a **Save** button. Edit the fields you need, then save the complete set. A validation error appears beside the field and your entries remain available for correction. **Cancel** restores the stored values. **Use environment variable** clears an override when you save. **Use default** does the same when the variable is unset. An empty retention period or session timeout means no limit. The next database maintenance applies changes to retention. The recorder credentials have their own removal action. See the [operator reference](#operating-settings-reference).
 

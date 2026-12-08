@@ -39,6 +39,17 @@ function stack (): Stack {
 export type Variant = 'postgres' | 'mariadb' | 'mysql' | 'recording' | 'live' | 'expiry' | 'badtrust' | 'down' | 'oidc' | 'oidcgroup' | 'metricsapp'
 
 export const base = (variant: Variant): string => `http://127.0.0.1:${stack().ports[variant]}`
+
+export async function browserViewKey(page: Page): Promise<string> {
+  const path = await page.evaluate(() => new URL(document.baseURI).pathname)
+  const { browser_scope } = await (await page.request.get(new URL(path + 'api/view', page.url()).href)).json()
+  expect(browser_scope).toMatch(/^[0-9a-f]{64}$/)
+  return `meiertobler-ui.view:${path}:${browser_scope}`
+}
+
+export async function browserView(page: Page): Promise<{level?: string, layout?: Record<string, any>} | null> {
+  return page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? 'null'), await browserViewKey(page))
+}
 export const username = (): string => stack().username
 export const password = (): string => stack().password
 /** The bearer token of /metrics on app-metrics. */
@@ -78,7 +89,7 @@ export async function loggedIn (page: Page, variant: Variant): Promise<void> {
   await expect(page.getByRole('heading', { level: 1, name: 'Übersicht' })).toBeVisible()
   // the unit pages stand in the closed group «Anlagenteile», and below 48em in a closed menu: they are there, though not visible;
   // display:none takes the navigation itself out of the accessibility tree too
-  await expect(page.getByRole('navigation', { includeHidden: true }).getByRole('link', { name: 'Heiz-/Kühlkreis 50', includeHidden: true })).toBeAttached()
+  await expect(page.locator('header.top nav a[href$="/unit/1/1"]')).toBeAttached()
 }
 
 /** The tab or menu entry of a page; a narrow window opens its menu first. */

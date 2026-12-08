@@ -13,6 +13,8 @@ pub enum Icon {
     Brand,
     /// «Menü» while the navigation is closed: Lucide «menu».
     Menu,
+    /// Add an item.
+    Plus,
     /// «Menü» while the navigation is open: Lucide «x».
     Close,
     /// The account: Lucide «circle-user-round».
@@ -57,6 +59,7 @@ pub fn icon(symbol: Icon) -> AnyView {
             <path d="M4 19h16" />
         }
         .into_any(),
+        Icon::Plus => view! { <path d="M12 5v14M5 12h14" /> }.into_any(),
         Icon::Close => view! {
             <path d="M18 6 6 18" />
             <path d="m6 6 12 12" />

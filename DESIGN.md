@@ -30,7 +30,7 @@ Use body line height as the spacing base. Derive a small set of named spacing st
 
 Use relative units such as `rem`, `em` and container-relative units for fonts, spacing, icons, borders, radii and layout dimensions. Define the values through a small set of shared tokens. Size text-related elements from the font and larger areas from their container. Keep icon dimensions relative to adjacent text. A pixel-unit exception requires a framework constraint documented in a code comment.
 
-Use one gutter between adjacent cards, between rows of cards and at both edges of the page. It scales with the base font. Keep equal-size charts on the same column grid across rows. The last chart in a group keeps the width of its peers.
+Use the same gutter between adjacent tiles, between rows and at both edges of the page. It scales with the base font. Place all readings and charts in one grid in the user's chosen order. Keep the last chart as wide as its peers. Charts occupy two columns where space permits. A chart row fits the longest visible legend in that row. Reading cards use their natural height, including the controls when the dashboard is being edited. Heating circuit cards use at least two columns where available. Their readings line up in a column beside the labels. The heat pump and grid cards can occupy a single column.
 
 Keep text lines readable, approximately 45–90 characters where practical. Use columns or a different arrangement when content needs more space. A short form still needs appropriately sized fields; full page width does not require every field to span the page. The login form remains a compact centred panel.
 
@@ -75,6 +75,8 @@ Use actual table or grid columns, shared by every row. Align text to the left an
 At narrow widths, stack suitable table rows with their field names. Preserve each value's relationship to its datapoint, range, editor and error. A change record must retain its time, component, user and changed value. Keep dates intact where possible and allow longer time ranges to wrap within their cell.
 
 ## Charts
+
+Pair every temperature in the default Beginner overview with its history. Include outdoor temperature, hot water where available, and measured flow temperature for each active heating or cooling circuit. Identify each circuit by its current name and link each reading to its datapoint.
 
 Give every closed overview chart the same card width and height at its breakpoint. Keep this grid through the last row. Give the title, plot and legend their own space. Let long legend entries wrap and scroll within their area. Keep mixed units on their own scales, with a common time range. A custom chart may contain measurements from different components.
 

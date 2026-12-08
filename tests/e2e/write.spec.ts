@@ -199,6 +199,31 @@ test('F5 F10 a value the device refused, or could not read back, is never shown 
   await expect(row.locator('.reading[data-state="stale"]')).toHaveText('17.5 °C')
 })
 
+test('F5 F10 a write interrupted by a server outage keeps its error until closed', async ({ page }) => {
+  await open(page, '/unit/1/1')
+  const row = page.locator('tr[data-datapoint="5202"]')
+  let unavailable = false
+  let attempts = 0
+  await page.route('**/api/**', async route => {
+    const request = route.request()
+    if (request.method() === 'POST' && request.url().endsWith('/api/units/1/1/datapoints/5202')) {
+      attempts++
+      unavailable = true
+    }
+    if (unavailable) await route.abort('connectionrefused')
+    else await route.continue()
+  })
+  await save(page, 5202, '22')
+  await expect(page.locator('header.top button.status')).toContainText('Server offline')
+  const alert = row.locator('.editor').getByRole('alert')
+  await expect(alert).toContainText('Diese Oberfläche antwortet zurzeit nicht')
+  await expect(row.getByRole('button', { name: 'Speichern' })).toBeDisabled()
+  await row.locator('.popover-close:visible').click()
+  await expect(alert).toHaveCount(0)
+  expect(attempts).toBe(1)
+  expect(await posts()).toHaveLength(0)
+})
+
 test('F5 a value the device refuses is reported and the old value stays', async ({ page }) => {
   await open(page, '/unit/1/1')
   await fake('faults', 'POST', { kind: 'refuse', path: '/5202', method: 'POST' })
