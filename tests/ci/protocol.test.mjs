@@ -33,8 +33,15 @@ test('F14 CI ranges preserve every browser case and reject impossible durations 
   assert.throws(() => browserRanges(cases, { c1: 601 }, 600), /exceeds/)
   assert.throws(() => browserRanges([...cases, cases[0]], {}), /exactly/)
   assert.throws(() => browserRanges(cases, {}, 0), /budget/)
-  const many = Array.from({ length: 130 }, (_, i) => ({ id: String(i), browser: true, project: i < 65 ? 'chromium' : 'firefox' }))
-  assert.throws(() => browserRanges(many, {}, 300), /matrix limit/)
+})
+
+test('F14 each architecture runs a complete browser matrix of up to 256 ranges', () => {
+  const cases = Array.from({ length: 256 }, (_, i) => ({ id: String(i), browser: true, project: i < 128 ? 'chromium' : 'firefox' }))
+  const ranges = browserRanges(cases, {}, 300)
+  const entries = browserMatrix(ranges)
+  assert.equal(entries.length, 256)
+  assert.deepEqual(entries.flatMap(entry => selectBrowserRange(ranges, entry).ids), cases.map(c => c.id))
+  assert.throws(() => browserRanges([...cases, { id: 'extra', browser: true, project: 'firefox' }], {}, 300), /matrix limit/)
 })
 
 test('F14 GitHub matrix jobs select the ordered browser cases from the saved plan when GitHub rounds a duration', () => {
@@ -105,9 +112,11 @@ test('F14 CI archive checks and required job results refuse altered archives and
   verifyArchive(manifest, manifest.archiveSha256)
   assert.throws(() => verifyArchive(manifest, 'b'.repeat(64)), /checksum/)
   assert.throws(() => verifyArchive({ archiveSha256: 'short' }, 'short'), /checksum/)
-  const jobs = Object.fromEntries(['plan', 'bundle', 'source', 'core', 'contract', 'browser'].map((name) => [name, { result: 'success' }]))
+  const jobs = Object.fromEntries(['plan', 'bundle', 'source', 'core', 'contract', 'browser_amd64', 'browser_arm64'].map((name) => [name, { result: 'success' }]))
   verifyJobs(jobs)
-  for (const result of ['failure', 'cancelled', 'skipped']) assert.throws(() => verifyJobs({ ...jobs, browser: { result } }), /did not succeed/)
+  for (const arch of architectures) {
+    for (const result of ['failure', 'cancelled', 'skipped']) assert.throws(() => verifyJobs({ ...jobs, [`browser_${arch}`]: { result } }), /did not succeed/)
+  }
   const missing = { ...jobs }
   delete missing.core
   assert.throws(() => verifyJobs(missing), /did not succeed/)
@@ -133,8 +142,8 @@ test('F14 the actual publication check writes approval only for complete current
     writeFileSync(path.join(out, 'plan.json'), JSON.stringify(data.plan))
     for (const arch of architectures) writeFileSync(path.join(out, `bundle-meta-${arch}.json`), JSON.stringify(data.bundles[arch]))
     for (const receipt of data.receipts) writeFileSync(path.join(out, 'receipts', `${receipt.arch}.json`), JSON.stringify(receipt))
-    const jobs = Object.fromEntries(['plan', 'bundle', 'source', 'core', 'contract', 'browser'].map((name) => [name, { result: 'success' }]))
-    if (variant === 'failed job') jobs.browser.result = 'failure'
+    const jobs = Object.fromEntries(['plan', 'bundle', 'source', 'core', 'contract', 'browser_amd64', 'browser_arm64'].map((name) => [name, { result: 'success' }]))
+    if (variant === 'failed job') jobs.browser_arm64.result = 'failure'
     if (variant === 'changed source') appendFileSync(path.join(scripts, 'protocol.mjs'), '// changed source\n')
     const result = spawnSync(process.execPath, [path.join(scripts, 'pipeline.mjs'), 'gate'], { cwd: root, env: { ...process.env, GITHUB_ACTIONS: 'true', GITHUB_SHA: data.plan.revision, CI_JOB_RESULTS: JSON.stringify(jobs) }, encoding: 'utf8' })
     assert.equal(result.status === 0, variant === 'valid', `${variant}: ${result.stderr}`)

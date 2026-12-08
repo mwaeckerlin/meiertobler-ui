@@ -41,7 +41,7 @@ export function browserRanges(inventory, durations, budget = 600, fallback = 300
     }
     finish()
   }
-  if (Object.values(ranges).flat().length * architectures.length > 256) throw new Error('the browser ranges exceed the workflow matrix limit')
+  if (Object.values(ranges).flat().length > 256) throw new Error('the browser ranges exceed the per-architecture workflow matrix limit')
   const expected = inventory.filter((c) => c.browser).map((c) => c.id).sort()
   const actual = Object.values(ranges).flatMap((groups) => groups.flatMap((g) => g.ids)).sort()
   if (JSON.stringify(expected) !== JSON.stringify(actual) || new Set(actual).size !== actual.length) throw new Error('the browser ranges do not cover the inventory exactly')
@@ -78,7 +78,7 @@ export function verifyArchive(manifest, digest) {
 }
 
 export function verifyJobs(jobs) {
-  const required = ['plan', 'bundle', 'source', 'core', 'contract', 'browser']
+  const required = ['plan', 'bundle', 'source', 'core', 'contract', ...architectures.map(arch => `browser_${arch}`)]
   if (JSON.stringify(Object.keys(jobs).sort()) !== JSON.stringify(required.sort()) || Object.values(jobs).some((job) => job.result !== 'success')) throw new Error('a required CI job did not succeed')
 }
 

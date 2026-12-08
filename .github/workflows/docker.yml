@@ -193,21 +193,22 @@ jobs:
       - run: npm run test:ci -- run
       - *receipt
 
-  browser:
-    needs: [plan, bundle]
+  browser_amd64:
+    name: &browser_name browser (${{ matrix.arch }}, ${{ matrix.range.name }})
+    needs: &browser_needs [plan, bundle]
     if: needs.plan.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
-        arch: [amd64, arm64]
-        range: ${{ fromJSON(needs.plan.outputs.browser) }}
-    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+        arch: [amd64]
+        range: &browser_ranges ${{ fromJSON(needs.plan.outputs.browser) }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
-    env:
+    env: &browser_env
       CI_ARCH: ${{ matrix.arch }}
       CI_TASK: browser
       CI_RANGE: ${{ toJSON(matrix.range) }}
-    steps:
+    steps: &browser_steps
       - *checkout
       - *dependencies
       - *plan
@@ -221,8 +222,22 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  browser_arm64:
+    name: *browser_name
+    needs: *browser_needs
+    if: needs.plan.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64]
+        range: *browser_ranges
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env: *browser_env
+    steps: *browser_steps
+
   gate:
-    needs: [plan, bundle, source, core, contract, browser]
+    needs: [plan, bundle, source, core, contract, browser_amd64, browser_arm64]
     if: always() && needs.plan.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20

@@ -1,3 +1,6 @@
+- 2026-12-08 **1.0.12**
+    - Run every browser test on both CPU architectures in separate GitHub Actions matrices. The release checks both matrices before publishing images.
+
 - 2026-12-08 **1.0.11**
     - Arrange readings and charts together anywhere on the overview. Every tile has a move handle. The plus button adds a reading, a chart template or a custom chart. Existing arrangements retain their order.
     - Beginner pairs the outdoor and hot water temperatures and each active circuit's measured flow temperature with their histories. Selecting a reading opens its datapoint.
