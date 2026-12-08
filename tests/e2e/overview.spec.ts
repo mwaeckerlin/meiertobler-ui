@@ -85,6 +85,7 @@ test('F28 F30 the first daily energy report preserves a press on the chart menu 
     await expect(list.getByRole('switch', { name: /Vorlauftemperatur IST/ })).toBeVisible({ timeout: 5000 })
   } finally {
     release()
+    await page.unrouteAll({ behavior: 'wait' })
     await page.mouse.up()
     await resetView(page, 'postgres')
   }
@@ -147,6 +148,7 @@ for (const [source, action] of [['grid reading', 'open'], ['grid reading', 'drag
       if (action === 'open') await expect(series.getByRole('switch', { name: /Vorlauftemperatur IST/ })).toBeVisible()
     } finally {
       release()
+      await page.unrouteAll({ behavior: 'wait' })
       await page.mouse.up()
     }
   })
@@ -415,12 +417,12 @@ test('F7 a chart already drawn takes the width of its card when resized, without
   page.on('response', (response) => { if (new URL(response.url()).pathname === '/api/history') answers++ })
   await loggedIn(page, 'postgres')
   await overviewReady(page)
-  await expect(page.locator('.page-head .source')).toHaveText('Einzelmessungen')
+  const drawings = page.locator('figure.chart svg[data-drawing]')
+  await expect(drawings.locator('path.series[d*="L"]').first()).toBeAttached({ timeout: 60_000 })
   hold = true
   // the next round asks again and waits; the answer before it was drawn a round earlier
   await expect.poll(() => held, { timeout: 30_000 }).toBeGreaterThan(0)
   const before = answers
-  const drawings = page.locator('figure.chart svg[data-drawing]')
   const drawingCount = await drawings.count()
   const shapes = async (): Promise<Array<{ card: number, drawing: number, logical: number, scale: number }>> => drawings.evaluateAll((els) => els.map((e) => {
     const svg = e as SVGSVGElement

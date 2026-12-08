@@ -141,7 +141,7 @@ col.col-range { width: 28%; }
 col.col-unit { width: 34%; }
 col.col-address { width: 16%; }
 col.col-label { width: 25%; }
-.unit-designation { display: block; color: var(--text-muted); font-weight: normal; }
+.unit-designation { display: block; color: var(--text-muted); font-size: var(--size-small); font-weight: normal; }
 col.col-state { width: 25%; }
 col.col-time { width: 17%; }
 col.col-part { width: 17%; }

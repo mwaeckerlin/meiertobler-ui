@@ -1,6 +1,6 @@
 {
   "name": "@mwaeckerlin/meiertobler-ui",
-  "version": "1.0.12",
+  "version": "1.0.13",
   "private": true,
   "license": "GPL-3.0-or-later",
   "description": "Web interface for the Meier Tobler SmartGuard 2.0 heat pump controller: every datapoint read and written, with graphs",

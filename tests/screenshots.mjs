@@ -1,6 +1,7 @@
 // The screenshots of the README: the compose test stack with the fake SmartGuard and the recorder
 // in PostgreSQL, three days of history seeded into the recorder's tables, then Chromium.
 //   npm run screenshots          (writes doc/screenshots/*.png)
+//   npm run screenshots -- --components   (the system component and offline controller)
 //   npm run screenshots:review   (the pages of the review in both browsers, themes and widths, into
 //                                 build/screenshots, with REVISION.txt; tests/review/screenshots.spec.ts)
 import { chromium, expect } from '@playwright/test'
@@ -144,6 +145,35 @@ async function signIn (page, url, username, password) {
   await page.getByLabel('Passwort').fill(password)
   await page.getByRole('button', { name: 'Anmelden' }).click()
   await page.getByRole('heading', { level: 1, name: 'Übersicht' }).waitFor()
+}
+
+async function componentScreenshot (page, app) {
+  await page.goto(`${app}/unit/1/1`)
+  await page.locator('tr[data-datapoint="5201"] .reading').waitFor()
+  await waitFor('unit page', async () => (await page.locator('tr[data-datapoint] [data-state="loading"]').count()) === 0, 60)
+  await expect(page.locator('header.top button.status')).toHaveAttribute('data-state', 'ok', { timeout: 30_000 })
+  await expect(page.locator('section.unit > .unit-designation')).toBeInViewport()
+  await shoot(page, 'unit')
+}
+
+async function offlineScreenshot (page, app) {
+  await page.goto(`${app}/controller`)
+  const outdoor = page.locator('tr[data-datapoint="1115"]')
+  await expect(outdoor.locator('.reading')).toBeVisible()
+  await expect(page.locator('header.top button.status')).toHaveAttribute('data-state', 'ok')
+  const context = page.context()
+  await context.setOffline(true)
+  try {
+    await page.getByRole('button', { name: 'Alle Werte neu lesen' }).click()
+    await expect(page.locator('header.top button.status')).toContainText('Server offline', { timeout: 30_000 })
+    await expect(outdoor.locator('.reading[data-state="stale"]')).toBeVisible()
+    await expect(outdoor.locator('time[datetime]')).toBeVisible()
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }))
+    await expect(page.locator('section.unit > .unit-designation')).toBeInViewport()
+    await shoot(page, 'offline')
+  } finally {
+    await context.setOffline(false)
+  }
 }
 
 /** Waits until the overview has read every card and drawn its graphs from the history, and the status of the header is in order. */
@@ -355,6 +385,16 @@ try {
     const result = await run('npx', ['playwright', 'test', '--config', 'tests/review/playwright.config.ts'], { env: browserEnvironment() })
     if (result.code !== 0) throw new Error(`the review screenshots failed: ${failure(result)}`)
     writeRevision()
+  } else if (process.argv.includes('--components')) {
+    const browser = await chromium.launch()
+    try {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, locale: 'de-CH', colorScheme: 'light' })
+      await signIn(page, app, state.username, state.password)
+      await componentScreenshot(page, app)
+      await offlineScreenshot(page, app)
+    } finally {
+      await browser.close()
+    }
   } else {
   const browser = await chromium.launch()
   try {
@@ -444,12 +484,7 @@ try {
     await chart('Laufstunden pro Tag').locator('path.fill').nth(1).waitFor()
     await captureCompressorCharts(page, targets => shootArea(page, 'compressor', targets))
 
-    await page.goto(`${app}/unit/1/1`)
-    await page.locator('tr[data-datapoint="5201"] .reading').waitFor()
-    await waitFor('unit page', async () => (await page.locator('tr[data-datapoint] [data-state="loading"]').count()) === 0, 60)
-    const settings = page.locator('section.datapoints').filter({ has: page.getByRole('heading', { name: 'Einstellungen' }) })
-    await settings.evaluate(el => el.scrollIntoView({ block: 'start' }))
-    await shoot(page, 'unit')
+    await componentScreenshot(page, app)
     const row = page.locator('tr[data-datapoint="5201"]')
     await row.locator('button[data-action="edit"]').click()
     await row.locator('.editor input:not([type="checkbox"])').fill('21.5')
@@ -484,21 +519,7 @@ try {
     await page.locator('header.top .status[data-state="ok"]').waitFor()
     await page.evaluate(() => document.fonts.ready)
     await shoot(page, 'settings')
-    await page.goto(`${app}/controller`)
-    const outdoor = page.locator('tr[data-datapoint="1115"]')
-    await expect(outdoor.locator('.reading')).toBeVisible()
-    await expect(page.locator('header.top button.status')).toHaveAttribute('data-state', 'ok')
-    await desktop.setOffline(true)
-    try {
-      await page.getByRole('button', { name: 'Alle Werte neu lesen' }).click()
-      await expect(page.locator('header.top button.status')).toContainText('Server offline', { timeout: 30_000 })
-      await expect(outdoor.locator('.reading[data-state="stale"]')).toBeVisible()
-      await expect(outdoor.locator('time[datetime]')).toBeVisible()
-      await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }))
-      await shoot(page, 'offline')
-    } finally {
-      await desktop.setOffline(false)
-    }
+    await offlineScreenshot(page, app)
     await desktop.close()
 
     const dark = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'de-CH', colorScheme: 'dark' })

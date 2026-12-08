@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
-import { base, card, cardRows, deviceValue, fake, loggedIn, openEditor, openMenu, posts, reset, username, type Variant } from './stack'
+import { base, card, cardRows, chooseLevel, deviceValue, fake, loggedIn, openEditor, openMenu, posts, reset, username, type Variant } from './stack'
 import { clippedFindings, contrastFindings } from './audit'
 
 test.beforeEach(async () => { await reset() })
@@ -204,8 +204,8 @@ test('F21 the page works at 400 px and in both themes', async ({ page }) => {
 /** The card of a circuit on the overview. */
 const circuitCard = (page: Page, unit: string): Locator => card(page, `circuit:${unit}`).locator('article.card.circuit')
 
-/** The names of the rows of a circuit card, in their order: room temperature, its correction, state, mode, flow. */
-const CIRCUIT_ROWS = ['Raumtemperatur SOLL Heizen', 'Raumtemperatur SOLL Heizen Verschiebung', 'Betriebsstatus aktuell', 'Betriebsmodusstatus', 'Vorlauftemperatur IST']
+const CIRCUIT_ROWS = ['Vorlauftemperatur', 'Raumtemperatur SOLL Heizen', 'Betriebsstatus']
+const EXPERT_ROWS = [...CIRCUIT_ROWS, 'Raumtemperatur SOLL Heizen Verschiebung', 'Betriebsmodusstatus']
 
 /** The values of the rows of a circuit card, each without its plain line. */
 const circuitValues = async (page: Page, unit: string): Promise<string[]> => (await cardRows(card(page, `circuit:${unit}`))).map((r) => r.value)
@@ -216,16 +216,21 @@ test('F22 F28 the overview shows the state of every circuit in use, with its hel
   const circuit = circuitCard(page, '1/1')
   await expect(circuit.locator('h3 a')).toHaveText('50 FBH Haus')
   await expect(circuit.locator('dt')).toHaveText(CIRCUIT_ROWS)
-  await expect.poll(() => circuitValues(page, '1/1'), { timeout: 30_000 }).toEqual(['17.5 °C', '0.0 K', 'Bereitschaft', 'Normalbetrieb', expect.stringMatching(/^\d+\.\d °C$/)])
+  const flow = expect.stringMatching(/^\d+\.\d °C$/)
+  await expect.poll(() => circuitValues(page, '1/1'), { timeout: 30_000 }).toEqual([flow, '17.5 °C', 'Bereitschaft'])
   await expect(circuit).toHaveAttribute('data-state', 'ok')
   await expect(circuitCard(page, '1/2').locator('h3 a')).toHaveText('60 Radiatoren')
   await expect(card(page, 'circuit:1/3')).toHaveCount(0)
+  await chooseLevel(page, 'expert')
+  await expect(circuit.locator('dt')).toHaveText(EXPERT_ROWS)
+  await expect.poll(() => circuitValues(page, '1/1'), { timeout: 30_000 })
+    .toEqual([flow, '17.5 °C', 'Bereitschaft', '0.0 K', 'Normalbetrieb'])
 
   // the card follows the device at the next round
   await fake('values', 'POST', { unit: '1/1', id: 5003, value: 1 })
   await fake('values', 'POST', { unit: '1/1', id: 5005, value: 2 })
   await fake('panel', 'POST', { unit: '1/1', id: 5203, value: 1.5 })
-  await expect.poll(async () => (await circuitValues(page, '1/1')).slice(1, 4), { timeout: 30_000 }).toEqual(['+1.5 K', 'Heizen', 'Abwesend'])
+  await expect.poll(async () => (await circuitValues(page, '1/1')).slice(2), { timeout: 30_000 }).toEqual(['Heizen', '+1.5 K', 'Abwesend'])
 
   // the help stays open while the values of the card change
   await circuit.locator('button.help').click()
@@ -234,7 +239,7 @@ test('F22 F28 the overview shows the state of every circuit in use, with its hel
   await expect(help).toContainText('Schwimmbad')
   await expect(help).toContainText('Der Status unterscheidet diese Ursachen nicht.')
   await fake('values', 'POST', { unit: '1/1', id: 5005, value: 3 })
-  await expect.poll(async () => (await circuitValues(page, '1/1'))[3], { timeout: 30_000 }).toBe('Frostschutz')
+  await expect.poll(async () => (await circuitValues(page, '1/1')).at(-1), { timeout: 30_000 }).toBe('Frostschutz')
   await expect(help).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(page.locator('.popover:not([hidden])')).toHaveCount(0)
@@ -242,17 +247,17 @@ test('F22 F28 the overview shows the state of every circuit in use, with its hel
   // a datapoint the device refuses has no row; a failed read names its reason
   const radiators = circuitCard(page, '1/2')
   await fake('status', 'POST', { unit: '1/2', id: 5005, status: 416 })
-  await expect(radiators.locator('dt')).toHaveText(CIRCUIT_ROWS.filter((name) => name !== 'Betriebsmodusstatus'), { timeout: 30_000 })
-  const circuitStatus = async () => (await cardRows(card(page, 'circuit:1/2'))).find(row => row.name === 'Betriebsstatus aktuell')
+  await expect(radiators.locator('dt')).toHaveText(EXPERT_ROWS.filter((name) => name !== 'Betriebsmodusstatus'), { timeout: 30_000 })
+  const circuitStatus = async () => (await cardRows(card(page, 'circuit:1/2'))).find(row => row.name === 'Betriebsstatus')
   await expect.poll(circuitStatus).toMatchObject({ value: 'Bereitschaft' })
   await fake('faults', 'POST', { kind: 'slow', path: '/1/2/datapoints/5003', method: 'GET' })
   await expect.poll(circuitStatus, { timeout: 30_000 }).toEqual({
-    name: 'Betriebsstatus aktuell', value: 'Bereitschaft', small: expect.stringMatching(/Zuletzt gelesen am .+3 Sekunden/)
+    name: 'Betriebsstatus', value: 'Bereitschaft', small: expect.stringMatching(/Zuletzt gelesen am .+3 Sekunden/)
   })
   await expect(radiators).toHaveAttribute('data-state', 'error')
   await fake('faults', 'DELETE')
   await fake('values', 'POST', { unit: '1/2', id: 5003, value: 1 })
-  await expect.poll(circuitStatus, { timeout: 30_000 }).toEqual({ name: 'Betriebsstatus aktuell', value: 'Heizen', small: '' })
+  await expect.poll(circuitStatus, { timeout: 30_000 }).toEqual({ name: 'Betriebsstatus', value: 'Heizen', small: '' })
   await expect(radiators).toHaveAttribute('data-state', 'ok')
 
   await circuit.getByRole('link', { name: 'Raumtemperatur anpassen' }).click()
@@ -270,7 +275,10 @@ test('F22 F28 the overview shows the state of every circuit in use, with its hel
 test('F22 F32 the circuit cards stay inside their cards at 400 px', async ({ page }) => {
   await page.setViewportSize({ width: 400, height: 900 })
   await loggedIn(page, 'live')
-  await expect.poll(async () => (await circuitValues(page, '1/1')).slice(1, 4), { timeout: 30_000 }).toEqual(['0.0 K', 'Bereitschaft', 'Normalbetrieb'])
+  await chooseLevel(page, 'expert')
+  await expect(circuitCard(page, '1/1').locator('dt')).toHaveText(EXPERT_ROWS)
+  await expect.poll(() => circuitValues(page, '1/1'), { timeout: 30_000 })
+    .toEqual([expect.stringMatching(/^\d+\.\d °C$/), '17.5 °C', 'Bereitschaft', '0.0 K', 'Normalbetrieb'])
   expect(await clippedFindings(page, 'section.board')).toEqual([])
   const box = await circuitCard(page, '1/1').boundingBox()
   expect((box?.x ?? 0) + (box?.width ?? 0), 'the card stays inside the window').toBeLessThanOrEqual(400.5)

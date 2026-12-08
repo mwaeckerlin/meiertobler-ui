@@ -1362,6 +1362,34 @@ test('F30 a chart menu keeps an explicit keyboard focus choice made before its n
   await expect(chart.locator('.chart-options .table').getByRole('columnheader')).toHaveCount(9)
 })
 
+test('F30 a live reading keeps the focused table button ready for the next key at 320 CSS pixels', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 900 })
+  await loggedIn(page, 'live')
+  await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
+  const tile = card(page, 'chart:circuit:1/1')
+  const chart = tile.locator('figure.line-chart')
+  await expect(chart.locator('.chart-ends li').first()).toBeVisible()
+  await openChartMenu(chart)
+  const showTable = chart.locator('[data-chart-table]')
+  await expect(showTable).toBeVisible()
+  // A browser can deliver a key between a data update and the next animation
+  // frame. Inspect focus after the actual replacement, before that frame.
+  const target = await tile.evaluate(el => new Promise<string>(resolve => {
+    const previous = el.querySelector<HTMLButtonElement>('[data-chart-table]')!
+    previous.focus()
+    const changes = new MutationObserver(() => {
+      if (previous.isConnected) return
+      changes.disconnect()
+      queueMicrotask(() => resolve(document.activeElement === el.querySelector('[data-chart-table]')
+        ? 'table' : document.activeElement?.tagName ?? 'none'))
+    })
+    changes.observe(el, { subtree: true, childList: true })
+  }))
+  expect(target).toBe('table')
+  await page.keyboard.press('Enter')
+  await expect(chart.locator('.chart-options .table').getByRole('columnheader')).toHaveCount(9)
+})
+
 for (const width of [1280, 320]) {
   test(`F30 arriving readings preserve a native table press at ${width} CSS pixels`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })

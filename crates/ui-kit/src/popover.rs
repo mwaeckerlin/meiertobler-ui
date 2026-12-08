@@ -73,6 +73,7 @@ pub fn Popover(
 ) -> impl IntoView {
     let panel = NodeRef::<html::Div>::new();
     let body = NodeRef::<html::Div>::new();
+    let return_focus = StoredValue::new(true);
     let place_now = move || {
         if let (Some(anchor), Some(panel)) = (anchor.try_get_untracked().flatten(), panel.try_get_untracked().flatten()) {
             place(&anchor, &panel);
@@ -105,6 +106,7 @@ pub fn Popover(
             if is_open { let _ = panel.show_popover(); } else { let _ = panel.hide_popover(); }
         }
         if is_open {
+            return_focus.set_value(true);
             // after the panel is shown and before it is painted
             request_animation_frame(move || {
                 if open.try_get_untracked() != Some(true) { return; }
@@ -119,7 +121,7 @@ pub fn Popover(
                     }
                 }
             });
-        } else if was_open == Some(true) {
+        } else if was_open == Some(true) && return_focus.get_value() {
             let inside = || {
                 let active = web_sys::window().and_then(|w| w.document()).and_then(|d| d.active_element());
                 match (panel.get_untracked(), active) {
@@ -183,6 +185,9 @@ pub fn Popover(
         let anchor_element = anchor.get_untracked().map(|a| a.unchecked_into::<web_sys::Element>());
         let panel_element = panel.get_untracked().map(|p| p.unchecked_into::<web_sys::Element>());
         if !inside(anchor_element) && !inside(panel_element) {
+            // Let the browser focus the pressed element. Focusing the anchor here can
+            // scroll the target out from under the pointer before it is released.
+            return_focus.set_value(false);
             on_dismiss.run(());
         }
     });

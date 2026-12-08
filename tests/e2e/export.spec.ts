@@ -492,11 +492,10 @@ test('F34 without a database the page greys out the areas that need one, exports
   const panel = section(page)
   const databaseNotice = panel.locator('[data-export="needs-database"]')
   await expect(databaseNotice).toHaveText(de['system.export.needs_database'])
-  for (const [word, expansion] of [['CSV', de['abbr.CSV']], ['JSON', de['abbr.JSON']]] as const) {
-    const abbreviation = databaseNotice.locator('abbr').filter({ hasText: new RegExp(`^${word}$`) })
-    await expect(abbreviation).toHaveCount(1)
-    await expect(abbreviation).toHaveAttribute('title', expansion)
-  }
+  const csv = panel.locator('label:has([data-export-choice="csv"]) abbr', { hasText: /^CSV$/ })
+  const json = panel.locator('[data-export="format"] abbr', { hasText: /^JSON$/ })
+  await expect(csv).toHaveAttribute('title', de['abbr.CSV'])
+  await expect(json).toHaveAttribute('title', de['abbr.JSON'])
   for (const key of ['series', 'log', 'csv'] as const) await expect(choice(page, key)).toBeDisabled()
   for (const key of ['current', 'config'] as const) await expect(choice(page, key)).toBeEnabled()
   // the settings this browser keeps: the level, and the language of the page
@@ -836,11 +835,16 @@ test('F34 a database that cannot be read ends the export before it starts, the p
   const stopped = await compose(stackState(), ['stop', 'mysql'], { quiet: true })
   expect(stopped.code, stopped.output).toBe(0)
   try {
-    await link.click()
-    // the check waits for a connection up to the timeout of the pool before it gives up
+    const [status] = await Promise.all([
+      page.waitForResponse(async response => response.url() === `${base('mysql')}/api/export/jobs`
+        && response.request().method() === 'GET' && response.ok() && (await response.json()).state === 'failed', { timeout: 120_000 }),
+      link.click()
+    ])
+    const { error } = await status.json()
+    expect(error).toMatchObject({ code: 'export_database', params: { detail: expect.stringMatching(/\S/) } })
+    const reason = de['error.export_database'].replace('{detail}', () => error.params.detail)
     const failed = section(page).locator('[data-export="failed"]')
-    await expect(failed).toContainText(de['system.export.failed'].split('{reason}')[0].trim(), { timeout: 120_000 })
-    await expect(failed).toContainText(de['error.export_database'].replace(': {detail}', ''))
+    await expect(failed).toHaveText(de['system.export.failed'].replace('{reason}', () => reason))
     expect(downloads, 'no download started').toBe(0)
     // every area that reads the database names the cause; none is written as empty data
     for (const areas of ['series,log', 'config']) {

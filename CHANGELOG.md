@@ -1,3 +1,8 @@
+- 2026-12-08 **1.0.13**
+    - Keyboard focus stays on the selected chart control when new readings arrive. Pressing Enter on Table opens the readings for that chart.
+    - Clicking another control while a chart menu is open closes the menu and activates the selected control.
+    - The equipment type below a component name uses the same text size as other secondary labels on desktop and phone.
+
 - 2026-12-08 **1.0.12**
     - Run every browser test on both CPU architectures in separate GitHub Actions matrices. The release checks both matrices before publishing images.
 

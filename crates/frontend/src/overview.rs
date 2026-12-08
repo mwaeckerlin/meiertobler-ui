@@ -1453,11 +1453,11 @@ pub fn Overview() -> impl IntoView {
             }
         }
         chart_press.set_value(None);
-        if let Some(Some(latest)) = pending_report.try_update_value(Option::take) {
-            ui_kit::charts::preserve_chart_focus();
-            report.set(Some(latest));
-        }
-        if deferred.get_value() {
+        let pending = pending_report.try_update_value(Option::take).flatten();
+        let redraw = deferred.get_value();
+        if pending.is_some() || redraw { ui_kit::charts::preserve_chart_focus(); }
+        if let Some(latest) = pending { report.set(Some(latest)); }
+        if redraw {
             deferred.set_value(false);
             resume_drawings.notify();
         }

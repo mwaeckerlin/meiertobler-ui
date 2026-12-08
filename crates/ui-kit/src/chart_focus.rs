@@ -1,9 +1,10 @@
 //! Preserve a chart control across the DOM replacement caused by a fresh reading.
 use leptos::prelude::request_animation_frame;
 use std::cell::{Cell, RefCell};
-use wasm_bindgen::JsCast;
-use web_sys::{Element, HtmlElement};
+use wasm_bindgen::{closure::Closure, JsCast};
+use web_sys::{Element, HtmlElement, MutationObserver, MutationObserverInit};
 
+#[derive(Clone)]
 struct Focused {
     previous: Element,
     card: String,
@@ -36,10 +37,28 @@ pub fn before_update() {
     let Some(document) = web_sys::window().and_then(|w| w.document()) else { return };
     let Some(previous) = document.active_element() else { return };
     let Some(control) = control_key(&previous) else { return };
-    let Some(card) = previous.closest("[data-card]").ok().flatten().and_then(|e| e.get_attribute("data-card")) else { return };
+    let Some(tile) = previous.closest("[data-card]").ok().flatten() else { return };
+    let Some(card) = tile.get_attribute("data-card") else { return };
     let reading = previous.get_attribute("data-inspected-time").and_then(|time| time.parse().ok());
     let schedule = FOCUS.with(|state| state.replace(Some(Focused { previous, card, control, reading })).is_none());
-    if schedule { request_animation_frame(restore); }
+    if schedule {
+        // A native key can arrive after DOM replacement and before the next paint.
+        // Restore at the mutation checkpoint, once the replacement control exists.
+        let changed = Closure::<dyn FnMut()>::new(restore);
+        let observer = MutationObserver::new(changed.as_ref().unchecked_ref()).ok();
+        if let (Some(observer), Some(board)) = (&observer, tile.parent_element()) {
+            let options = MutationObserverInit::new();
+            options.set_child_list(true);
+            options.set_subtree(true);
+            let _ = observer.observe_with_options(&board, &options);
+        }
+        request_animation_frame(move || {
+            if let Some(observer) = observer { observer.disconnect(); }
+            restore();
+            FOCUS.take();
+            drop(changed);
+        });
+    }
 }
 
 pub(crate) fn reading_for(inspector: &str) -> Option<f64> {
@@ -49,7 +68,7 @@ pub(crate) fn reading_for(inspector: &str) -> Option<f64> {
 pub(crate) fn restoring() -> bool { RESTORING.get() }
 
 fn restore() {
-    let Some(saved) = FOCUS.take() else { return };
+    let Some(saved) = FOCUS.with_borrow(Clone::clone) else { return };
     let Some(document) = saved.previous.owner_document() else { return };
     if saved.previous.is_connected() || !document.active_element().is_some_and(|e| e.tag_name() == "BODY") { return; }
     let Ok(cards) = document.query_selector_all("[data-card]") else { return };

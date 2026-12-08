@@ -1535,28 +1535,28 @@ test('F23 a tariff period just added keeps the proposed date until a 2026 templa
 })
 
 test('F24 projected energy is marked in the table and in both charts, and the totals add up for a day, a month, a year and a range', async ({ page }) => {
-  // a wait for the recorder of up to 90s, then four reports
   test.setTimeout(240_000)
   await loggedIn(page, 'postgres')
   await store(page, tariff())
-  // A known hot-water interval gives the projection an individual consumer even when
-  // all of the simulator's space heating has been shared between circuits.
-  const bucket = Number(await postgresSql(`SELECT candidate FROM generate_series(
-    (extract(epoch FROM now())::bigint / 900 - 192) * 900,
-    (extract(epoch FROM now())::bigint / 900 - 96) * 900, 900) AS candidate
-    WHERE NOT EXISTS (SELECT FROM energy_quarter WHERE bucket = candidate)
-    ORDER BY candidate LIMIT 1`))
-  expect(bucket).toBeGreaterThan(0)
-  await postgresSql(`INSERT INTO energy_quarter (bucket, consumer, amount, covered) VALUES (${bucket}, 'hot_water', 1, 900)`)
+  await energyPage(page)
+  await expect(sourceRow(page, 'total')).toBeAttached()
+  // Record 12 kW for 30 seconds in hot-water mode (1154 = 4) on a separate
+  // pump. The open quarter feeds both the report and its historical fit.
+  const now = Math.floor(Date.now() / 1000)
+  const first = Math.max(now - 45, now - now % 900)
+  // At midnight or the start of a quarter, let the entire observation finish
+  // inside this bucket, even on a recorder with no preceding history.
+  await expect.poll(() => Math.floor(Date.now() / 1000), { timeout: 40_000 }).toBeGreaterThan(first + 30)
+  await postgresSql(`INSERT INTO history_raw (series, t, v)
+    SELECT series, ${first} + elapsed, CASE WHEN elapsed = 30 THEN 0 ELSE running END
+    FROM (VALUES ('1004/2/1049', 12), ('1004/2/1154', 4)) AS pump(series, running)
+    CROSS JOIN generate_series(0, 30, 3) AS elapsed`)
   try {
-    await energyPage(page)
-    // The range contains both the recorded quarter and hours to project.
-    await expect(async () => {
-      await page.reload()
-      await showSpan(page, 'Eigener Zeitraum')
-      expect(await amount(page, 'hot_water', 'kwh_projected')).toBeGreaterThan(0)
-      expect(await amount(page, 'hot_water', 'chf_projected')).toBeGreaterThan(0)
-    }).toPass({ timeout: 90_000 })
+    await page.reload() // the date pickers use the Zurich day on which the page opens
+    await showSpan(page, 'Eigener Zeitraum')
+    expect(await amount(page, 'hot_water', 'kwh')).toBeGreaterThanOrEqual(0.1 - 1e-9)
+    expect(await amount(page, 'hot_water', 'kwh_projected')).toBeGreaterThan(0)
+    expect(await amount(page, 'hot_water', 'chf_projected')).toBeGreaterThan(0)
     await showSourceAmounts(page)
     await expect(page.locator('table.energy-source-amounts').getByRole('columnheader', { name: 'kWh hochgerechnet' })).toBeVisible()
     await expect(page.locator('table.energy-source-amounts').getByRole('columnheader', { name: 'CHF hochgerechnet' })).toBeVisible()
@@ -1607,7 +1607,8 @@ test('F24 projected energy is marked in the table and in both charts, and the to
       expect(await amount(page, 'total', 'kwh_projected'), span).toBeGreaterThanOrEqual(0)
     }
   } finally {
-    await postgresSql(`DELETE FROM energy_quarter WHERE bucket = ${bucket} AND consumer = 'hot_water'`)
+    await postgresSql(`DELETE FROM history_raw WHERE series IN ('1004/2/1049', '1004/2/1154')
+      AND t IN (SELECT ${first} + elapsed FROM generate_series(0, 30, 3) AS elapsed)`)
   }
 })
 
