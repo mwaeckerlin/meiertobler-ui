@@ -171,7 +171,8 @@ test('F16 F19 F20 F33 the change log names the OIDC user with the subject of the
   await expect(page.locator('[data-reason="forbidden"]')).toContainText('OIDC_ADMIN_GROUP')
   await expect(page.locator('.operating-field[data-setting="RECORDER_INTERVAL"] input')).toBeDisabled()
   // each help of a field holds a popover with its close button, hidden until the help opens
-  await expect(page.locator('.operating-field button:not(.help)')).toHaveCount(0)
+  await expect(page.locator('.operating-field button:not(.help, [data-panel-close])')).toHaveCount(0)
+  await expect(page.locator('.operating-field [data-panel-close]:visible')).toHaveCount(0)
   await expect(page.locator('form.settings-form').getByRole('button', { name: /^(Speichern|Abbrechen)$/ })).toHaveCount(0)
   const headers = { 'x-csrf-token': await csrf(page, app().replace(/\/$/, '')) }
   for (const [path, data] of [
@@ -193,13 +194,15 @@ test('F16 F20 F33 a member of OIDC_ADMIN_GROUP changes the settings, logged as a
   await interval.locator('input').fill('7s')
   await expect(page.locator('form.settings-form > [role="status"]')).toHaveAttribute('data-state', 'saved')
   await expect(interval.locator('[data-field="source"]')).toHaveText('im Dialog gespeichert')
-  await page.goto(`${app()}changes?scope=local`)
-  const entry = page.locator('table.changes tbody tr').first()
-  await expect(entry).toHaveAttribute('data-scope', 'local')
-  await expect(entry.locator('.user .actor')).toHaveText('admin-user')
-  await expect(entry.locator('.user .sign-in')).toContainText('Single Sign-on, Kennung ')
-  await expect(entry.locator('li[data-setting="RECORDER_INTERVAL"]')).toContainText('→ 7s')
-  await page.goto(`${app()}settings`)
+  const audit = await page.request.get(`${app()}api/changes?scope=local&unit=settings`)
+  expect(audit.ok()).toBe(true)
+  expect((await audit.json()).entries[0]).toMatchObject({
+    scope: 'local',
+    actor: 'admin-user',
+    sign_in: 'oidc',
+    subject: expect.stringMatching(/\S/),
+    items: [{ part: 'service', setting: 'RECORDER_INTERVAL', new: '7s' }]
+  })
   await settingField(page, 'RECORDER_INTERVAL').getByRole('button', { name: 'Umgebungsvariable verwenden' }).click()
   await expect(page.locator('form.settings-form > [role="status"]')).toHaveAttribute('data-state', 'saved')
   await expect(settingField(page, 'RECORDER_INTERVAL').locator('[data-field="source"]')).toHaveText('aus der Umgebungsvariable')

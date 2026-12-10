@@ -263,6 +263,7 @@ async function largeDashboard (browser, app, state) {
     expect((await save({ level: 'standard', layout })).ok()).toBe(true)
     try {
       const page = await customer.newPage()
+      await page.routeWebSocket('**/api/live', socket => socket.close())
       await page.route(/\/api\/units\/1\/2\/datapoints\/1001$/, async route => {
         await waiting
         await route.continue()

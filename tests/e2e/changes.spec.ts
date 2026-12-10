@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { accountMenu, base, chooseLevel, csrf, fake, loggedIn, navigation, openMenu, openPage, reset, settingField, username, writeValue, type Level } from './stack'
+import { accountMenu, base, chooseLevel, closeAccountMenu, csrf, fake, loggedIn, navigation, openMenu, openPage, reset, settingField, username, writeValue, type Level } from './stack'
 import { helpBlocks, helpParts } from './help'
 
 test.beforeEach(async () => { await reset() })
@@ -74,7 +74,9 @@ test('F20 users reach Settings from System through the navigation or account men
         }
         await expect(page.getByRole('heading', { level: 1, name: 'Einstellungen' })).toBeVisible()
         await expect(page.locator('.operating-field[data-setting]').first()).toBeVisible()
-        await expect(page.locator(`input[name="level-settings"][value="${level}"]`)).toBeChecked()
+        const account = await accountMenu(page)
+        await expect(account.locator(`input[name="level-menu"][value="${level}"]`)).toBeChecked()
+        await closeAccountMenu(page)
       }
     }
   } finally {
@@ -113,7 +115,8 @@ test('F19 a write through the interface appears in the changes with its user', a
   await expect(entry.locator('.change')).toHaveText('21.0 °C → 22.5 °C')
   await expect(entry.locator('.user .actor')).toHaveText(username())
   await expect(entry.locator('.user .sign-in')).toHaveText('SmartGuard-Anmeldung')
-  await expect(entry.locator('.scope')).toHaveText('Heizung')
+  await expect(entry.getByRole('rowheader')).toContainText('Raumtemperatur SOLL Heizen')
+  await expect(entry.locator('.id')).toHaveText('5201')
   await expect(page.getByLabel('Bereich')).toHaveValue('1/1')
   await expect(page.locator('nav.pages button')).toHaveText(['Neuere', 'Ältere'])
   await expect(page.locator('nav.pages button').last()).toBeDisabled()
@@ -228,34 +231,22 @@ test('F20 F33 the settings page automatically saves a group of edits, refuses al
   await expect(field(page, 'RECORDER_INTERVAL').locator('[data-field="source"]')).toHaveText('aus der Umgebungsvariable')
   await expect(field(page, 'RECORDER_INTERVAL').locator('input')).toHaveValue('3s')
 
-  // the change log: one entry per save, newest first, each with every setting it changed and its user
-  await page.goto(`${base('postgres')}/changes?scope=local`)
-  await expect(page).toHaveURL(/\/changes\?scope=local$/)
-  const entries = page.locator('table.changes tbody tr[data-unit="settings"]')
-  const items = (i: number) => entries.nth(i).locator('ul.items li')
-  await expect(entries.first()).toHaveAttribute('data-scope', 'local')
-  await expect(entries.first().locator('.user .actor')).toHaveText(username())
-  await expect(entries.first().locator('.scope')).toHaveText('Lokale Einstellungen')
-  // the settings of a save open below the entry
-  const summary = entries.first().locator('details.items > summary')
-  await expect(summary).toHaveText('Änderungen anzeigen (1)')
-  await expect(items(0).first()).toBeHidden()
-  await summary.click()
-  await expect(items(0).first()).toBeVisible()
-  await expect(items(0)).toHaveText(['Intervall der Aufzeichnung 5s → 3s'])
-  await expect(items(1)).toHaveText(['Aufbewahrung der Änderungen 2d → unbefristet'])
-  await expect(items(2)).toHaveText(['Sitzungsende nach Inaktivität 30m → unbefristet'])
-  await expect(items(3)).toHaveCount(3)
-  await expect(items(3).first()).toHaveAttribute('data-setting', 'RECORDER_INTERVAL')
-  await expect(items(3).first().locator('.value')).toHaveText('3s → 5s')
-  await expect(items(3).nth(1).locator('.value')).toHaveText('unbefristet → 2d')
-  await expect(items(3).nth(2).locator('.value')).toHaveText('unbefristet → 30m')
-  // the refused save left no entry
-  await expect(page.locator('table.changes li .value', { hasText: '→ 0s' })).toHaveCount(0)
-  await expect(page.getByRole('combobox', { name: /^Art/ })).toHaveValue('local')
+  // The local audit API retains one entry per save and every change in its group.
+  const audit = await page.request.get(`${base('postgres')}/api/changes?scope=local&unit=settings`)
+  expect(audit.ok()).toBe(true)
+  const { entries } = await audit.json()
+  expect(entries[0]).toMatchObject({ scope: 'local', username: username() })
+  const item = (setting: string, old: string, value: string) => ({ part: 'service', setting, old, new: value, secret: false })
+  expect(entries.slice(0, 4).map((entry: { items: unknown }) => entry.items)).toEqual([
+    [item('RECORDER_INTERVAL', '5s', '3s')],
+    [item('CHANGES_RETENTION', '2d', '')],
+    [item('SESSION_IDLE_TIMEOUT', '30m', '')],
+    [item('RECORDER_INTERVAL', '3s', '5s'), item('CHANGES_RETENTION', '', '2d'), item('SESSION_IDLE_TIMEOUT', '', '30m')]
+  ])
+  expect(entries.flatMap((entry: { items: { new: unknown }[] }) => entry.items).some((change: { new: unknown }) => change.new === '0s')).toBe(false)
 })
 
-test('F19 F33 the changes keep the heat pump apart from the local settings and the interface apart from <external>', async ({ page }) => {
+test('F19 F33 heating changes show exact values and origins while local settings stay in the audit API', async ({ page }) => {
   await loggedIn(page, 'postgres')
   // a write through the interface, a change on the panel, and a save of a local setting
   await writeValue(page, '/unit/1/1', 5201, '21', '21.0 °C', base('postgres'))
@@ -265,31 +256,53 @@ test('F19 F33 the changes keep the heat pump apart from the local settings and t
   await field(page, 'HISTORY_MAX_POINTS').locator('input').fill('900')
   await expect(page.locator('form.settings-form > [role="status"]')).toHaveAttribute('data-state', 'saved')
   await twoSettingsRounds(page)
-  await page.goto(`${base('postgres')}/changes`)
+  const root = base('postgres')
+  const shown = page.waitForResponse(response => {
+    const url = new URL(response.url())
+    return url.pathname === '/api/changes' && url.searchParams.get('scope') === 'device' && response.ok()
+  })
+  await page.goto(`${root}/changes`)
+  const device = await (await shown).json()
   const rows = page.locator('table.changes tbody tr')
   await expect(rows.first()).toBeVisible()
-  // the filters offer the kinds and origins the log holds
-  const scope = page.getByRole('combobox', { name: /^Art/ })
-  await expect(scope.locator('option')).toHaveText(['Alle Änderungen', 'Heizung', 'Lokale Einstellungen'])
+  await expect(page.locator('.changes-page select')).toHaveCount(3)
+  await expect(page.getByRole('combobox', { name: 'Art', exact: true })).toHaveCount(0)
   await expect(page.getByLabel('Herkunft').locator('option')).toHaveText(['Alle', '<external>', 'In dieser Oberfläche'])
-  // the heat pump only: no local setting
-  await scope.selectOption('device')
-  await expect(page).toHaveURL(/\/changes/)
+  await expect(page.getByLabel('Bereich')).toHaveValue('')
+  await expect(page.getByLabel('Datenpunkt')).toHaveValue('')
+  const pages = Math.max(1, Math.ceil(device.total / device.page_size))
+  await expect(page.locator('nav.pages span')).toHaveText(`Seite 1 von ${pages}, ${device.total} Einträge`)
   await expect(rows.first()).toHaveAttribute('data-scope', 'device')
   await expect(page.locator('table.changes tbody tr[data-scope="local"]')).toHaveCount(0)
   await expect(page.getByLabel('Bereich').locator('option[value="settings"]')).toHaveCount(0)
+  await expect(page.getByLabel('Datenpunkt').locator('option[value="0"]')).toHaveCount(0)
+  const tool = rows.filter({ has: page.getByText('21.0 °C → 22.0 °C', { exact: true }) }).first()
+  await expect(tool.getByRole('rowheader')).toContainText('Raumtemperatur SOLL Heizen')
+  await expect(tool.locator('.id')).toHaveText('5201')
+  await expect(tool.locator('.actor')).toHaveText(username())
+  await expect(tool.locator('.sign-in')).toHaveText('SmartGuard-Anmeldung')
   // changes outside this interface only
   await page.getByLabel('Herkunft').selectOption('outside')
   await expect(rows.first()).toHaveAttribute('data-origin', 'outside')
   await expect(page.locator('table.changes tbody tr[data-origin="tool"]')).toHaveCount(0)
   await expect(rows.first().locator('.user .actor')).toHaveText('<external>')
-  // the local settings changed through this interface only
-  await scope.selectOption('local')
+  await expect(page.locator('table.changes tbody tr[data-datapoint="5202"]').first().locator('.change')).toHaveText(/ → 11\.5 °C$/)
   await page.getByLabel('Herkunft').selectOption('tool')
-  await expect(rows.first()).toHaveAttribute('data-scope', 'local')
-  await expect(page.locator('table.changes tbody tr[data-scope="device"]')).toHaveCount(0)
-  await expect(rows.first().locator('li[data-setting="HISTORY_MAX_POINTS"] .value')).toHaveText(/→ 900$/)
-  await expect(page.getByLabel('Datenpunkt').locator('option')).toHaveText(['Alle Datenpunkte'])
+  await expect(rows.first()).toHaveAttribute('data-origin', 'tool')
+  await expect(page.locator('table.changes tbody tr[data-origin="outside"], table.changes tbody tr[data-scope="local"]')).toHaveCount(0)
+  const audit = await page.request.get(`${root}/api/changes?scope=local&unit=settings`)
+  expect(audit.ok()).toBe(true)
+  expect((await audit.json()).entries[0]).toMatchObject({
+    scope: 'local',
+    username: username(),
+    items: [{ part: 'service', setting: 'HISTORY_MAX_POINTS', new: '900' }]
+  })
+  await page.goto(`${root}/changes?scope=local&unit=settings&datapoint=0`)
+  await expect(tool.locator('.actor')).toHaveText(username())
+  await expect(page.getByLabel('Herkunft')).toHaveValue('')
+  await expect(page.getByLabel('Bereich')).toHaveValue('')
+  await expect(page.getByLabel('Datenpunkt')).toHaveValue('')
+  await expect(page.locator('table.changes tbody tr[data-scope="local"]')).toHaveCount(0)
   // the service refuses an unknown filter
   const refused = await page.request.get(`${base('postgres')}/api/changes?origin=somewhere`)
   expect(refused.status()).toBe(400)
@@ -306,12 +319,14 @@ test('F33 service settings save pending edits in order while personal controls s
   const points = field(page, name)
   const limit = points.locator('input')
   const status = page.locator('form.settings-form > [role="status"]')
-  const language = page.locator('select[name="language-settings"]')
+  const menu = await accountMenu(page)
+  const language = menu.locator('select[name="language-menu"]')
   const originalLanguage = await language.inputValue()
   const newLanguage = originalLanguage === 'en' ? 'de' : 'en'
-  const level = (choice: Level) => page.locator(`input[name="level-settings"][value="${choice}"]`)
-  const originalLevel = await page.locator('input[name="level-settings"]:checked').inputValue() as Level
+  const level = (choice: Level) => menu.locator(`input[name="level-menu"][value="${choice}"]`)
+  const originalLevel = await menu.locator('input[name="level-menu"]:checked').inputValue() as Level
   const newLevel = originalLevel === 'expert' ? 'standard' : 'expert'
+  await closeAccountMenu(page)
 
   const expected = [{ operating: { [name]: '800' } }, { operating: { [name]: '850' } }]
   const writes: unknown[] = []
@@ -343,11 +358,12 @@ test('F33 service settings save pending edits in order while personal controls s
     await limit.fill('825')
     await limit.fill('850')
     // Leaving the service form requests another save while the first write is still held.
-    await language.focus()
+    await accountMenu(page)
     await language.selectOption(newLanguage)
     await expect(page.locator('html')).toHaveAttribute('lang', newLanguage)
     await level(newLevel).check()
     await expect(level(newLevel)).toBeChecked()
+    await closeAccountMenu(page)
     await expect(status).toHaveAttribute('data-state', 'unsaved')
     expect(writes).toEqual(expected.slice(0, 1))
 
@@ -364,6 +380,7 @@ test('F33 service settings save pending edits in order while personal controls s
     releaseFirst()
     releaseSecond()
     await page.unroute(settingsPath)
+    await accountMenu(page)
     await language.selectOption(originalLanguage)
     await expect(page.locator('html')).toHaveAttribute('lang', originalLanguage)
     await chooseLevel(page, originalLevel)

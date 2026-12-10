@@ -40,6 +40,14 @@ pub fn needed_level(unit: Unit, dp: &Datapoint) -> Option<Level> {
     write_level(unit, dp).map(kit_level)
 }
 
+fn unit_setting_level(unit: Unit, dp: &Datapoint) -> Option<Level> {
+    needed_level(unit, dp).or_else(|| {
+        // An externally controlled pool's setpoint is still a setting on its expert unit page.
+        (unit.kind() == catalogue::UnitKind::Circuit && dp.id == 5801 && dp.writable())
+            .then_some(Level::Expert)
+    })
+}
+
 /// A failed call: the sentence for the user, the technical detail below it.
 #[component]
 pub fn ErrorBox(failure: Failure, #[prop(optional)] write_failure: bool) -> impl IntoView {
@@ -539,13 +547,15 @@ pub fn Help(
     name: Signal<String>,
     #[prop(optional)] unit: Option<Unit>,
     #[prop(optional)] dp: Option<&'static Datapoint>,
+    #[prop(optional)] change_level: Option<Signal<Option<Level>>>,
     #[prop(optional_no_strip)] caption: Option<ui_kit::help::HelpCaption>,
 ) -> impl IntoView {
     let text = Signal::derive(move || t(&text_key));
     let brief = Signal::derive(move || level() == Level::Beginner);
     let needed = unit.zip(dp).and_then(|(unit, dp)| needed_level(unit, dp));
     let facts = Signal::derive(move || {
-        let change = needed.map(|needed| tf("row.help_edit", &[("level", needed.name())]));
+        let change = change_level.map_or(needed, |setting| setting.get())
+            .map(|needed| tf("row.help_edit", &[("level", needed.name())]));
         let register = dp.filter(|dp| dp.name != name.get())
             .map(|dp| tf("help.register_name", &[("name", dp.name.clone())]));
         let operator = unit.zip(dp).filter(|(unit, point)| *unit == Unit::Controller && [2052, 2053].contains(&point.id))
@@ -594,7 +604,14 @@ pub fn DatapointRow(
         });
     });
     let expert = move || level() == Level::Expert;
-    let value = move || match current.get() {
+    let value = move || {
+        let direct = current.get();
+        if direct.as_ref().is_none_or(Result::is_ok) && offline_target().is_none()
+            && let Some(reading) = crate::live::reading(unit, dp.id) {
+            let parts = reading_parts(dp, &reading);
+            return view! { <span class="reading" data-state=parts.state>{reading_cells(parts.shown, parts.notes)}</span> }.into_any();
+        }
+        match direct {
         None => view! { <span class="loading" data-state="loading">{t("value.loading")}</span> }.into_any(),
         Some(Ok(answer)) => {
             let offline = offline_target().is_some();
@@ -614,10 +631,15 @@ pub fn DatapointRow(
             }
             None => view! { <ErrorBox failure=failure /> }.into_any(),
         },
+        }
     };
-    let needed = needed_level(unit, dp);
+    let needed = Memo::new(move |_| unit_setting_level(unit, dp));
+    let offered = Memo::new(move |_| {
+        let answer = current.get();
+        !unsupported(unit, dp.id) && !matches!(answer, Some(Err(failure)) if failure.code() == "device_not_available")
+    });
     // whether the current level changes the datapoint; the editor stands while the user keeps it open
-    let allowed = Memo::new(move |_| needed.is_some_and(|needed| level() >= needed));
+    let allowed = Memo::new(move |_| offered.get() && needed.get().is_some_and(|needed| level() >= needed));
     let editing = RwSignal::new(false);
     let asking = RwSignal::new(false);
     // the editor stays open while its question waits or its write runs
@@ -633,7 +655,7 @@ pub fn DatapointRow(
         }
     });
     let actions = move || {
-        let needed = needed?;
+        let needed = needed.get().filter(|_| offered.get())?;
         let button = NodeRef::<leptos::html::Button>::new();
         let name = Signal::derive(move || datapoint_name(dp));
         let label = Signal::derive(move || tf("row.edit", &[("name", datapoint_name(dp))]));
@@ -666,29 +688,30 @@ pub fn DatapointRow(
     };
     let hash = leptos_router::hooks::use_location().hash;
     let anchor = format!("#dp-{}", dp.id);
-    let supported = Memo::new(move |_| hash.get() == anchor || (
-        !matches!(current.get(), Some(Err(failure)) if failure.code() == "device_not_available")
-        && !crate::status::inactive_datapoint(unit, dp.id)
-    ));
+    let supported = Memo::new(move |_| {
+        crate::live::round();
+        expert() || hash.get() == anchor || (offered.get() && !crate::status::inactive_datapoint(unit, dp.id))
+    });
+    let change_level = Signal::derive(move || needed.get().filter(|_| offered.get()));
     move || {
         supported.get().then(|| {
             let name = Signal::derive(move || datapoint_name(dp));
-            let caption = Callback::new(move |trigger| ui_kit::text::datapoint_label_with_help(name, trigger));
+            let number = Signal::derive(move || expert().then_some(dp.id));
+            let caption = Callback::new(move |trigger| ui_kit::text::datapoint_label_with_help(name, number, trigger));
             view! {
                 // `dp-<id>`: the address a link of a help text leads to (`reveal_datapoint`)
                 <tr
                     id=format!("dp-{}", dp.id)
                     data-datapoint=dp.id.to_string()
                     data-access=if dp.writable() { "rw" } else { "r" }
-                    data-editable=move || needed.map(|_| allowed.get().to_string())
+                    data-editable=move || needed.get().map(|_| allowed.get().to_string())
                 >
                     <th scope="row">
                         <span class="point-label">
                             {match help_key(unit, dp) {
-                                Some(text_key) => view! { <Help text_key=text_key name=name unit=unit dp=dp caption=Some(caption) /> }.into_any(),
-                                None => (move || ui_kit::text::datapoint_label(&name.get())).into_any(),
+                                Some(text_key) => view! { <Help text_key=text_key name=name unit=unit dp=dp change_level=change_level caption=Some(caption) /> }.into_any(),
+                                None => ui_kit::text::datapoint_label(name, number),
                             }}
-                            {move || expert().then(|| view! { <small class="id">{dp.id}</small> })}
                         </span>
                     </th>
                     <td class="value">

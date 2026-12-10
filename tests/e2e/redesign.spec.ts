@@ -2,7 +2,7 @@ import { test, expect, type Locator, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import {
   accountMenu, base, browserView, card, cardMenu, cardRows, chooseLanguage, chooseLevel, closeAccountMenu, csrf, entryOf, fake, login, loggedIn, navigation,
-  openChartMenu, openChartTable, overviewReady, reset, resetView, settled, writeLevels, type Level, type Variant
+  openChartMenu, openChartTable, overviewReady, reset, resetView, settled, useHttpReadings, writeLevels, type Level, type Variant
 } from './stack'
 import { helpBlocks, helpParts } from './help'
 
@@ -292,6 +292,7 @@ test('F27 F29 the account menu names the user and switches the language and the 
 // F28 configurable overview
 
 test('F28 F32 readings and charts keep their own persistent order within each group', async ({ page }) => {
+  await useHttpReadings(page)
   await loggedIn(page, 'postgres')
   await resetView(page, 'postgres')
   await page.reload()
@@ -403,17 +404,17 @@ test('F28 outdoor temperature shows the recorded extrema of the selected period'
   await loggedIn(page, 'postgres')
   const outdoor = card(page, 'outdoor')
   await expect(outdoor.locator('.temperature-range dl')).toHaveAccessibleName('Minimum und Maximum')
-  await expect(outdoor.locator('.temperature-range dd')).toHaveText(['-1.6 °C', '-1.3 °C'])
-  await expect(outdoor.locator('.temperature-range dt')).toHaveText(['↓Min.', '↑Max.'])
+  await expect(outdoor.locator('.temperature-range dd')).toHaveText(['-1.3 °C', '-1.6 °C'])
+  await expect(outdoor.locator('.temperature-range dt')).toHaveText(['↑Max.', '↓Min.'])
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 900 })
     const current = await outdoor.locator('.value').boundingBox()
-    const [minimum, maximum] = await outdoor.locator('.temperature-range dt').evaluateAll(nodes =>
+    const [maximum, minimum] = await outdoor.locator('.temperature-range dt').evaluateAll(nodes =>
       nodes.map(node => ({ x: node.getBoundingClientRect().x, y: node.getBoundingClientRect().y })))
     expect(current).not.toBeNull()
-    expect(current!.x + current!.width).toBeLessThanOrEqual(minimum.x + 1)
-    expect(maximum.x).toBeCloseTo(minimum.x, 0)
-    expect(maximum.y).toBeGreaterThan(minimum.y)
+    expect(current!.x + current!.width).toBeLessThanOrEqual(maximum.x + 1)
+    expect(minimum.x).toBeCloseTo(maximum.x, 0)
+    expect(minimum.y).toBeGreaterThan(maximum.y)
   }
   await expect(outdoor.locator('.card-heading [data-chart-menu]')).toHaveAttribute('aria-expanded', 'false')
   const weekLoaded = page.waitForResponse(response => {
@@ -423,9 +424,9 @@ test('F28 outdoor temperature shows the recorded extrema of the selected period'
   await page.getByRole('button', { name: '7 Tage', exact: true }).click()
   await weekLoaded
   await expect(outdoor.locator('.temperature-range dl')).toHaveAccessibleName('Minimum und Maximum')
-  await expect(outdoor.locator('.temperature-range dd')).toHaveText(['-7.2 °C', '11.5 °C'])
+  await expect(outdoor.locator('.temperature-range dd')).toHaveText(['11.5 °C', '-7.2 °C'])
   await page.getByRole('button', { name: 'Früher', exact: true }).click()
-  await expect(outdoor.locator('.temperature-range dd')).toHaveText(['-9.5 °C', '11.5 °C'])
+  await expect(outdoor.locator('.temperature-range dd')).toHaveText(['11.5 °C', '-9.5 °C'])
   await page.getByRole('button', { name: 'Eigener Zeitraum', exact: true }).click()
   await page.locator('.period-custom input[name="from"]').fill('2024-03-31')
   const springDay = page.waitForResponse(response => {
@@ -436,7 +437,7 @@ test('F28 outdoor temperature shows the recorded extrema of the selected period'
   })
   await page.locator('.period-custom input[name="to"]').fill('2024-03-31')
   await springDay
-  await expect(outdoor.locator('.temperature-range dd')).toHaveText(['-1.6 °C', '-1.3 °C'])
+  await expect(outdoor.locator('.temperature-range dd')).toHaveText(['-1.3 °C', '-1.6 °C'])
 })
 
 test('F28 releasing the grip after a viewport resize uses the last visibly marked tile', async ({ page }) => {
@@ -735,7 +736,7 @@ test('F28 automatic saving reports its failure, and a retry stores the same arra
   expect((await storedView(page, 'postgres')).layout?.hidden).toEqual(['outdoor'])
 })
 
-test('F28 the add dialog and the settings let the user restore or keep the personal dashboard', async ({ page }) => {
+test('F28 the dashboard add dialog lets the user restore or keep the personal dashboard', async ({ page }) => {
   await activateGrid()
   await loggedIn(page, 'live')
   await boardDrawn(page, STANDARD.length)
@@ -755,32 +756,22 @@ test('F28 the add dialog and the settings let the user restore or keep the perso
   await bar.locator('.confirm[role="alertdialog"]').getByRole('button', { name: 'Ersetzen' }).click()
   await expect(card(page, 'outdoor')).toHaveCount(1)
   await expect.poll(async () => (await browserView(page))?.layout?.hidden ?? []).toEqual([])
+  await expect.poll(() => boardRows(page)).toEqual([{ cards: [...standardWithGrid, ...chartKeys], sizes: [...standardWithGrid.map(() => 's'), ...standardChartSizes] }])
   if (await bar.isVisible()) await page.keyboard.press('Escape')
   await (await cardMenu(card(page, 'outdoor'))).locator('[data-board-action="remove"]').click()
   await page.goto(`${base('live')}/settings`)
-  const group = page.locator('.view-settings section').filter({ has: page.getByRole('heading', { level: 2, name: 'Übersicht' }) })
-  await expect(group).not.toContainText('Eigene Anpassungen')
-  await expect(page.locator('.view-settings section').filter({ has: page.getByRole('heading', { level: 2, name: 'Darstellung' }) }).locator('p')).toHaveText('Diese Darstellung gilt nur in diesem Browser.')
-  await group.getByRole('link', { name: 'Kachel hinzufügen', exact: true }).click()
-  const add = page.getByRole('dialog')
-  await add.getByRole('button', { name: 'Messwerte und Vorlagen' }).click()
-  await expect(add.locator('option[value="outdoor"]')).toHaveText('Aussentemperatur')
-  await page.keyboard.press('Escape')
-  await page.goto(`${base('live')}/settings`)
-  await group.getByRole('button', { name: 'Standard wiederherstellen' }).click()
-  const resetQuestion = group.getByRole('alertdialog')
-  await expect(resetQuestion).toBeVisible()
-  await resetQuestion.getByRole('button', { name: 'Abbrechen' }).click()
-  await expect.poll(async () => (await browserView(page))?.layout?.hidden).toEqual(['outdoor'])
-  await group.getByRole('button', { name: 'Standard wiederherstellen' }).click()
-  await resetQuestion.getByRole('button', { name: 'Ersetzen' }).click()
-  await expect.poll(async () => (await browserView(page))?.layout?.hidden ?? []).toEqual([])
+  const settings = page.locator('.operating-page')
+  await expect(settings.getByRole('heading', { name: 'Übersicht', exact: true })).toHaveCount(0)
+  await expect(settings.getByText('Kachel hinzufügen', { exact: true })).toHaveCount(0)
+  await expect(settings.getByText('Standard wiederherstellen', { exact: true })).toHaveCount(0)
   await page.goto(base('live'))
   await boardDrawn(page, STANDARD.length)
-  await expect.poll(() => boardRows(page)).toEqual([{ cards: [...standardWithGrid, ...chartKeys], sizes: [...standardWithGrid.map(() => 's'), ...standardChartSizes] }])
+  await expect((await availableTiles(page)).locator('option[value="outdoor"]')).toHaveText('Aussentemperatur')
+  await page.keyboard.press('Escape')
+  await expect.poll(async () => (await browserView(page))?.layout?.hidden).toEqual(['outdoor'])
 })
 
-test('F28 without a database the arrangement holds in this browser, and the page says so', async ({ page }) => {
+test('F28 without a database the arrangement holds in this browser', async ({ page }) => {
   await activateGrid()
   await loggedIn(page, 'live')
   await boardDrawn(page, STANDARD.length)
@@ -1117,65 +1108,54 @@ test('F29 the help shows its first paragraph and «Mehr dazu» at «Einsteiger»
   await expect(popover.locator('.help-facts li')).toHaveText([change, `Datenpunkt 5201 · Datentyp ${entry.type}`])
 })
 
-test('F29 F33 the personal settings at «Einsteiger» include circuit preferences, language and level, and apply immediately', async ({ page }) => {
+test('F29 F33 at «Einsteiger» equipment remains in settings and language and level change immediately in the account', async ({ page }) => {
   await loggedIn(page, 'live')
   await chooseLevel(page, 'beginner')
   await page.goto(`${base('live')}/settings`)
   const headings = page.locator('section.operating-page h2')
-  await expect(headings).toHaveText(['Sprache', 'Darstellung', 'Anlagenteile'])
+  await expect(headings).toHaveText(['Anlagenteile'])
   await expect(page.locator('.operating-field[data-setting]')).toHaveCount(0)
-  const levels = page.locator('.view-settings fieldset.levels')
+  await expect(page.locator('.operating-page select[name^="language-"], .operating-page input[name^="level-"]')).toHaveCount(0)
+  const account = await accountMenu(page)
+  const levels = account.getByRole('group', { name: 'Darstellung', exact: true })
   await expect(levels.locator('label .choice-name')).toHaveText(['Einsteiger', 'Standard', 'Profi'])
-  await expect(levels.locator('label .choice-text')).toHaveText([german['ui.level.beginner_text'], german['ui.level.standard_text'], german['ui.level.expert_text']])
-  await expect(page.locator('input[name="level-settings"][value="beginner"]')).toBeChecked()
-  // the heading «Darstellung» labels the choices of the level; no legend repeats it
-  await expect(levels).toHaveAttribute('aria-labelledby', 'view-level')
-  await expect(levels.locator('legend')).toHaveCount(0)
-  // the heading «Sprache» labels the select; no second «Sprache» stands beside it
-  const languageSelect = page.locator('.view-settings select[name="language-settings"]')
+  await expect(levels.locator('input[value="beginner"]')).toBeChecked()
+  const languageSelect = account.getByRole('combobox', { name: 'Sprache', exact: true })
   await expect(languageSelect.locator('option')).toHaveText(['Deutsch', 'Français', 'Italiano', 'English'])
-  await expect(languageSelect).toHaveAttribute('aria-labelledby', 'view-language')
-  await expect(page.locator('.view-settings').getByRole('combobox', { name: 'Sprache', exact: true })).toHaveAttribute('name', 'language-settings')
-  await expect(page.locator('.view-settings .language-choice > label')).toHaveCount(0)
-  await page.locator('input[name="level-settings"][value="standard"]').check()
+  await levels.locator('input[value="standard"]').check()
   await expect(page.locator('header.top .account-button')).toHaveText('installer')
-  await expect(headings.first()).toHaveText('Sprache')
-  await expect(page.locator('.view-settings h2')).toHaveText(['Sprache', 'Darstellung', 'Übersicht'])
+  await expect(headings.first()).toHaveText('Anlagenteile')
   // the whole page at «Standard»; without a database it explains why the settings dialog is off
   await expect(page.locator('p[data-operating="off"][data-reason="no_database"]')).toBeVisible()
   await expect(page.locator('#energy').getByRole('heading', { level: 2, name: 'Energiekosten' })).toBeVisible()
   expect(await topLevel(page)).toContain('Anlagenteile')
   await languageSelect.selectOption('fr')
   await expect(page.locator('html')).toHaveAttribute('lang', 'fr')
-  await languageSelect.selectOption('en')
+  await account.locator('select[name="language-menu"]').selectOption('en')
   await expect(page.locator('html')).toHaveAttribute('lang', 'en')
   await expect(page).toHaveURL(/\/settings/)
   await expect((await accountMenu(page)).locator('select[name="language-menu"]')).toHaveValue('en')
 })
 
-test('F20 F33 language and level change immediately from settings and from the account menu', async ({ page }) => {
+test('F20 F33 language and level change immediately from the account and hold across pages', async ({ page }) => {
   await loggedIn(page, 'live')
   await chooseLevel(page, 'standard')
   await page.goto(`${base('live')}/settings`)
-  const language = page.locator('.view-settings select[name="language-settings"]')
-  const level = (value: Level): Locator => page.locator('input[name="level-settings"][value="'+value+'"]')
-  await language.selectOption('en')
-  await expect(page.locator('html')).toHaveAttribute('lang', 'en')
-  await level('expert').check()
   let menu = await accountMenu(page)
+  await menu.locator('select[name="language-menu"]').selectOption('en')
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+  await menu.locator('input[name="level-menu"][value="expert"]').check()
   await expect(menu.locator('select[name="language-menu"]')).toHaveValue('en')
   await expect(menu.locator('input[name="level-menu"][value="expert"]')).toBeChecked()
   await closeAccountMenu(page)
   await page.reload()
-  await expect(language).toHaveValue('en')
-  await expect(level('expert')).toBeChecked()
   menu = await accountMenu(page)
+  await expect(menu.locator('select[name="language-menu"]')).toHaveValue('en')
+  await expect(menu.locator('input[name="level-menu"][value="expert"]')).toBeChecked()
   await menu.locator('select[name="language-menu"]').selectOption('de')
   await expect(page.locator('html')).toHaveAttribute('lang', 'de')
   await menu.locator('input[name="level-menu"][value="standard"]').check()
   await closeAccountMenu(page)
-  await expect(language).toHaveValue('de')
-  await expect(level('standard')).toBeChecked()
   await page.goto(base('live'))
   const card = page.locator('.slot[data-card="outdoor"]')
   const cardMenu = card.locator('[data-chart-menu]')
@@ -1191,7 +1171,7 @@ test('F20 F33 language and level change immediately from settings and from the a
   await expect(card.locator('[data-board-action="remove"]')).toHaveText('Remove')
   await card.locator('[data-chart-table]').click()
   await expect(card.locator('[data-chart-download]')).toHaveAccessibleName('Download CSV')
-  await expect(card.getByRole('button', { name: 'Close', exact: true })).toHaveCount(0)
+  await expect(card.getByRole('button', { name: 'Close', exact: true })).toBeVisible()
 })
 
 // F30 chart labels and folding
@@ -1560,13 +1540,26 @@ test('F30 the chart table uses the viewport, downloads its rows and restores foc
   expect(box.width).toBeGreaterThan(1200)
   expect(box.height).toBeGreaterThan(820)
   const csvButton = panel.getByRole('button', { name: 'CSV herunterladen' })
+  const close = panel.getByRole('button', { name: 'Schliessen', exact: true })
+  const toolbar = panel.locator('.chart-table-tools')
+  await expect(toolbar.getByRole('button')).toHaveText(['', ''])
+  await expect(toolbar.getByRole('button').first()).toHaveAccessibleName('CSV herunterladen')
+  await expect(toolbar.getByRole('button').last()).toHaveAccessibleName('Schliessen')
+  const [csvBounds, closeBounds] = await Promise.all([csvButton.boundingBox(), close.boundingBox()])
+  expect(closeBounds!.x).toBeGreaterThan(csvBounds!.x + csvBounds!.width)
+  expect(closeBounds!.y).toBe(csvBounds!.y)
+  expect(closeBounds!.width).toBe(csvBounds!.width)
+  expect(closeBounds!.height).toBe(csvBounds!.height)
   await expect(csvButton).toBeFocused()
   const download = page.waitForEvent('download')
   await csvButton.click()
   const csv = await download
   expect(csv.suggestedFilename()).toBe('chart.csv')
   expect(readFileSync((await csv.path())!, 'utf8')).toMatch(/^"Zeit",/)
-  await expect(panel.getByRole('button', { name: 'Schliessen', exact: true })).toHaveCount(0)
+  await close.click()
+  await expect(panel).toBeHidden()
+  await expect(chart.locator('[data-chart-menu]')).toBeFocused()
+  await openChartTable(chart)
   await page.keyboard.press('Escape')
   await expect(panel).toBeHidden()
   await expect(chart.locator('[data-chart-menu]')).toBeFocused()
@@ -1821,6 +1814,7 @@ const WIDE_PAGES: Array<{ path: string, section: string, ready: (page: Page) => 
 test('F32 the 1720px dashboard keeps legacy small tiles and their loading labels readable', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1720, height: 1440 })
   await activateGrid()
+  await useHttpReadings(page)
   await loggedIn(page, 'postgres')
   await page.goto(base('postgres') + '/system')
   await expect(page.locator('[data-field="serialNumber"]')).toBeVisible()

@@ -75,9 +75,14 @@ pub enum CardDisplay {
     Values,
     #[default]
     History,
+    Distribution,
 }
 
 impl CardDisplay {
+    pub fn is_chart(self) -> bool {
+        self != Self::Values
+    }
+
     pub fn for_card(key: &str) -> Self {
         if key.starts_with("chart:") || key.starts_with("custom:") {
             Self::History
@@ -112,6 +117,9 @@ pub struct Layout {
     /// The ordered readings selected for a chart or a value card.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub chart_series: BTreeMap<String, Vec<String>>,
+    /// Horizontal measurement per chart. A null entry selects time for a chart with a native measurement axis.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub chart_x: BTreeMap<String, Option<String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub display: BTreeMap<String, CardDisplay>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -173,6 +181,27 @@ pub const LAYOUT_VERSION: u32 = 3;
 #[cfg(test)]
 mod chart_layout_tests {
     use super::*;
+
+    #[test]
+    fn a_chart_remembers_time_or_a_datapoint_on_its_horizontal_axis() {
+        let curve = "chart:curve:1/1";
+        let outdoor = Some("controller/1115");
+        let mut layout = Layout::default();
+        assert_eq!(layout.chart_x(curve, outdoor).as_deref(), outdoor);
+        layout.set_chart_x(curve, outdoor, None);
+        assert!(layout.changed());
+        let saved = serde_json::to_value(&layout).unwrap();
+        assert_eq!(saved["chart_x"][curve], serde_json::Value::Null);
+        let mut restored: Layout = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.chart_x(curve, outdoor), None);
+        restored.set_chart_x(curve, outdoor, outdoor.map(str::to_owned));
+        assert!(!restored.changed());
+        // An edited preset from a version with no axis selector was a time chart.
+        restored.chart_series.insert(curve.into(), vec!["1/1/1001".into()]);
+        assert_eq!(restored.chart_x(curve, outdoor), None);
+        restored.set_chart_x(curve, outdoor, outdoor.map(str::to_owned));
+        assert_eq!(restored.chart_x(curve, outdoor).as_deref(), outdoor);
+    }
 
     #[test]
     fn f36_card_display_preferences_round_trip_with_legacy_defaults() {
@@ -289,6 +318,23 @@ mod chart_layout_tests {
 }
 
 impl Layout {
+    fn default_chart_x<'a>(&self, key: &str, native: Option<&'a str>) -> Option<&'a str> {
+        // Older edited presets used time when their series differed from the preset.
+        if self.chart_series.contains_key(key) { None } else { native }
+    }
+
+    pub fn chart_x(&self, key: &str, native: Option<&str>) -> Option<String> {
+        self.chart_x.get(key).cloned().unwrap_or_else(|| self.default_chart_x(key, native).map(str::to_owned))
+    }
+
+    pub fn set_chart_x(&mut self, key: &str, native: Option<&str>, x: Option<String>) {
+        if x.as_deref() == self.default_chart_x(key, native) {
+            self.chart_x.remove(key);
+        } else {
+            self.chart_x.insert(key.to_owned(), x);
+        }
+    }
+
     pub fn card_display(&self, key: &str) -> CardDisplay {
         self.display.get(key).copied().unwrap_or_else(|| CardDisplay::for_card(key))
     }
@@ -391,7 +437,7 @@ impl Layout {
         let series = |m: &BTreeMap<String, Vec<String>>| m.values().map(Vec::len).sum::<usize>();
         self.order.len() + self.size.len() + self.hidden.len() + self.added.len() + series(&self.series_off) + series(&self.series_on)
             + self.single.len() + self.references.len() + self.titles.len() + self.chart_series.len() + self.chart_groups.len()
-            + self.display.len() + self.daily_extrema.len()
+            + self.display.len() + self.daily_extrema.len() + self.chart_x.len()
     }
 
     /// Whether the user changed the overview at all.

@@ -1,9 +1,63 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
-import { base, card, cardRows, chooseLanguage, chooseLevel, csrf, fake, loggedIn, openChartMenu, openChartTable, openPage, postgresSql as sql, overviewReady, reset, type Variant } from './stack'
+import { base, card, cardRows, chooseLanguage, chooseLevel, csrf, fake, loggedIn, openChartMenu, openChartTable, openPage, postgresSql as sql, overviewReady, reset, resetView, type Variant } from './stack'
 // @ts-expect-error the stack module is plain JavaScript
 import { compose, stackState, waitFor } from '../stack.mjs'
 
 test.beforeEach(async () => { await reset() })
+
+test('F7 one chart compares house and pool readings and states with a selectable horizontal axis', async ({ page }) => {
+  await fake('config', 'POST', { unit: '1/2', config: { enabled: true, label: '60: Pool Anforderung extern' } })
+  const start = Math.floor(Date.now() / 1000) - 20 * 60
+  const history = [
+    ['controller/1115', [4, 6, 8]],
+    ['1/1/1001', [31, 29, 27]],
+    ['1/2/1001', [45, 36, 30]],
+    ['1/2/5003', [1, 0, 0]]
+  ] as const
+  const values = history.flatMap(([key, values]) => values.map((value, index) => `('${key}',${start + index * 60},${value})`))
+  await sql(`INSERT INTO history_raw (series,t,v) VALUES ${values.join(',')};`)
+  try {
+    await loggedIn(page, 'postgres')
+    await resetView(page, 'postgres')
+    await page.reload()
+    const comparison = card(page, 'chart:curve:comparison')
+    const temperaturePlot = comparison.locator('svg.scatter-plot')
+    await expect(temperaturePlot).toHaveCount(1)
+    await expect(temperaturePlot.locator('circle[data-series="1/1/1001"]').first()).toBeVisible()
+    await expect(temperaturePlot.locator('circle[data-series="1/2/1001"]').first()).toBeVisible()
+    await expect(temperaturePlot.locator('.axis-label').last()).toContainText(/Aussentemperatur.*°C/)
+
+    const edit = async () => {
+      await openChartMenu(comparison)
+      await comparison.getByRole('button', { name: 'Bearbeiten', exact: true }).click()
+      return page.getByRole('dialog', { name: 'Bearbeiten' })
+    }
+    const dialog = await edit()
+    await expect(dialog.getByRole('combobox', { name: 'X-Achse' })).toHaveValue('controller/1115')
+    await dialog.getByRole('searchbox').fill('Betriebsstatus aktuell')
+    await dialog.locator('input[type=checkbox][value="1/2/5003"]').check()
+    await page.keyboard.press('Escape')
+    await expect(comparison.locator('svg.scatter-plot circle[data-series="1/2/5003"]').first()).toBeVisible()
+    await expect(comparison.locator('svg.scatter-plot .tick', { hasText: 'Bereitschaft' }).first()).toBeVisible()
+    const change = await edit()
+    await change.getByRole('combobox', { name: 'X-Achse' }).selectOption('1/2/5003')
+    await page.keyboard.press('Escape')
+    await expect(comparison.locator('svg.scatter-plot .tick', { hasText: 'Bereitschaft' }).first()).toBeVisible()
+    await expect.poll(async () => (await (await page.request.get(`${base('postgres')}/api/view`)).json()).layout.chart_x?.['chart:curve:comparison']).toBe('1/2/5003')
+
+    await page.reload()
+    await expect(comparison.locator('svg.scatter-plot .axis-label', { hasText: 'Betriebsstatus aktuell' }).first()).toBeVisible()
+    const next = await edit()
+    await expect(next.getByRole('combobox', { name: 'X-Achse' })).toHaveValue('1/2/5003')
+    await next.getByRole('combobox', { name: 'X-Achse' }).selectOption('')
+    await page.keyboard.press('Escape')
+    await expect(comparison.locator('path.series[data-series="1/1/1001"]').first()).toBeVisible()
+    await expect(comparison.locator('svg.scatter-plot')).toHaveCount(0)
+  } finally {
+    await sql(`DELETE FROM history_raw WHERE (series,t,v) IN (${values.join(',')});`)
+    if (page.url().startsWith(base('postgres'))) await resetView(page, 'postgres')
+  }
+})
 
 const chart = (page: Page, title: string) => page.locator('.slot[data-plot], figure.chart:not(.slot *)').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
 
@@ -503,14 +557,11 @@ test.describe(() => {
     // The numerical outdoor-temperature scale still has to fit after the width
     // of the vertical scale and the enlarged glyphs have been accounted for.
     const plot = figure.locator('svg.plot')
-    const xLabels = plot.locator('.gridlines text.tick').filter({ hasNotText: /^$/ })
-    const xAxis = async () => xLabels.evaluateAll(labels => {
-      const baseline = Math.max(...labels.map(el => Number(el.getAttribute('y'))))
-      return labels.filter(el => Number(el.getAttribute('y')) === baseline).map(el => {
-        const r = el.getBoundingClientRect()
-        return { left: r.left, right: r.right, label: el.textContent }
-      })
-    })
+    const xLabels = plot.locator(':scope > text.tick:not(.axis-label)').filter({ hasNotText: /^$/ })
+    const xAxis = async () => xLabels.evaluateAll(labels => labels.map(el => {
+      const r = el.getBoundingClientRect()
+      return { left: r.left, right: r.right, label: el.textContent }
+    }))
     expect((await xAxis()).length).toBeGreaterThanOrEqual(2)
     await page.setViewportSize({width:320,height:900})
     await page.evaluate(() => document.documentElement.style.setProperty('font-size','200%','important'))
@@ -739,9 +790,9 @@ async function checkEnergyChartLayout (page: Page, day: string): Promise<void> {
   const panel = cost.locator('.chart-options .popover')
   await menu.click()
   await expect(panel).toBeVisible()
-  await expect(panel.locator('.popover-close')).toHaveCount(0)
-  await menu.click()
+  await panel.getByRole('button', { name: 'Schliessen', exact: true }).click()
   await expect(panel).toBeHidden()
+  await expect(menu).toBeFocused()
   await menu.click()
   await page.getByRole('heading', { level: 1 }).click()
   await expect(panel).toBeHidden()

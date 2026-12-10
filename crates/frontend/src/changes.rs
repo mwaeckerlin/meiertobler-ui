@@ -1,8 +1,7 @@
-//! The change log: every change of the heat pump and of the settings of this service, newest
-//! first, and the last change of a datapoint.
+//! Changes to the heating system, newest first, and the last change of a datapoint.
 
 use crate::format::{date_time, datapoint_name, unit_name, value_text};
-use crate::state::{Change, ChangeItem, ChangesAnswer, Failure, get, t, tf, url};
+use crate::state::{Change, ChangesAnswer, Failure, get, t, tf, url};
 use crate::widgets::ErrorBox;
 use catalogue::{Catalogue, Unit};
 use leptos::prelude::*;
@@ -42,84 +41,8 @@ fn sign_in_text(change: &Change) -> Option<String> {
     }
 }
 
-/// The part of the change log entries for the operating settings and the recorder login.
-const SERVICE: &str = "service";
-/// The part of the change log entries for the energy settings, before one save took every part.
-const ENERGY: &str = "energy";
-/// The part of the entries of one save of the settings page.
-const SETTINGS: &str = "settings";
-/// The part of the items of the display level and the overview.
-const VIEW: &str = "view";
-
-fn setting_text(value: Option<&Value>) -> String {
-    match value {
-        Some(Value::String(text)) if text.is_empty() => t("operating.unlimited"),
-        Some(value) => i18n::plain_value(crate::state::lang(), value),
-        None => t("changes.unknown_old"),
-    }
-}
-
-/// A value of an operating setting or of the recorder login; no user of the login is «keines».
-fn service_value(setting: &str, value: Option<&Value>) -> String {
-    let login = setting == "recorder_login";
-    match value {
-        Some(Value::String(user)) if login && user.is_empty() => t("operating.recorder_login_none"),
-        None | Some(Value::Null) if login => t("operating.recorder_login_none"),
-        other => setting_text(other),
-    }
-}
-
-/// A value of the view: the name of a level, the number of own changes of an overview.
-fn view_value(setting: &str, value: Option<&Value>) -> String {
-    match (setting, value) {
-        ("level", Some(Value::String(code))) => ui_kit::view::Level::parse(code).map(|l| l.name()).unwrap_or_else(|| code.clone()),
-        ("layout", Some(layout)) => {
-            let count = serde_json::from_value::<ui_kit::view::Layout>(layout.clone()).map(|l| l.changes()).unwrap_or_default();
-            tf("changes.layout_changes", &[("count", count.to_string())])
-        }
-        (_, None | Some(Value::Null)) => t("changes.unknown_old"),
-        (_, Some(value)) => i18n::plain_value(crate::state::lang(), value),
-    }
-}
-
-/// The name of one changed setting of a save.
-fn item_label(item: &ChangeItem) -> String {
-    match item.part.as_str() {
-        ENERGY => crate::energy::field_label(&item.setting),
-        VIEW if item.setting == "level" => t("changes.view_level"),
-        VIEW => t("changes.view_layout"),
-        _ => t(&format!("operating.{}", item.setting)),
-    }
-}
-
-/// `old → new` of one changed setting of a save; a password only «geändert».
-fn item_text(item: &ChangeItem) -> String {
-    if item.secret {
-        return t("changes.secret_changed");
-    }
-    let value = |v: Option<&Value>| match item.part.as_str() {
-        ENERGY => crate::energy::setting_value_text(&item.setting, v),
-        VIEW => view_value(&item.setting, v),
-        _ => service_value(&item.setting, v),
-    };
-    format!("{} → {}", value(item.old.as_ref()), value(item.new.as_ref()))
-}
-
-/// `old → new`, each with its unit or option label, and for a write the device did not confirm
-/// the value sent or the failed read-back. An entry of a save lists its settings below.
-pub fn change_text(change: &Change) -> String {
-    if change.items.is_some() {
-        return String::new();
-    }
-    if change.unit == SERVICE {
-        let setting = change.setting.as_deref().unwrap_or_default();
-        return format!("{} → {}", service_value(setting, change.old.as_ref()), service_value(setting, Some(&change.new)));
-    }
-    if change.unit == ENERGY {
-        let field = change.setting.as_deref().unwrap_or_default();
-        let value = |v: Option<&Value>| crate::energy::setting_value_text(field, v);
-        return format!("{} → {}", value(change.old.as_ref()), value(Some(&change.new)));
-    }
+/// `old → new` with units or option labels, plus the requested value or read-back failure when relevant.
+fn change_text(change: &Change) -> String {
     let dp = Unit::parse(&change.unit).and_then(|unit| Catalogue::embedded().find(unit, change.datapoint));
     // a value of a datapoint the catalogue does not know is shown without unit
     let show = |value: &Value| match dp {
@@ -143,7 +66,6 @@ pub fn history_href(unit: Unit, datapoint: u32) -> String {
 /// The filters of the page as the address and the service name them.
 #[derive(Clone, Copy)]
 struct Filters {
-    scope: RwSignal<String>,
     origin: RwSignal<String>,
     unit: RwSignal<String>,
     datapoint: RwSignal<String>,
@@ -153,8 +75,8 @@ struct Filters {
 impl Filters {
     /// The query of the service; the values come from the address and are encoded.
     fn query(self) -> String {
-        let mut parts = vec![format!("page={}", self.page.get())];
-        for (name, value) in [("scope", self.scope.get()), ("origin", self.origin.get()), ("unit", self.unit.get()), ("datapoint", self.datapoint.get())] {
+        let mut parts = vec![format!("scope=device&page={}", self.page.get())];
+        for (name, value) in [("origin", self.origin.get()), ("unit", self.unit.get()), ("datapoint", self.datapoint.get())] {
             if !value.is_empty() {
                 parts.push(format!("{name}={}", String::from(js_sys::encode_uri_component(&value))));
             }
@@ -164,22 +86,7 @@ impl Filters {
 }
 
 fn unit_label(key: &str) -> String {
-    match key {
-        SERVICE => t("changes.service"),
-        ENERGY => t("changes.energy"),
-        SETTINGS => t("changes.settings"),
-        _ => Unit::parse(key).map(unit_name).unwrap_or_else(|| key.to_owned()),
-    }
-}
-
-/// The name of the changed thing: the datapoint, the setting, or the settings of one save.
-fn entry_label(change: &Change) -> String {
-    match (&change.setting, &change.items) {
-        (Some(setting), _) if change.unit == SERVICE => t(&format!("operating.{setting}")),
-        (Some(setting), None) if change.unit == ENERGY => crate::energy::field_label(setting),
-        (_, Some(items)) => tf("changes.settings_saved", &[("count", items.len().to_string())]),
-        _ => datapoint_label(&change.unit, change.datapoint),
-    }
+    Unit::parse(key).map(unit_name).unwrap_or_else(|| key.to_owned())
 }
 
 fn datapoint_label(key: &str, datapoint: u32) -> String {
@@ -218,7 +125,6 @@ fn select(name: &'static str, label: &'static str, value: RwSignal<String>, opti
 pub fn ChangesPage() -> impl IntoView {
     let query = use_query_map();
     let filters = Filters {
-        scope: RwSignal::new(String::new()),
         origin: RwSignal::new(String::new()),
         unit: RwSignal::new(String::new()),
         datapoint: RwSignal::new(String::new()),
@@ -227,13 +133,14 @@ pub fn ChangesPage() -> impl IntoView {
     let answer = RwSignal::new(None::<Result<ChangesAnswer, Failure>>);
     let generation = RwSignal::new(0u32);
 
-    // a link from a unit page or the settings page sets the filters through the address
+    // A unit-page link preselects a datapoint. Old local addresses open the heating history.
     Effect::new(move |_| {
         let map = query.read();
-        filters.scope.set(map.get("scope").unwrap_or_default());
+        let unit = map.get("unit").unwrap_or_default();
+        let device = Unit::parse(&unit).is_some();
         filters.origin.set(map.get("origin").unwrap_or_default());
-        filters.unit.set(map.get("unit").unwrap_or_default());
-        filters.datapoint.set(map.get("datapoint").unwrap_or_default());
+        filters.datapoint.set(if unit.is_empty() || device { map.get("datapoint").unwrap_or_default() } else { String::new() });
+        filters.unit.set(if device { unit } else { String::new() });
         filters.page.set(0);
     });
     Effect::new(move |_| {
@@ -250,49 +157,28 @@ pub fn ChangesPage() -> impl IntoView {
     });
 
     let filter_view = move |a: &ChangesAnswer| {
-        let is_local = |unit: &str| a.local_units.iter().any(|u| u == unit);
         let mut units: Vec<String> = a.keys.iter().map(|k| k.unit.clone()).collect();
-        let scope = filters.scope.get();
         if let Some(Ok(discovery)) = crate::state::units() {
             units.extend(discovery.enabled().into_iter().map(|unit| unit.key().to_string()));
         }
         units.sort();
         units.dedup();
-        // the kinds and origins the log holds, each choice only where an entry has it
-        let mut scopes = vec![(String::new(), t("changes.all_scopes"))];
-        if units.iter().any(|u| !is_local(u)) {
-            scopes.push(("device".into(), t("changes.scope_device")));
-        }
-        if units.iter().any(|u| is_local(u)) {
-            scopes.push(("local".into(), t("changes.scope_local")));
-        }
         let mut origins = vec![(String::new(), t("changes.all_origins"))];
         for origin in &a.origins {
             let label = if origin == "tool" { t("changes.origin_tool") } else { t("changes.outside") };
             origins.push((origin.clone(), label));
         }
-        units.retain(|u| match scope.as_str() {
-            "device" => !is_local(u),
-            "local" => is_local(u),
-            _ => true,
-        });
         let selected = filters.unit.get();
         let mut unit_options = vec![(String::new(), t("changes.all_units"))];
         unit_options.extend(units.into_iter().map(|key| (key.clone(), unit_label(&key))));
-        // the settings of this service have no datapoint to filter by
         let mut datapoint_options = vec![(String::new(), t("changes.all_datapoints"))];
-        datapoint_options.extend(a.keys.iter().filter(|k| !is_local(&k.unit) && scope != "local" && (selected.is_empty() || k.unit == selected)).map(|k| {
+        datapoint_options.extend(a.keys.iter().filter(|k| selected.is_empty() || k.unit == selected).map(|k| {
             let label = if selected.is_empty() { format!("{} · {}", datapoint_label(&k.unit, k.datapoint), unit_label(&k.unit)) } else { datapoint_label(&k.unit, k.datapoint) };
             (k.datapoint.to_string(), format!("{label} ({})", k.datapoint))
         }));
         let first_page = move || filters.page.set(0);
         view! {
             <div class="filters">
-                {select("scope", "changes.filter_scope", filters.scope, scopes, move || {
-                    filters.unit.set(String::new());
-                    filters.datapoint.set(String::new());
-                    first_page();
-                })}
                 {select("origin", "changes.filter_origin", filters.origin, origins, first_page)}
                 {select("unit", "changes.filter_unit", filters.unit, unit_options, move || {
                     filters.datapoint.set(String::new());
@@ -317,49 +203,22 @@ pub fn ChangesPage() -> impl IntoView {
                 .entries
                 .iter()
                 .map(|c| {
-                    let local = c.scope == "local";
-                    let scope = if local { t("changes.scope_local") } else { t("changes.scope_device") };
                     let part = unit_label(&c.unit);
-                    let name = entry_label(c);
-                    let id = c.setting.clone().unwrap_or_else(|| if c.items.is_some() { String::new() } else { c.datapoint.to_string() });
-                    // the settings of one save open below the entry
-                    let items = c.items.clone().map(|items| {
-                        view! {
-                            <details class="items">
-                                <summary>{tf("changes.show_items", &[("count", items.len().to_string())])}</summary>
-                                <ul class="items">
-                                    {items
-                                        .iter()
-                                        .map(|item| view! {
-                                            <li data-part=item.part.clone() data-setting=item.setting.clone() data-secret=item.secret.to_string()>
-                                                <span class="name">{item_label(item)}</span>
-                                                " "
-                                                <span class="value">{item_text(item)}</span>
-                                            </li>
-                                        })
-                                        .collect_view()}
-                                </ul>
-                            </details>
-                        }
-                    });
+                    let name = datapoint_label(&c.unit, c.datapoint);
+                    let id = c.datapoint.to_string();
                     let sign_in = sign_in_text(c).map(|text| view! { <span class="sign-in">{text}</span> });
                     view! {
                         <tr
                             data-unit=c.unit.clone()
                             data-datapoint=c.datapoint.to_string()
-                            data-setting=c.setting.clone().unwrap_or_default()
                             data-origin=c.origin.clone()
-                            data-scope=if local { "local" } else { "device" }
+                            data-scope=c.scope.clone()
                         >
                             // a row stacked on a phone names its cells with `data-label` (style.css)
                             <td class="time" data-label=t("changes.time")>{change_time(c)}</td>
-                            <td data-label=t("changes.unit")>
-                                <span class="scope">{scope}</span>
-                                " · "
-                                <span class="part">{part}</span>
-                            </td>
+                            <td class="part" data-label=t("changes.unit")>{part}</td>
                             <th scope="row">{ui_kit::text::table_label(&name)}<span class="id">{id}</span></th>
-                            <td class="change">{change_text(c)}{items}</td>
+                            <td class="change">{change_text(c)}</td>
                             <td class="user" data-label=t("changes.user")>
                                 <span class="actor">{change_user(c)}</span>
                                 {sign_in}

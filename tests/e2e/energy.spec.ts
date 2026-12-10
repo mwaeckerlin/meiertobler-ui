@@ -1,6 +1,6 @@
 import { test, expect, type Locator, type Page, type TestInfo } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { base, csrf, detachedHelp, fake, loggedIn, openMenu, postgresSql, reset, settingField, username } from './stack'
+import { base, csrf, detachedHelp, fake, loggedIn, openChartMenu, openPage, postgresSql, reset, settingField, username } from './stack'
 import { helpParts } from './help'
 // @ts-expect-error the stack module is plain JavaScript
 import { compose, stackState, waitFor } from '../stack.mjs'
@@ -43,8 +43,7 @@ const waitForAutosave = async (page: Page): Promise<void> => {
 }
 
 async function energyPage (page: Page): Promise<void> {
-  await openMenu(page)
-  await page.getByRole('navigation').getByRole('link', { name: 'Energiekosten' }).click()
+  await openPage(page, 'Energiekosten')
   await expect(page.getByRole('heading', { level: 1, name: 'Energiekosten' })).toBeVisible()
 }
 
@@ -516,16 +515,17 @@ test('F23 F24 F33 a city tariff changed by hand is stored as changed and recorde
   const stored = await (await page.request.get(`${base('postgres')}/api/energy/settings`)).json()
   expect(stored.settings.periods[0].template).toMatchObject({ city: 'Winterthur', product: 'KlimaBronze', tariff: 'HT/NT' })
 
-  // Autosaved changes identify the edited period and the user in the change log.
+  // The local audit API identifies the edited period and the user.
   await expect(editor(page).getByRole('link', { name: 'Änderungen der lokalen Einstellungen' })).toHaveCount(0)
-  await page.goto(`${base('postgres')}/changes?scope=local`)
-  await expect(page.getByRole('heading', { level: 1, name: 'Änderungen' })).toBeVisible()
-  const entries = page.locator('table.changes tbody tr[data-unit="settings"][data-scope="local"]')
-  for (const setting of ['template/product', 'fee/1/amount', 'component/1/price']) {
-    const entry = entries.filter({ has: page.locator(`li[data-part="energy"][data-setting="period/${start}/${setting}"]`) }).first()
-    await expect(entry.locator('.user .actor')).toHaveText(username())
+  const audit = await page.request.get(`${base('postgres')}/api/changes?scope=local&unit=settings`)
+  expect(audit.ok()).toBe(true)
+  const { entries } = await audit.json() as {
+    entries: { username: string, items: { part: string, setting: string }[] }[]
   }
-  await expect(page.getByRole('combobox', { name: /^Art/ })).toHaveValue('local')
+  for (const setting of ['template/product', 'fee/1/amount', 'component/1/price']) {
+    const entry = entries.find(entry => entry.items.some(item => item.part === 'energy' && item.setting === `period/${start}/${setting}`))
+    expect(entry?.username).toBe(username())
+  }
 })
 
 test('F23 F24 the energy view shows energy and costs per consumer, and a period without recording as such', async ({ page }) => {
@@ -1208,35 +1208,127 @@ test('F24 energy costs show one summary and omit weather, calibration and tariff
 
 test('F24 invalid simulation fields block sending the last valid room setpoint', async ({ page }) => {
   await loggedIn(page, 'postgres')
-  await page.route('**/api/energy/report?**', async route => {
-    const response = await route.fetch()
-    const data = await response.json()
-    data.report.projection.circuit_inputs.circuit_1_2 = {
-      heat_target: 21, cool_target: 23, heat_limit: 15, cool_limit: 24
-    }
-    await route.fulfill({ response, json: data })
+  const root = base('postgres')
+  const viewHeaders = { 'x-csrf-token': await csrf(page, root) }
+  const before = await (await page.request.get(`${root}/api/view`)).json()
+  const saved = await page.request.post(`${root}/api/view`, {
+    headers: viewHeaders,
+    data: { level: 'expert', layout: { circuits: { '1/1': { role: 'pool', pool_control: 'internal' } } } }
   })
-  await energyPage(page)
-  const circuit = page.locator('fieldset.energy-simulation[data-consumer="circuit_1_2"]')
-  const target = circuit.getByRole('spinbutton', { name: /Raumtemperatur SOLL Heizen/i })
-  const limit = circuit.getByRole('spinbutton', { name: /Heizgrenze/ })
-  const send = circuit.getByRole('button', { name: 'Senden' })
-  await target.fill('20')
-  await expect(send).toBeEnabled()
-  for (const invalid of ['', '31', '20.05']) {
-    await target.fill(invalid)
+  expect(saved.ok()).toBe(true)
+  try {
+    await page.reload()
+    let releaseReport!: () => void
+    const holdReport = new Promise<void>(release => { releaseReport = release })
+    let releaseWriteReport!: () => void
+    const holdWriteReport = new Promise<void>(release => { releaseWriteReport = release })
+    const writes: string[] = []
+    page.on('request', request => {
+      if (request.method() === 'POST' && request.url().includes('/datapoints/')) writes.push(request.url())
+    })
+    await page.route('**/api/energy/report?**', async route => {
+      const response = await route.fetch()
+      const data = await response.json()
+      data.report.projection.circuit_inputs.circuit_1_2 = {
+        heat_target: 21, cool_target: 23, heat_limit: 15, cool_limit: 24
+      }
+      const simulation = JSON.parse(new URL(route.request().url()).searchParams.get('simulation') ?? '{}')
+      const later = simulation.circuit_1_1?.pool_target === 26
+      const duringWrite = simulation.circuit_1_1?.pool_target === 25
+      const edited = simulation.circuit_1_2?.heat_target === 20 || simulation.circuit_1_1?.pool_target === 27
+      if (edited) await holdReport
+      if (duringWrite) await holdWriteReport
+      data.report.projection.circuit_inputs.circuit_1_2.heat_limit = later ? 14 : 15
+      data.report.projection.pool_inputs = { circuit_1_1: {
+        control: 'internal', target: 28, flow_target: duringWrite ? 41 : later ? 40 : edited ? 39 : 38
+      } }
+      await route.fulfill({ response, json: data })
+    })
+    await energyPage(page)
+    const circuit = page.locator('fieldset.energy-simulation[data-consumer="circuit_1_2"]')
+    const target = circuit.getByRole('spinbutton', { name: /Raumtemperatur SOLL Heizen/i })
+    const limit = circuit.getByRole('spinbutton', { name: /Heizgrenze/ })
+    const send = circuit.getByRole('button', { name: 'Senden' })
+    const pool = page.locator('fieldset.energy-simulation[data-consumer="circuit_1_1"]')
+    const poolTarget = pool.getByRole('spinbutton')
+    const poolSend = pool.getByRole('button', { name: 'Senden' })
+    await expect(poolTarget).toHaveValue('28')
+    try {
+      await poolTarget.fill('27')
+      await expect(poolSend).toBeEnabled()
+      await poolTarget.fill('')
+      await expect(poolSend).toBeDisabled()
+      await target.fill('20')
+      await expect(send).toBeEnabled()
+      await target.fill('')
+      await expect(target).toHaveAttribute('aria-invalid', 'true')
+    } finally {
+      releaseReport()
+    }
+    await expect(pool.locator('p').filter({ hasText: /39(?:[.,]0)? °C/ })).toBeVisible()
+    await expect(poolTarget).toHaveValue('')
+    await expect(poolTarget).toHaveAttribute('aria-invalid', 'true')
+    await expect(poolSend).toBeDisabled()
+    await expect(target).toBeFocused()
+    await expect(target).toHaveValue('')
+    await expect(target).toHaveAttribute('aria-invalid', 'true')
+    await expect(send).toBeDisabled()
+    await poolTarget.fill('26')
+    await expect(pool.locator('p').filter({ hasText: /40(?:[.,]0)? °C/ })).toBeVisible()
+    await expect(target).toHaveValue('')
     await expect(target).toHaveAttribute('aria-invalid', 'true')
     await expect(send).toBeDisabled()
     await target.fill('20')
     await expect(send).toBeEnabled()
+    for (const invalid of ['31', '20.05']) {
+      await target.fill(invalid)
+      await expect(target, `invalid setpoint ${invalid}`).toHaveAttribute('aria-invalid', 'true')
+      await expect(send).toBeDisabled()
+      await target.fill('20')
+      await expect(send).toBeEnabled()
+    }
+    await limit.fill('24')
+    await expect(limit).toHaveAttribute('aria-invalid', 'true')
+    await expect(send).toBeDisabled()
+    await circuit.getByRole('button', { name: 'Reset' }).click()
+    await expect(target).toHaveValue('21')
+    await expect(limit).toHaveValue('14')
+    await expect(send).toBeDisabled()
+    expect(writes).toEqual([])
+
+    let releaseWrite!: () => void
+    const holdWrite = new Promise<void>(release => { releaseWrite = release })
+    const poolWrite = '/api/units/1/1/datapoints/5801'
+    await page.route(`**${poolWrite}`, async route => {
+      if (route.request().method() !== 'POST') return route.continue()
+      await holdWrite
+      await route.fulfill({ json: {
+        written: 25, reading: { state: 'value', value: 25, notes: [] }, readback_error: null, confirmed: true
+      } })
+    })
+    const sent = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith(poolWrite))
+    try {
+      await poolTarget.fill('25')
+      await poolSend.click()
+      expect((await sent).postDataJSON()).toEqual({ value: 25 })
+      releaseWriteReport()
+      await expect(pool.locator('p').filter({ hasText: /41(?:[.,]0)? °C/ })).toBeVisible()
+      await expect(poolTarget).toBeDisabled()
+      await expect(poolSend).toBeDisabled()
+    } finally {
+      releaseWriteReport()
+      releaseWrite()
+    }
+    await expect(pool.locator('.write-outcome.success')).toBeVisible()
+    await expect(poolSend).toBeDisabled()
+    expect(writes.map(url => new URL(url).pathname)).toEqual([poolWrite])
+  } finally {
+    const restored = await page.request.post(`${root}/api/view`, {
+      headers: viewHeaders,
+      data: { level: before.level ?? 'standard', layout: before.layout ?? {} }
+    })
+    expect(restored.ok()).toBe(true)
   }
-  await limit.fill('24')
-  await expect(limit).toHaveAttribute('aria-invalid', 'true')
-  await expect(send).toBeDisabled()
-  await circuit.getByRole('button', { name: 'Reset' }).click()
-  await expect(target).toHaveValue('21')
-  await expect(limit).toHaveValue('15')
-  await expect(send).toBeDisabled()
 })
 
 test('F24 hot water uses the reported setpoint and the entered cold water temperature', async ({ page }) => {
@@ -1245,10 +1337,11 @@ test('F24 hot water uses the reported setpoint and the entered cold water temper
   const writes: { path: string, body: unknown }[] = []
   page.on('request', r => { if (r.method() === 'POST' && r.url().includes('/datapoints/')) writes.push({ path: new URL(r.url()).pathname, body: r.postDataJSON() }) })
   let sources = ['1007/1']
+  let minimum = 40
   await page.route('**/api/energy/report?**', async route => {
     const response = await route.fetch()
     const data = await response.json()
-    data.report.projection.hot_water_inputs = { target: 52, minimum: 40, maximum: 65, sources, air_source: true }
+    data.report.projection.hot_water_inputs = { target: 52, minimum, maximum: 65, sources, air_source: true }
     await route.fulfill({ response, json: data })
   })
   await energyPage(page)
@@ -1272,8 +1365,26 @@ test('F24 hot water uses the reported setpoint and the entered cold water temper
   await expect(target).toHaveValue('52')
   await expect(cold).toHaveValue('')
   expect(writes).toEqual([])
-  await target.fill('49')
-  await send.click()
+  let releaseWrite!: () => void
+  const holdWrite = new Promise<void>(release => { releaseWrite = release })
+  const point = '/api/units/1007/1/datapoints/51131'
+  const writing = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith(point))
+  await page.route(`**${point}`, async route => {
+    if (route.request().method() === 'POST') await holdWrite
+    await route.continue()
+  })
+  try {
+    await target.fill('49')
+    await send.click()
+    expect((await writing).postDataJSON()).toEqual({ value: 49 })
+    minimum = 41
+    await page.getByRole('button', { name: '7 Tage', exact: true }).click()
+    await expect(target).toHaveAttribute('min', '41')
+    await expect(target).toHaveValue('49')
+    await expect(cold).toHaveValue('')
+    await expect(target).toBeDisabled()
+    await expect(send).toBeDisabled()
+  } finally { releaseWrite() }
   await expect(group.locator('.write-outcome.success')).toBeVisible()
   await expect(send).toBeDisabled()
   expect(writes).toEqual([{ path: '/api/units/1007/1/datapoints/51131', body: { value: 49 } }])
@@ -1320,6 +1431,8 @@ test('F24 an external pool and a house keep separate cost adjustments until each
   await expect(page.getByText('Verbrauch und Kosten im Detail', { exact: true })).toHaveCount(0)
   await expect(first.getByRole('button', { name: 'Senden' })).toHaveCount(0)
   await expect(first.getByRole('spinbutton')).toHaveCount(1)
+  await expect(first.getByText(/Schwimmbad-Temperatursensor vorhanden/)).toHaveCount(0)
+  await expect(first.getByText(/Vorlauftemperatur für die Schwimmbadheizung/)).toBeVisible()
   const firstInput = first.getByRole('spinbutton', { name: /Schwimmbad Temperatur Sollwert/i })
   const secondInput = second.getByRole('spinbutton', { name: /Heizgrenze/ })
   const original = [Number(await firstInput.inputValue()), Number(await secondInput.inputValue())]
@@ -1350,6 +1463,97 @@ test('F24 an external pool and a house keep separate cost adjustments until each
   await edit(() => second.getByRole('button', { name: 'Reset' }).click(), 0)
   await expect(secondInput).toHaveValue(String(original[1]))
   expect(writes).toEqual([])
+})
+
+test('F23 F28 the overview shows each selected period as energy and cost shares', async ({ page }) => {
+  await loggedIn(page, 'postgres')
+  const root = base('postgres')
+  const settings = root + '/api/energy/settings'
+  const profile = root + '/api/view'
+  const headers = { 'x-csrf-token': await csrf(page, root) }
+  const { settings: original } = await (await page.request.get(settings)).json()
+  const previousView = await (await page.request.get(profile)).json()
+  const dates = ['2018-04-02', '2018-04-03']
+  const first = Date.parse(dates[0] + 'T00:00:00+02:00') / 1000
+  const second = first + 86_400
+  const end = second + 86_400
+  const range = `bucket >= ${first} AND bucket < ${end}`
+  const consumerCodes = ['circuit_1_1', 'circuit_1_2', 'hot_water']
+  expect(await postgresSql(`SELECT COUNT(*) FROM energy_quarter WHERE ${range}`)).toBe('0')
+  await postgresSql(`INSERT INTO energy_quarter (bucket, consumer, amount, covered)
+    SELECT stamp, code, CASE WHEN stamp < ${second} THEN 0.25 ELSE later END, 900
+    FROM generate_series(${first}, ${end - 900}, 900) AS stamp
+    CROSS JOIN (VALUES ('circuit_1_1',0.5),('circuit_1_2',0.25),('hot_water',0.125)) AS usage(code,later)`)
+  try {
+    const tariff = { valid_from: dates[0], name: 'Strom', components: [{ name: 'Strom', price: 25 }],
+      vat_included: true, vat_percent: 0, fees: [] }
+    expect((await page.request.post(settings, { headers, data: { ...original, periods: [tariff] } })).ok()).toBe(true)
+    const keys = ['chart:energy_day', 'chart:cost_day']
+    expect((await page.request.post(profile, { headers, data: {
+      level: 'standard', layout: { chosen: true, added: [keys[0]], circuits: {
+        '1/1': { name: 'Pool', role: 'pool' },
+        '1/2': { name: 'Haus', role: 'building' }
+      } }
+    } })).ok()).toBe(true)
+    await page.goto(root)
+    const card = (key: string) => page.locator(`[data-card="${key}"]`)
+    const chooseDay = async (date: string) => {
+      const period = page.locator('.overview .period-control')
+      await period.locator('.period-date').click()
+      const field = period.locator('.period-picker input[type="date"]')
+      await field.fill(date)
+      await field.press('Escape')
+    }
+    const checkPie = async (key: string, expected: number[], amounts: number[], total: string) => {
+      const pie = card(key).locator('.pie-chart')
+      await expect(pie.getByRole('img')).toBeVisible()
+      await expect(pie.locator('[data-pie-total]')).toHaveText(total)
+      const slices = pie.locator('svg [data-slice]')
+      await expect(slices).toHaveCount(3)
+      const percentages: number[] = []
+      for (const [i, code] of consumerCodes.entries()) {
+        const slice = pie.locator(`svg [data-slice="${code}"]`)
+        const legend = pie.locator(`[data-pie-consumer="${code}"]`)
+        await expect(slice).toBeAttached()
+        await expect(legend).toContainText(['Pool', 'Haus', 'Warmwasser'][i])
+        const share = Number(await legend.getAttribute('data-share'))
+        percentages.push(share)
+        expect(Number(await legend.getAttribute('data-value'))).toBeCloseTo(amounts[i], 7)
+      }
+      expect(percentages.reduce((sum, share) => sum + share, 0)).toBe(100)
+      expect(percentages.sort((a, b) => b - a)).toEqual(expected)
+    }
+    await chooseDay(dates[0])
+    await openChartMenu(card(keys[0]))
+    await card(keys[0]).locator('[data-board-action="configure"]').click()
+    const dialog = page.getByRole('dialog', { name: 'Bearbeiten' })
+    await dialog.getByRole('radio', { name: 'Kreisdiagramm' }).check()
+    await expect(dialog.getByRole('searchbox')).toBeHidden()
+    await page.keyboard.press('Escape')
+    await checkPie(keys[0], [34, 33, 33], [24, 24, 24], '72.0 kWh')
+    await page.getByRole('button', { name: 'Kachel hinzufügen' }).click()
+    const picker = page.getByRole('dialog', { name: 'Kachel hinzufügen' })
+    await picker.getByRole('button', { name: 'Messwerte und Vorlagen' }).click()
+    await picker.getByRole('combobox', { name: 'Karte auswählen' }).selectOption(keys[1])
+    await picker.getByRole('radio', { name: 'Kreisdiagramm' }).check()
+    await picker.getByRole('button', { name: 'Hinzufügen', exact: true }).click()
+    await checkPie(keys[1], [34, 33, 33], [6, 6, 6], '18.00 CHF')
+    await chooseDay(dates[1])
+    await checkPie(keys[0], [57, 29, 14], [48, 24, 12], '84.0 kWh')
+    await checkPie(keys[1], [57, 29, 14], [12, 6, 3], '21.00 CHF')
+    await expect.poll(async () => (await (await page.request.get(profile)).json()).layout?.display)
+      .toMatchObject(Object.fromEntries(keys.map(key => [key, 'distribution'])))
+    await page.reload()
+    await chooseDay(dates[1])
+    await checkPie(keys[0], [57, 29, 14], [48, 24, 12], '84.0 kWh')
+  } finally {
+    try {
+      expect((await page.request.post(settings, { headers, data: original })).ok()).toBe(true)
+      expect((await page.request.post(profile, { headers, data: { level: previousView.level, layout: previousView.layout } })).ok()).toBe(true)
+    } finally {
+      await postgresSql(`DELETE FROM energy_quarter WHERE ${range} AND consumer IN ('circuit_1_1','circuit_1_2','hot_water')`)
+    }
+  }
 })
 
 test('F24 archived heat is shared between its eligible circuits and individually recorded amounts retain their shares', async ({ page }) => {
@@ -1599,6 +1803,109 @@ async function reportOf (page: Page, address: string, action: () => Promise<void
 /** A date YYYY-MM-DD by the clock of Zurich, `offset` days from today. */
 const zurichDay = (offset: number): string => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Zurich' }).format(new Date(Date.now() + offset * 86_400_000))
 
+test('F24 both 24-hour charts fill recorded gaps from matching Swiss hours and let readers inspect measured zero', async ({ page }) => {
+  const day = zurichDay(-3)
+  const comparison = new Date(Date.parse(day + 'T12:00:00Z') - 7 * 86_400_000).toISOString().slice(0, 10)
+  const swissOffset = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Zurich', timeZoneName: 'longOffset' })
+  const hour = (date: string, clock: string) => {
+    const offset = swissOffset.formatToParts(new Date(date + 'T12:00:00Z')).find(part => part.type === 'timeZoneName')!.value.slice(3)
+    return Date.parse(date + 'T' + clock + ':00' + offset) / 1000
+  }
+  const until = hour(day, '10:00')
+  const start = until - 86_400
+  const gap = hour(day, '05:00')
+  const reference = hour(comparison, '05:00')
+  const donorAmounts = [4, 8, 0, 12, 16]
+  const fixture = `(bucket >= ${start} AND bucket < ${until}) OR (bucket >= ${reference} AND bucket < ${reference + 5 * 3600})`
+
+  await loggedIn(page, 'postgres')
+  const settings = base('postgres') + '/api/energy/settings'
+  const response = await page.request.get(settings)
+  expect(response.ok()).toBe(true)
+  const { settings: original } = await response.json()
+  const headers = { 'x-csrf-token': await csrf(page, base('postgres')) }
+  await expect.poll(() => postgresSql(`SELECT COUNT(*) FROM history_meta
+    WHERE (name = 'energy_until' AND amount >= ${until}) OR name = 'energy_calculation'`), { timeout: 60_000 }).toBe('2')
+  expect(await postgresSql(`SELECT COUNT(*) FROM energy_quarter WHERE ${fixture}`)).toBe('0')
+  await postgresSql(`INSERT INTO energy_quarter (bucket, consumer, amount, covered)
+    SELECT bucket, 'hot_water', CASE WHEN bucket < ${gap - 3600} THEN 0.5 ELSE 0 END, 900
+    FROM generate_series(${start}, ${gap - 900}, 900) AS target(bucket)
+    UNION ALL SELECT ${reference} + (hours.i * 4 + quarters.i) * 900, 'hot_water', hours.amount / 4.0, 900
+    FROM (VALUES ${donorAmounts.map((amount, index) => `(${index},${amount})`).join(',')}) AS hours(i, amount)
+    CROSS JOIN generate_series(0, 3) AS quarters(i)`)
+  try {
+    const tariff = { valid_from: comparison, name: 'Test', components: [{ name: 'Energie', price: 30 }],
+      vat_included: true, vat_percent: 0, fees: [] }
+    const assignment = { ...original.assignment, heat_limit: original.assignment.heat_limit === 14 ? 13 : 14,
+      cool_limit: Math.max(original.assignment.cool_limit, 16) }
+    expect((await page.request.post(settings, { headers, data: { ...original, assignment, periods: [tariff], fee_allocation: { mode: 'none' } } })).ok()).toBe(true)
+    await page.clock.setFixedTime(new Date(until * 1000))
+    await energyPage(page)
+    const answer = page.waitForResponse(response => {
+      const url = new URL(response.url())
+      return url.pathname === '/api/energy/report' && url.searchParams.get('until') === String(until)
+    })
+    await page.getByRole('button', { name: '24 Stunden', exact: true }).click()
+    const selected = await answer
+    expect(selected.ok()).toBe(true)
+    type Hour = ShownRow & { label: string, start: number, end: number, covered: number, projected_seconds: number }
+    const { report } = await selected.json() as { report: { step: string, from: string, to: string, rows: Hour[] } }
+    expect(report.step).toBe('hour')
+    expect(report.rows).toHaveLength(24)
+    expect(report.rows[0].start).toBe(start)
+    expect(report.rows[23].end).toBe(until)
+    const zero = 18
+    expect(report.rows[zero]).toMatchObject({ label: day + ' 04:00', covered: 3600, kwh: 0, projected_seconds: 0 })
+    for (const [index, kwh] of donorAmounts.entries()) {
+      const hour = report.rows[zero + index + 1]
+      expect(hour).toMatchObject({ label: day + ` 0${5 + index}:00`, covered: 0, kwh: 0 })
+      const projected = hour.consumers.hot_water
+      expect(projected.projected_kwh).toBeCloseTo(kwh, 8)
+      expect(projected.projected_chf).toBeCloseTo(kwh * 0.30, 8)
+    }
+
+    await expect(page.locator('table.energy-costs')).toHaveAttribute('data-range', report.from + ' ' + report.to)
+    const charts = page.locator('section.energy-page figure[data-chart]')
+    await expect(charts).toHaveCount(2)
+    for (const [index, field, zeroText] of [[0, 'chf', /\b0[.,]00\s*CHF$/], [1, 'kwh', /\b0[.,]0\s*kWh$/]] as const) {
+      const chart = charts.nth(index)
+      const columns = chart.locator('g.bar[data-column]')
+      await expect(columns).toHaveCount(24)
+      const bars = await columns.evaluateAll(columns => columns.map(column => {
+        const rects = Array.from(column.querySelectorAll('rect[data-value]'))
+        const sum = (projected: boolean) => rects.filter(rect => rect.hasAttribute('data-projected') === projected)
+          .reduce((amount, rect) => amount + Number(rect.getAttribute('data-value')), 0)
+        return { recorded: sum(false), projected: sum(true) }
+      }))
+      for (const [column, hour] of report.rows.entries()) {
+        expect(bars[column].recorded, hour.label + ' ' + field).toBeCloseTo(hour[field], 8)
+        expect(bars[column].projected, hour.label + ' ' + field).toBeCloseTo(hour[`projected_${field}`], 8)
+      }
+      await expect(columns.nth(zero).locator('rect[data-value]')).toHaveCount(0)
+      const slider = chart.getByRole('slider')
+      await slider.focus()
+      const plot = chart.locator('svg.plot')
+      const [svg, ground] = await Promise.all([plot.boundingBox(), plot.locator('rect.plot-ground').boundingBox()])
+      expect(svg && ground).toBeTruthy()
+      await plot.hover({ position: { x: ground!.x - svg!.x + ground!.width * (zero + 0.5) / 24,
+        y: ground!.y - svg!.y + ground!.height / 2 } })
+      const readout = chart.locator('.chart-readout')
+      await expect(readout).toBeVisible()
+      await expect(readout).toContainText('04:00')
+      await expect(readout.locator('dd')).toHaveText(zeroText)
+      await expect(slider).toHaveAttribute('aria-valuetext', zeroText)
+      await slider.press('ArrowLeft')
+      await expect(slider).toHaveAttribute('aria-valuetext', /^03:00/)
+      await slider.press('ArrowRight')
+      await expect(slider).toHaveAttribute('aria-valuetext', /^04:00/)
+      await expect(slider).toHaveAttribute('aria-valuetext', zeroText)
+    }
+  } finally {
+    await postgresSql(`DELETE FROM energy_quarter WHERE (${fixture}) AND consumer = 'hot_water'`)
+    expect((await page.request.post(settings, { headers, data: original })).ok()).toBe(true)
+  }
+})
+
 test('F26 keyboard navigation keeps distinct 24-hour windows on the 25-hour Swiss day', async ({ page }) => {
   const live = new Date('2026-10-25T23:30:00+01:00')
   await page.clock.setFixedTime(live)
@@ -1622,7 +1929,9 @@ test('F26 keyboard navigation keeps distinct 24-hour windows on the 25-hour Swis
   await expect(endDate).toHaveText('24.10.2026')
   await move(later, 24)
   await endDate.press('Space')
-  await move(controls.getByRole('button', { name: 'Zu heute springen' }), 0, 'Space')
+  await expect(controls.locator('.period-picker input[type="date"]')).toBeFocused()
+  const today = controls.getByRole('button', { name: 'Zu heute springen' })
+  await move(today, 0, 'Space')
   await expect(endDate).toBeFocused()
 })
 

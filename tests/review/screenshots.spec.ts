@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import {
   base, chooseLanguage, chooseLevel, csrf, editButton, fake, login, loggedIn, logout, openEditor, overviewReady as cardsReady, reset, resetView, settingField,
-  settingsActions, settled, username, type Language, type Level, type Variant
+  settingsActions, settled, useHttpReadings, username, type Language, type Level, type Variant
 } from '../e2e/stack'
 import { helpBlocks, helpParts } from '../e2e/help'
 import { captureCompressorCharts } from '../compressor-screenshot.mjs'
@@ -1017,12 +1017,15 @@ const PAGE_STATES: PageState[] = [
     }
   },
   {
-    name: 'changes-entry-open',
+    name: 'changes-datapoint',
     run: async (page, shot) => {
-      await page.goto(`${base(variant)}/changes?scope=local`)
+      await page.goto(`${base(variant)}/changes?unit=1/1&datapoint=5201`)
       await changesReady(page)
-      await page.locator('table.changes details.items > summary').first().click()
-      await withEnd(page, shot, 'changes-entry-open', true)
+      const first = page.locator('table.changes tbody tr').first()
+      await expect(first.locator('.id')).toHaveText('5201')
+      await expect(first.locator('.change')).toContainText('→ 19.0 °C')
+      await expect(first.locator('.actor')).toHaveText('<external>')
+      await withEnd(page, shot, 'changes-datapoint', true)
     }
   },
   {
@@ -1136,7 +1139,7 @@ async function statusFrames (): Promise<void> {
     await expect(status).toHaveAttribute('data-state', 'warning', { timeout: 60_000 })
     await withEnd(page, shot, 'status-warning', true)
     await page.unroute(FAULT_READ)
-  })
+  }, FORMATS, 'chromium', useHttpReadings)
 }
 
 /** The recording off: the variant without a database, whose status panel names it with the state `info`. */
@@ -1242,7 +1245,7 @@ async function sequenceFrames (): Promise<void> {
     await step(page, shot, 'sequence-resize-4-narrow-at-once')
     await frame(page, shot, 'sequence-resize-5-narrow-settled', false)
     await page.setViewportSize({ width: shot.format.width, height: shot.format.height })
-  }, SEQUENCE)
+  }, SEQUENCE, 'chromium', useHttpReadings)
 }
 
 /** The paper formats of the print, each upright and across. */

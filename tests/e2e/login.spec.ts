@@ -186,11 +186,13 @@ test('F11 the language field stays recognisable and keyboard accessible on a nar
   await expect(accountPicker).toHaveAccessibleName('Language')
   await expect(account.getByText('Language', { exact: true })).toBeHidden()
   await page.goto(`${base('live')}/settings`)
-  const settingsPicker = await assertPicker('language-settings')
-  await settingsPicker.selectOption('it')
+  await expect(page.locator('.operating-page select[name^="language-"]')).toHaveCount(0)
+  await accountMenu(page)
+  await accountPicker.selectOption('it')
   await page.reload()
   await expect(page.locator('html')).toHaveAttribute('lang', 'it')
-  await expect(settingsPicker).toHaveValue('it')
+  await accountMenu(page)
+  await expect(accountPicker).toHaveValue('it')
 })
 
 test('F11 startup and login follow ordered browser languages until the user chooses one', async ({ page }) => {

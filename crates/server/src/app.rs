@@ -54,6 +54,7 @@ pub struct AppState {
     pub rate: RateLimit,
     pub store: Option<Store>,
     pub recorder_status: Mutex<RecorderStatus>,
+    pub(crate) live: crate::live::Updates,
     /// Sign-in through OpenID Connect; without it the user logs in with the SmartGuard login.
     pub oidc: Option<Oidc>,
     /// The SmartGuard login of the service, from SMARTGUARD_USERNAME_FILE and SMARTGUARD_PASSWORD_FILE.
@@ -100,6 +101,7 @@ impl AppState {
             device,
             store,
             recorder_status: Mutex::new(RecorderStatus::default()),
+            live: crate::live::Updates::new(None),
             oidc: None,
             device_login: None,
             recorder_login: Mutex::new(None),
@@ -1081,8 +1083,7 @@ async fn changes(State(state): State<Shared>, headers: HeaderMap, Query(query): 
     let internal = |e: crate::recorder::StoreError| ApiError::internal(e.to_string());
     let (entries, total) = store.changes(&filter, query.page).await.map_err(internal)?;
     let entries = visible_to(&active, entries);
-    let keys = store.change_keys().await.map_err(internal)?;
-    let origins = store.change_origins().await.map_err(internal)?;
+    let (keys, origins) = store.change_metadata(filter.scope).await.map_err(internal)?;
     Ok(Json(json!({
         "active": true,
         "entries": entries,
@@ -1216,17 +1217,16 @@ async fn asset(State(state): State<Shared>, uri: axum::http::Uri) -> Response {
         .into_response()
 }
 
-async fn security_headers(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+async fn security_headers(State(state): State<Shared>, request: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let api = request.uri().path().contains("/api/");
+    let sockets = if api { String::new() } else {
+        crate::live::socket_sources(request.uri(), request.headers(), state.settings.public_url.as_deref(), &state.settings.base_path)
+    };
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
-    headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; \
-             connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'",
-        ),
-    );
+    let policy = format!("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; \
+             connect-src 'self'{sockets}; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'");
+    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&policy).expect("validated CSP sources"));
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
@@ -1250,6 +1250,7 @@ pub fn router(state: Shared) -> Router {
         .route("/units/controller/datapoints/{id}", get(controller_read).post(controller_write))
         .route("/units/{subsystem}/{instance}/datapoints/{id}", get(unit_read).post(unit_write))
         .route("/recorder", get(recorder))
+        .route("/live", axum::routing::any(crate::live::connect))
         .route("/recorder/login/clear", axum::routing::post(clear_recorder_login))
         .route("/problems", get(problems))
         .route("/history", get(history))
@@ -1282,5 +1283,5 @@ pub fn router(state: Shared) -> Router {
             .nest(&base, app)
             .fallback(api_not_found)
     };
-    routed.layer(axum::middleware::from_fn(security_headers)).with_state(state)
+    routed.layer(axum::middleware::from_fn_with_state(state.clone(), security_headers)).with_state(state)
 }

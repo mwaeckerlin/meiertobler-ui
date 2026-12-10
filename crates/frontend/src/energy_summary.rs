@@ -1,11 +1,12 @@
 //! Consumption and costs over the entire selected period, with each shared amount counted once.
 
-use crate::energy::consumer_label;
+use crate::energy::{consumer_label, slot};
 use crate::energy_history::history_link;
 use crate::format::{number, with_unit};
 use crate::state::t;
 use catalogue::energy::{Consumer, ConsumerCost, Report, ReportRow};
 use leptos::prelude::*;
+use ui_kit::pie_chart::{PieChart, PieSlice};
 
 const FIELDS: [(&str, &str); 4] = [
     ("kwh", "energy.period_consumption"), ("kwh_share", "energy.period_share"),
@@ -16,6 +17,28 @@ const FIELDS: [(&str, &str); 4] = [
 struct Period {
     kwh: Option<f64>,
     chf: Option<f64>,
+}
+
+impl Period {
+    fn amount(self, money: bool) -> Option<f64> {
+        if money { self.chf } else { self.kwh }
+    }
+}
+
+struct PeriodAmount {
+    consumer: Option<Consumer>,
+    amount: Period,
+    partial: [bool; 2],
+}
+
+impl PeriodAmount {
+    fn code(&self) -> &'static str {
+        self.consumer.map_or("fees", Consumer::code)
+    }
+
+    fn label(&self) -> String {
+        self.consumer.map_or_else(|| t("energy.fees_unallocated"), |c| consumer_label(c.code()))
+    }
 }
 
 /// Allocate whole percentage points to the displayed amounts by largest remainder.
@@ -89,7 +112,7 @@ pub(super) fn covered(row: &ReportRow) -> bool {
     row.covered > 0 || row.kwh != 0.0 || row.projected_seconds > 0 || row.forecast_seconds > 0 || row.projected_kwh != 0.0
 }
 
-pub(super) fn summary(report: &Report) -> AnyView {
+fn period_amounts(report: &Report) -> (Period, Vec<PeriodAmount>) {
     let total = &report.total;
     let covered = covered(total);
     let whole = Period {
@@ -110,26 +133,32 @@ pub(super) fn summary(report: &Report) -> AnyView {
             chf: (report.tariffs && !money_open && !unrated && (covered && !missing || v.chf != 0.0 || v.projected_chf != 0.0 || v.modelled_chf.is_some())).then_some(v.chf + v.projected_chf + v.modelled_chf.unwrap_or_default()),
         };
         if amount.kwh.is_none() && amount.chf.is_none() { return None; }
-        Some((Some(c), amount, [partial_use, partial_use || total.partial]))
+        Some(PeriodAmount { consumer: Some(c), amount, partial: [partial_use, partial_use || total.partial] })
     }).collect();
     let fee = total.fees_unallocated_chf + total.projected_fees_unallocated_chf;
     if fee != 0.0 {
-        amounts.push((None, Period { kwh: None, chf: Some(fee) }, [false; 2]));
+        amounts.push(PeriodAmount { consumer: None, amount: Period { kwh: None, chf: Some(fee) }, partial: [false; 2] });
     }
-    let energy_shares = shares(amounts.iter().map(|(_, p, _)| p.kwh));
-    let cost_shares = shares(amounts.iter().map(|(_, p, _)| p.chf));
+    (whole, amounts)
+}
+
+pub(super) fn summary(report: &Report) -> AnyView {
+    let total = &report.total;
+    let (whole, amounts) = period_amounts(report);
+    let energy_shares = shares(amounts.iter().map(|part| part.amount.kwh));
+    let cost_shares = shares(amounts.iter().map(|part| part.amount.chf));
     let total_shares = Period { kwh: energy_shares.iter().any(Option::is_some).then_some(100.0), chf: cost_shares.iter().any(Option::is_some).then_some(100.0) };
-    let rows = amounts.into_iter().zip(energy_shares.into_iter().zip(cost_shares)).map(|((consumer, amount, partial), (kwh, chf))| {
-        let code = consumer.map_or("fees", Consumer::code);
-        let name = consumer.map_or_else(|| t("energy.fees_unallocated"), |c| consumer_label(c.code()));
-        let label = match consumer.and_then(Consumer::circuit) {
+    let rows = amounts.into_iter().zip(energy_shares.into_iter().zip(cost_shares)).map(|(part, (kwh, chf))| {
+        let code = part.code();
+        let name = part.label();
+        let label = match part.consumer.and_then(Consumer::circuit) {
             Some(unit) => history_link(name, unit, total.start, total.start + total.seconds).into_any(),
             None => name.into_any(),
         };
         view! {
             <tr data-consumer=code>
                 <th scope="row">{label}</th>
-                {cells(amount, Period { kwh, chf }, partial)}
+                {cells(part.amount, Period { kwh, chf }, part.partial)}
             </tr>
         }
     }).collect_view();
@@ -145,4 +174,33 @@ pub(super) fn summary(report: &Report) -> AnyView {
             </tr></tfoot>
         </table></div>
     }.into_any()
+}
+
+/// A distribution of the complete report period, including recorded and projected amounts.
+pub(super) fn distribution(report: Option<&Report>, money: bool, title: String, chart: String) -> AnyView {
+    let mut slices = Vec::new();
+    let mut empty = t("energy.no_data");
+    if let Some(report) = report {
+        let (whole, amounts) = period_amounts(report);
+        if let Some(total) = whole.amount(money) {
+            empty = t("energy.no_distribution_shares");
+            slices = amounts.into_iter().filter_map(|part| {
+                let amount = part.amount.amount(money).filter(|value| *value != 0.0)?;
+                Some(PieSlice { id: part.code().into(), label: part.label(),
+                    slot: part.consumer.map_or(6, slot), amount, share: None })
+            }).collect();
+            // Unresolved consumers must not increase the displayed share of the known consumers.
+            let remainder = total - slices.iter().map(|part| part.amount).sum::<f64>();
+            if remainder.abs() > 1e-8 {
+                let other = Consumer::Other;
+                slices.push(PieSlice { id: other.code().into(), label: consumer_label(other.code()), slot: slot(other), amount: remainder, share: None });
+            }
+            if !slices.is_empty() && total != 0.0 && slices.iter().all(|part| part.amount.is_sign_positive() == total.is_sign_positive()) {
+                let percentages = shares(slices.iter().map(|part| Some(part.amount)));
+                for (part, share) in slices.iter_mut().zip(percentages) { part.share = share; }
+            }
+        }
+    }
+    let (unit, decimals) = if money { ("energy.unit_chf", 2) } else { ("energy.unit_kwh", 1) };
+    view! { <PieChart chart=chart title=title total_label=t("energy.total") unit=t(unit) decimals=decimals slices=slices empty=empty /> }.into_any()
 }

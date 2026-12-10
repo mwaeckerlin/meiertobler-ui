@@ -302,65 +302,108 @@ pub(crate) fn report_chart_empty(report: &Report) -> String {
     t(if report.total.shared_kwh > 0.0 || report.total.shared_projected_kwh > 0.0 { "energy.circuit_chart_empty" } else { "energy.no_data" })
 }
 
+fn circuit_temperatures(inputs: catalogue::projection::CircuitInputs) -> [Option<f64>; 6] {
+    [inputs.heat_target, inputs.cool_target, Some(inputs.heat_limit), Some(inputs.cool_limit), inputs.heat_shift, inputs.cool_shift]
+}
+
+/// Shared across refreshes of the same consumer's simulation controls.
+#[derive(Clone, Default)]
+struct SimulationWrites {
+    sending: bool,
+    confirmed: BTreeMap<(Unit, u32), (Option<f64>, f64)>,
+    results: Vec<(Unit, &'static catalogue::Datapoint, Result<crate::state::WriteAnswer, Failure>)>,
+}
+
+impl SimulationWrites {
+    fn baseline(&mut self, unit: Unit, id: u32, reported: Option<f64>) {
+        let point = (unit, id);
+        if self.confirmed.get(&point).is_some_and(|(previous, _)| *previous != reported) {
+            self.confirmed.remove(&point);
+        }
+    }
+
+    fn value(&self, unit: Unit, id: u32, reported: Option<f64>) -> Option<f64> {
+        self.confirmed.get(&(unit, id)).filter(|(previous, _)| *previous == reported).map(|(_, value)| *value).or(reported)
+    }
+
+    fn finish_point(&mut self, unit: Unit, dp: &'static catalogue::Datapoint, reported: Option<f64>, value: f64, answer: Result<crate::state::WriteAnswer, Failure>) {
+        if answer.as_ref().is_ok_and(|answer| answer.confirmed) {
+            self.confirmed.insert((unit, dp.id), (reported, value));
+        }
+        self.results.push((unit, dp, answer));
+    }
+
+    fn result(&self, unit: Unit, id: u32) -> Option<Result<crate::state::WriteAnswer, Failure>> {
+        self.results.iter().find(|(device, point, _)| *device == unit && point.id == id).map(|(_, _, answer)| answer.clone())
+    }
+}
+
+fn circuit_setpoints(inputs: catalogue::projection::CircuitInputs) -> [(u32, Option<f64>); 4] {
+    [(5201, inputs.heat_target), (5202, inputs.cool_target), (5203, inputs.heat_shift), (5204, inputs.cool_shift)]
+}
+
+#[derive(Clone)]
+struct CircuitSimulationDraft {
+    text: [String; 6],
+    values: [Option<f64>; 6],
+}
+
 #[component]
-fn CircuitSimulation(consumer: Consumer, baseline: catalogue::projection::CircuitInputs, scenario: RwSignal<BTreeMap<String, catalogue::projection::CircuitInputs>>) -> impl IntoView {
+fn CircuitSimulation(
+    consumer: Consumer,
+    baseline: catalogue::projection::CircuitInputs,
+    scenario: RwSignal<BTreeMap<String, catalogue::projection::CircuitInputs>>,
+    pending: StoredValue<BTreeMap<String, CircuitSimulationDraft>>,
+    writes: RwSignal<SimulationWrites>,
+) -> impl IntoView {
     let unit = consumer.circuit().expect("circuit simulation");
-    let confirmed_values = RwSignal::new(baseline);
+    writes.update_untracked(|state| {
+        for (id, reported) in circuit_setpoints(baseline) { state.baseline(unit, id, reported); }
+    });
+    let sending = move || writes.with(|state| state.sending);
     let current = move || scenario.with(|inputs| inputs.get(consumer.code()).copied().unwrap_or(baseline));
-    let values = |v: catalogue::projection::CircuitInputs| [v.heat_target, v.cool_target, Some(v.heat_limit), Some(v.cool_limit), v.heat_shift, v.cool_shift];
+    let values = circuit_temperatures;
     let text = move |v| values(v).map(|n| n.map(|n| n.to_string()).unwrap_or_default());
     let initial = scenario.with_untracked(|inputs| inputs.get(consumer.code()).copied().unwrap_or(baseline));
-    let draft = RwSignal::new(text(initial));
-    let parsed = RwSignal::new(values(initial));
+    let draft = RwSignal::new(pending.with_value(|drafts| drafts.get(consumer.code()).cloned())
+        .unwrap_or_else(|| CircuitSimulationDraft { text: text(initial), values: values(initial) }));
     let valid = move || {
-        let inputs = parsed.get();
+        let inputs = draft.with(|draft| draft.values);
         inputs.iter().zip(values(baseline)).all(|(input, base)| base.is_none() || input.is_some())
             && matches!((inputs[2], inputs[3]), (Some(heat), Some(cool)) if heat < cool)
     };
     let reset = move |_| {
-        draft.set(text(baseline));
-        parsed.set(values(baseline));
+        draft.set(CircuitSimulationDraft { text: text(baseline), values: values(baseline) });
+        pending.update_value(|drafts| { drafts.remove(consumer.code()); });
         scenario.update(|inputs| { inputs.remove(consumer.code()); });
     };
     let targets = move || {
-        let inputs = current();
-        let confirmed = confirmed_values.get();
-        [(5201, inputs.heat_target, confirmed.heat_target), (5202, inputs.cool_target, confirmed.cool_target),
-            (5203, inputs.heat_shift, confirmed.heat_shift), (5204, inputs.cool_shift, confirmed.cool_shift)]
-            .into_iter().filter_map(|(id, value, original)| {
-                let value = value?;
-                let dp = catalogue::Catalogue::embedded().find(unit, id)?;
-                (original.is_some_and(|v| v != value) && crate::circuit_preferences::visible(unit, id)
-                    && crate::widgets::needed_level(unit, dp).is_some_and(|needed| ui_kit::view::level() >= needed))
-                    .then_some((dp, value))
-            }).collect::<Vec<_>>()
+        let inputs = circuit_setpoints(current());
+        writes.with(|state| inputs.into_iter().zip(circuit_setpoints(baseline)).filter_map(|((id, value), (_, reported))| {
+            let value = value?;
+            let dp = catalogue::Catalogue::embedded().find(unit, id)?;
+            (state.value(unit, id, reported).is_some_and(|observed| observed != value) && crate::circuit_preferences::visible(unit, id)
+                && crate::widgets::needed_level(unit, dp).is_some_and(|needed| ui_kit::view::level() >= needed))
+                .then_some((dp, value, reported))
+        }).collect::<Vec<_>>())
     };
-    let sending = RwSignal::new(false);
-    let results = RwSignal::new(Vec::new());
     let send = move |_| {
-        if !valid() || sending.get_untracked() || crate::state::offline_target().is_some() { return; }
+        if !valid() || sending() || crate::state::offline_target().is_some() { return; }
         let changes = targets();
-        sending.set(true);
-        results.set(Vec::new());
+        if changes.is_empty() { return; }
+        writes.update(|state| { state.sending = true; state.results.clear(); });
         spawn_local(async move {
-            for (dp, value) in changes {
+            for (dp, value, reported) in changes {
                 let result = crate::state::write(unit, dp.id, serde_json::json!(value)).await;
                 let confirmed = result.as_ref().is_ok_and(|answer| answer.confirmed);
-                results.try_update(|items| items.push((dp, result)));
+                writes.try_update(|state| state.finish_point(unit, dp, reported, value, result));
                 if !confirmed { break; }
-                confirmed_values.try_update(|inputs| match dp.id {
-                    5201 => inputs.heat_target = Some(value),
-                    5202 => inputs.cool_target = Some(value),
-                    5203 => inputs.heat_shift = Some(value),
-                    5204 => inputs.cool_shift = Some(value),
-                    _ => (),
-                });
             }
-            let _ = sending.try_set(false);
+            let _ = writes.try_update(|state| state.sending = false);
         });
     };
     view! {
-        <fieldset class="energy-simulation" data-consumer=consumer.code() disabled=move || sending.get()>
+        <fieldset class="energy-simulation" data-consumer=consumer.code() disabled=sending>
             <legend>{unit_name(unit)}</legend>
             {[(baseline.heat_target, Some(5201), "short.room_heating"), (baseline.cool_target, Some(5202), "short.room_cooling"),
                 (Some(baseline.heat_limit), None, "energy.heat_limit"), (Some(baseline.cool_limit), None, "energy.cool_limit"),
@@ -372,45 +415,66 @@ fn CircuitSimulation(consumer: Consumer, baseline: catalogue::projection::Circui
                 let (min, max) = match i { 0 | 1 => (5., 30.), 2 | 3 => (-50., 60.), _ => (-5., 5.) };
                 let unit = if i < 4 { "°C" } else { "K" };
                 Some(view! { <label class="field"><span>{label} " (" {unit} ")"</span><input type="number" required min=min max=max step="0.1"
-                    prop:value=move || draft.with(|fields| fields[i].clone())
-                    aria-invalid=move || parsed.with(|fields| (fields[i].is_none() || matches!(i, 2 | 3) && fields[2].zip(fields[3]).is_some_and(|(heat, cool)| heat >= cool)).then_some("true"))
+                    prop:value=move || draft.with(|draft| draft.text[i].clone())
+                    aria-invalid=move || draft.with(|draft| {
+                        let fields = draft.values;
+                        (fields[i].is_none() || matches!(i, 2 | 3) && fields[2].zip(fields[3]).is_some_and(|(heat, cool)| heat >= cool)).then_some("true")
+                    })
                     on:input=move |ev| {
                         let input = event_target::<web_sys::HtmlInputElement>(&ev);
                         let raw = input.value();
                         let value = raw.parse::<f64>().ok().filter(|_| input.check_validity());
-                        draft.update(|fields| fields[i] = raw);
-                        parsed.update(|fields| fields[i] = value);
+                        draft.update(|draft| {
+                            draft.text[i] = raw;
+                            draft.values[i] = value;
+                        });
                         if valid() {
-                            let [heat_target, cool_target, heat, cool, heat_shift, cool_shift] = parsed.get_untracked();
+                            pending.update_value(|drafts| { drafts.remove(consumer.code()); });
+                            let [heat_target, cool_target, heat, cool, heat_shift, cool_shift] = draft.with_untracked(|draft| draft.values);
                             let v = catalogue::projection::CircuitInputs { heat_target, cool_target, heat_shift, cool_shift,
                                 heat_limit: heat.unwrap_or(baseline.heat_limit), cool_limit: cool.unwrap_or(baseline.cool_limit), ..baseline };
                             scenario.update(|inputs| { inputs.insert(consumer.code().to_owned(), v); });
+                        } else {
+                            pending.update_value(|drafts| { drafts.insert(consumer.code().to_owned(), draft.get_untracked()); });
                         }
                     }/></label> })
             }).collect_view()}
-            <button type="button" disabled=move || draft.get() == text(baseline) on:click=reset>{t("energy.sim_reset")}</button>
-            <button type="button" disabled=move || !valid() || sending.get() || targets().is_empty() || crate::state::offline_target().is_some() on:click=send>{t("energy.sim_send")}</button>
-            {move || results.get().into_iter().map(|(dp, result)| view! { <crate::widgets::WriteResult dp=dp result=result /> }).collect_view()}
+            <button type="button" disabled=move || draft.with(|draft| draft.text == text(baseline)) on:click=reset>{t("energy.sim_reset")}</button>
+            <button type="button" disabled=move || !valid() || sending() || targets().is_empty() || crate::state::offline_target().is_some() on:click=send>{t("energy.sim_send")}</button>
+            {move || writes.with(|state| state.results.iter().filter(|(device, dp, _)| *device == unit && dp.id != 5801).cloned().collect::<Vec<_>>())
+                .into_iter().map(|(_, dp, result)| view! { <crate::widgets::WriteResult dp=dp result=result /> }).collect_view()}
         </fieldset>
     }
 }
 
 #[component]
-fn HotWaterSimulation(baseline: f64, minimum: f64, maximum: f64, pump: Option<Unit>, scenario: RwSignal<BTreeMap<String, catalogue::projection::CircuitInputs>>) -> impl IntoView {
+fn HotWaterSimulation(
+    baseline: f64,
+    minimum: f64,
+    maximum: f64,
+    pump: Option<Unit>,
+    scenario: RwSignal<BTreeMap<String, catalogue::projection::CircuitInputs>>,
+    draft: StoredValue<Option<(String, String)>>,
+    writes: RwSignal<SimulationWrites>,
+) -> impl IntoView {
     let key = Consumer::HotWater.code();
     let initial = scenario.with_untracked(|values| values.get(key).copied().unwrap_or_default());
-    let target = RwSignal::new(initial.hot_water_target.unwrap_or(baseline).to_string());
-    let cold = RwSignal::new(initial.cold_water.map(|v| v.to_string()).unwrap_or_default());
+    let (target_text, cold_text) = draft.get_value().unwrap_or_else(|| (
+        initial.hot_water_target.unwrap_or(baseline).to_string(),
+        initial.cold_water.map(|value| value.to_string()).unwrap_or_default(),
+    ));
+    let target = RwSignal::new(target_text);
+    let cold = RwSignal::new(cold_text);
     let command = pump.and_then(|unit| catalogue::Catalogue::embedded().find(unit, 51131)
         .filter(|dp| dp.writable()).map(|dp| (unit, dp)));
     let command_value = RwSignal::new(None::<f64>);
-    let sending = RwSignal::new(false);
-    let result = RwSignal::new(None);
+    let sending = move || writes.with(|state| state.sending);
     if let Some((unit, dp)) = command {
         spawn_local(async move {
             if let Ok(answer) = crate::state::read(unit, dp.id).await
-                && crate::state::read_failure(unit, dp.id).is_none() {
+                && crate::state::read_failure(unit, dp.id).is_none() && command_value.try_get_untracked().is_some() {
                 let value = answer.reading.number().filter(|v| catalogue::validate(dp, &serde_json::json!(v)).is_ok());
+                writes.try_update(|state| state.baseline(unit, dp.id, value));
                 let _ = command_value.try_set(value);
             }
         });
@@ -421,7 +485,8 @@ fn HotWaterSimulation(baseline: f64, minimum: f64, maximum: f64, pump: Option<Un
         let cold = cold.get().parse::<f64>().ok()?;
         (cold >= 0. && cold < baseline.min(target)).then_some((target, cold))
     };
-    let update = move || {
+    let update = move |edited: bool| {
+        draft.set_value(edited.then(|| (target.get_untracked(), cold.get_untracked())));
         let pair = valid();
         scenario.update(|values| {
             if let Some((target, cold)) = pair.filter(|(target, _)| *target != baseline) {
@@ -434,40 +499,45 @@ fn HotWaterSimulation(baseline: f64, minimum: f64, maximum: f64, pump: Option<Un
         });
     };
     view! {
-        <fieldset class="energy-simulation" data-consumer=key disabled=move || sending.get()>
+        <fieldset class="energy-simulation" data-consumer=key disabled=sending>
             <legend>{consumer_label(key)}</legend>
             <label class="field"><span>{t("energy.hot_water_target")} " (°C)"</span>
                 <input type="number" required min=minimum max=maximum step="any" prop:value=move || target.get()
-                    on:input=move |ev| { target.set(event_target_value(&ev)); update(); }/>
+                    on:input=move |ev| { target.set(event_target_value(&ev)); update(true); }/>
             </label>
             <label class="field"><span>{t("energy.cold_water")} " (°C)"</span>
                 <input type="number" min="0" step="any" prop:value=move || cold.get()
                     aria-invalid=move || { (!cold.get().is_empty() && valid().is_none()).then_some("true") }
-                    on:input=move |ev| { cold.set(event_target_value(&ev)); update(); }/>
+                    on:input=move |ev| { cold.set(event_target_value(&ev)); update(true); }/>
             </label>
             <button type="button" disabled=move || target.get() == baseline.to_string() && cold.get().is_empty()
-                on:click=move |_| { target.set(baseline.to_string()); cold.set(String::new()); update(); }>{t("energy.sim_reset")}</button>
+                on:click=move |_| { target.set(baseline.to_string()); cold.set(String::new()); update(false); }>{t("energy.sim_reset")}</button>
             {command.map(|(unit, dp)| {
-                let writable = move || target_value().is_some_and(|next| command_value.get().is_some_and(|old| next != old)
-                        && catalogue::validate(dp, &serde_json::json!(next)).is_ok())
-                    && !sending.get() && crate::state::offline_target().is_none() && crate::state::read_failure(unit, dp.id).is_none()
+                let writable = move || target_value().is_some_and(|next| {
+                    let reported = command_value.get();
+                    writes.with(|state| state.value(unit, dp.id, reported)).is_some_and(|old| next != old)
+                        && catalogue::validate(dp, &serde_json::json!(next)).is_ok()
+                }) && !sending() && crate::state::offline_target().is_none() && crate::state::read_failure(unit, dp.id).is_none()
                     && crate::widgets::needed_level(unit, dp).is_some_and(|level| ui_kit::view::level() >= level);
                 let send = move |_| {
                     if !writable() { return; }
                     let Some(next) = target_value() else { return };
-                    sending.set(true);
+                    let reported = command_value.get_untracked();
+                    writes.update(|state| { state.sending = true; state.results.clear(); });
                     spawn_local(async move {
                         let answer = crate::state::write(unit, dp.id, serde_json::json!(next)).await;
-                        if answer.as_ref().is_ok_and(|a| a.confirmed) { let _ = command_value.try_set(Some(next)); }
-                        let _ = result.try_set(Some(answer));
-                        let _ = sending.try_set(false);
+                        let _ = writes.try_update(|state| {
+                            state.finish_point(unit, dp, reported, next, answer);
+                            state.sending = false;
+                        });
                     });
                 };
                 view! {
                     <Show when=move || command_value.get().is_some()>
                         <button type="button" disabled=move || !writable() on:click=send>{t("energy.sim_send")}</button>
                     </Show>
-                    {move || result.get().map(|result| view! { <crate::widgets::WriteResult dp=dp result=result /> })}
+                    {move || writes.with(|state| state.result(unit, dp.id))
+                        .map(|result| view! { <crate::widgets::WriteResult dp=dp result=result /> })}
                 }
             })}
         </fieldset>
@@ -475,64 +545,77 @@ fn HotWaterSimulation(baseline: f64, minimum: f64, maximum: f64, pump: Option<Un
 }
 
 #[component]
-fn PoolSimulation(consumer: Consumer, pool: catalogue::projection::PoolInputs, scenario: RwSignal<BTreeMap<String, catalogue::projection::CircuitInputs>>) -> impl IntoView {
+fn PoolSimulation(
+    consumer: Consumer,
+    pool: catalogue::projection::PoolInputs,
+    scenario: RwSignal<BTreeMap<String, catalogue::projection::CircuitInputs>>,
+    pending: StoredValue<BTreeMap<String, String>>,
+    writes: RwSignal<SimulationWrites>,
+) -> impl IntoView {
     use catalogue::circuit_label::PoolControl;
     let unit = consumer.circuit().expect("pool circuit");
     let internal = pool.control == PoolControl::Internal;
     let dp = catalogue::Catalogue::embedded().find(unit, 5801).expect("pool temperature setpoint");
     let base = pool.target;
     let initial = scenario.with_untracked(|values| values.get(consumer.code()).and_then(|v| v.pool_target)).or(base);
-    let draft = RwSignal::new(initial.map(|v| v.to_string()).unwrap_or_default());
-    let value = RwSignal::new(initial);
-    let confirmed = RwSignal::new(base);
-    let sending = RwSignal::new(false);
-    let result = RwSignal::new(None);
-    let writable = move || internal && base.is_some() && value.get().is_some() && value.get() != confirmed.get()
-        && !sending.get() && crate::state::offline_target().is_none()
+    let invalid = pending.with_value(|drafts| drafts.get(consumer.code()).cloned());
+    let value = RwSignal::new(initial.filter(|_| invalid.is_none()));
+    let draft = RwSignal::new(invalid.unwrap_or_else(|| initial.map(|v| v.to_string()).unwrap_or_default()));
+    writes.update_untracked(|state| state.baseline(unit, dp.id, base));
+    let sending = move || writes.with(|state| state.sending);
+    let writable = move || internal && base.is_some() && value.get().is_some()
+        && value.get() != writes.with(|state| state.value(unit, dp.id, base))
+        && !sending() && crate::state::offline_target().is_none()
         && crate::circuit_preferences::visible(unit, 5801)
         && crate::widgets::needed_level(unit, dp).is_some_and(|level| ui_kit::view::level() >= level);
     let send = move |_| {
         if !writable() { return; }
         let Some(target) = value.get_untracked() else { return };
-        sending.set(true);
+        writes.update(|state| { state.sending = true; state.results.clear(); });
         spawn_local(async move {
-            let answer = crate::state::write(unit, 5801, serde_json::json!(target)).await;
-            if answer.as_ref().is_ok_and(|a| a.confirmed) { let _ = confirmed.try_set(Some(target)); }
-            let _ = result.try_set(Some(answer));
-            let _ = sending.try_set(false);
+            let answer = crate::state::write(unit, dp.id, serde_json::json!(target)).await;
+            let _ = writes.try_update(|state| {
+                state.finish_point(unit, dp, base, target, answer);
+                state.sending = false;
+            });
         });
     };
     view! {
-        <fieldset class="energy-simulation" data-consumer=consumer.code() disabled=move || sending.get()>
+        <fieldset class="energy-simulation" data-consumer=consumer.code() disabled=sending>
             <legend>{unit_name(unit)}</legend>
             <label class="field"><span>{crate::format::datapoint_name(dp)} " (°C)"</span>
                 <input type="number" min="3" max="40" step="0.1" required prop:value=move || draft.get()
+                    aria-invalid=move || (base.is_some() && value.get().is_none()).then_some("true")
                     on:input=move |ev| {
                         let input = event_target::<web_sys::HtmlInputElement>(&ev);
                         let raw = input.value();
                         let target = raw.parse::<f64>().ok().filter(|_| input.check_validity());
-                        draft.set(raw);
+                        draft.set(raw.clone());
                         value.set(target);
                         if let Some(target) = target {
+                            pending.update_value(|drafts| { drafts.remove(consumer.code()); });
                             scenario.update(|values| values.entry(consumer.code().to_owned()).or_default().pool_target = Some(target));
+                        } else {
+                            pending.update_value(|drafts| { drafts.insert(consumer.code().to_owned(), raw); });
                         }
                     }/>
             </label>
-            {[(5803, pool.flow_target), (5802, pool.hysteresis.filter(|_| internal)), (5804, pool.sensor)]
+            {[(5803, pool.flow_target), (5802, pool.hysteresis.filter(|_| internal))]
                 .into_iter().filter_map(|(id, reading)| {
                     let reading = reading?;
                     let dp = catalogue::Catalogue::embedded().find(unit, id)?;
-                    let text = if id == 5804 { crate::format::boolean_text(dp, reading != 0.0) }
-                        else { crate::format::with_unit(reading, dp.unit.as_deref()) };
+                    let text = crate::format::with_unit(reading, dp.unit.as_deref());
                     Some(view! { <p>{crate::format::datapoint_name(dp)} " · " {text}</p> })
                 }).collect_view()}
             <button type="button" disabled=move || draft.get() == base.map(|v| v.to_string()).unwrap_or_default() on:click=move |_| {
                 draft.set(base.map(|v| v.to_string()).unwrap_or_default());
                 value.set(base);
+                pending.update_value(|drafts| { drafts.remove(consumer.code()); });
                 scenario.update(|values| { values.remove(consumer.code()); });
             }>{t("energy.sim_reset")}</button>
             {internal.then(|| view! { <button type="button" disabled=move || !writable() on:click=send>{t("energy.sim_send")}</button> })}
-            {move || result.get().map(|result| view! { <crate::widgets::WriteResult dp=dp result=result /> })}
+            {move || internal.then(|| writes.with(|state| state.result(unit, dp.id))).flatten()
+                .map(|result| view! { <crate::widgets::WriteResult dp=dp result=result /> })}
         </fieldset>
     }
 }
@@ -591,24 +674,42 @@ pub fn EnergyPage() -> impl IntoView {
         refresh.track();
         now()
     });
+    let latest_at = Memo::new(move |_| {
+        let browser_now = now();
+        crate::live::round().filter(|at| *at <= browser_now)
+    });
     let range = RwSignal::new((today - 6, today));
     let answer = RwSignal::new(None::<Result<ReportAnswer, Failure>>);
     let scenario = RwSignal::new(BTreeMap::<String, catalogue::projection::CircuitInputs>::new());
+    // Invalid drafts survive live changes to the reported baseline of their simulation.
+    let pending_circuits = StoredValue::new(BTreeMap::new());
+    let pending_pools = StoredValue::new(BTreeMap::new());
+    let hot_water_draft = StoredValue::new(None);
+    let hot_water_writes = RwSignal::new(SimulationWrites::default());
+    let writes = StoredValue::new(Consumer::ALL.into_iter().filter(|consumer| consumer.circuit().is_some())
+        .map(|consumer| (consumer, RwSignal::new(SimulationWrites::default()))).collect::<BTreeMap<_, _>>());
     // each request gets a number; an answer that is not the newest one is dropped
     let generation = RwSignal::new(0u64);
-    Effect::new(move |_| {
-        refresh.track();
-        // The fresh discovery also updates the server's circuit classification.
-        crate::state::track_units();
-        let mut path = match (span.get(), until.get().timestamp(refreshed_at.get())) {
-            (Span::Day, Some(end)) => format!("/api/energy/report?until={end}"),
+    let loading = RwSignal::new(false);
+    let requested_round = StoredValue::new(None::<i64>);
+    let report_path = move || {
+        let selected = span.get();
+        let window = until.get();
+        let (mut path, follows_live) = match (selected, window) {
+            (Span::Day, DayEnd::Today(_)) => {
+                let at = latest_at.get_untracked().unwrap_or_default().max(refreshed_at.get());
+                let end = window.timestamp(at).expect("a rolling day has an end");
+                (format!("/api/energy/report?until={end}"), true)
+            }
+            (Span::Day, DayEnd::At { end, .. }) => (format!("/api/energy/report?until={end}"), false),
             (span, _) => {
                 let (from, to) = bounds(span, anchor.get(), range.get());
+                let today = zurich::local_day(now());
                 let mut path = format!("/api/energy/report?from={}&to={}", zurich::format_date(from), zurich::format_date(to));
                 if let Some(step) = step_of(span) {
                     path.push_str(&format!("&step={step}"));
                 }
-                path
+                (path, (from..=to).contains(&today))
             }
         };
         let inputs = scenario.get();
@@ -616,14 +717,33 @@ pub fn EnergyPage() -> impl IntoView {
             let json = serde_json::to_string(&inputs).expect("finite circuit temperatures");
             path.push_str(&format!("&simulation={}", js_sys::encode_uri_component(&json)));
         }
+        (path, follows_live)
+    };
+    let load = move |path: String, recorded_at: Option<i64>| {
+        requested_round.set_value(recorded_at);
         let id = generation.get_untracked() + 1;
         generation.set(id);
+        loading.set(true);
         spawn_local(async move {
             let result = get::<ReportAnswer>(&path).await;
             if generation.try_get_untracked() == Some(id) {
                 let _ = answer.try_set(Some(result));
+                let _ = loading.try_set(false);
             }
         });
+    };
+    Effect::new(move |_| {
+        refresh.track();
+        // The fresh discovery also updates the server's circuit classification.
+        crate::state::track_units();
+        let (path, follows_live) = report_path();
+        load(path, follows_live.then(|| latest_at.get_untracked()).flatten());
+    });
+    Effect::new(move |_| {
+        let Some(at) = latest_at.get() else { return; };
+        if loading.get() || requested_round.get_value() == Some(at) { return; }
+        let (path, follows_live) = untrack(report_path);
+        if follows_live { load(path, Some(at)); }
     });
 
     let choose_day = move |day: i64| {
@@ -634,7 +754,8 @@ pub fn EnergyPage() -> impl IntoView {
     // to the calendar day after the day they end on
     let step_day = move |by: i64| {
         let window = until.get_untracked();
-        let Some(end) = window.timestamp(refreshed_at.get_untracked()) else {
+        let at = latest_at.get_untracked().unwrap_or_default().max(refreshed_at.get_untracked());
+        let Some(end) = window.timestamp(at) else {
             return choose_day(anchor.get_untracked() + by);
         };
         let live = match window { DayEnd::At { live, .. } => live, _ => end };
@@ -663,7 +784,7 @@ pub fn EnergyPage() -> impl IntoView {
         }
         choose_day(today);
     };
-    let end_day = move || match (span.get(), until.get().timestamp(refreshed_at.get())) {
+    let end_day = move || match (span.get(), until.get().timestamp(latest_at.get().unwrap_or_default().max(refreshed_at.get()))) {
         (Span::Day, Some(end)) => zurich::local_day(end),
         (period, _) => bounds(period, anchor.get(), range.get()).1,
     };
@@ -705,6 +826,26 @@ pub fn EnergyPage() -> impl IntoView {
         };
         Some((params.target?, params.minimum, params.maximum, pump))
     }));
+    let pool_forms = move || pools.get().into_iter().filter_map(|(code, pool)| {
+        Some((Consumer::parse(&code)?, pool))
+    }).collect::<Vec<_>>();
+    let pool_key = |(consumer, pool): &(Consumer, catalogue::projection::PoolInputs)| {
+        let internal = pool.control == catalogue::circuit_label::PoolControl::Internal;
+        let readings = [pool.target, pool.flow_target, pool.hysteresis.filter(|_| internal)];
+        (*consumer, internal, readings.map(|value| value.map(f64::to_bits)))
+    };
+    let circuit_forms = move || {
+        let pools = pools.get();
+        baselines.get().into_iter().filter_map(|(code, baseline)| {
+            if pools.contains_key(&code) { return None; }
+            let consumer = Consumer::parse(&code)?;
+            consumer.circuit().filter(|unit| !crate::circuit_preferences::is_pool(*unit))?;
+            Some((consumer, baseline))
+        }).collect::<Vec<_>>()
+    };
+    let circuit_key = |(consumer, baseline): &(Consumer, catalogue::projection::CircuitInputs)| {
+        (*consumer, circuit_temperatures(*baseline).map(|value| value.map(f64::to_bits)))
+    };
     view! {
         <section class="energy-page">
             <div class="page-head">
@@ -713,18 +854,17 @@ pub fn EnergyPage() -> impl IntoView {
             </div>
             {body}
             {move || (hot_water.get().is_some() || !pools.get().is_empty() || !baselines.get().is_empty()).then(|| view! { <h2>{t("energy.simulation")}</h2> })}
-            {move || pools.get().into_iter().filter_map(|(code, pool)| {
-                let consumer = Consumer::parse(&code)?;
-                Some(view! { <PoolSimulation consumer=consumer pool=pool scenario=scenario /> })
-            }).collect_view()}
-            {move || baselines.get().into_iter().filter_map(|(code, baseline)| {
-                if pools.with(|values| values.contains_key(&code)) { return None; }
-                let consumer = Consumer::parse(&code)?;
-                consumer.circuit().filter(|unit| !crate::circuit_preferences::is_pool(*unit))?;
-                Some(view! { <CircuitSimulation consumer=consumer baseline=baseline scenario=scenario /> })
-            }).collect_view()}
+            <For each=pool_forms key=pool_key
+                children={move |(consumer, pool)| view! {
+                    <PoolSimulation consumer=consumer pool=pool scenario=scenario pending=pending_pools writes={writes.with_value(|writes| writes[&consumer])} />
+                }} />
+            <For each=circuit_forms key=circuit_key
+                children={move |(consumer, baseline)| view! {
+                    <CircuitSimulation consumer=consumer baseline=baseline scenario=scenario pending=pending_circuits writes={writes.with_value(|writes| writes[&consumer])} />
+                }} />
             {move || hot_water.get().map(|(baseline, minimum, maximum, pump)| view! {
-                <HotWaterSimulation baseline=baseline minimum=minimum maximum=maximum pump=pump scenario=scenario />
+                <HotWaterSimulation baseline=baseline minimum=minimum maximum=maximum pump=pump scenario=scenario
+                    draft=hot_water_draft writes=hot_water_writes />
             })}
         </section>
     }

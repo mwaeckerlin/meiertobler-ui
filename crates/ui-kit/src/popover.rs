@@ -10,6 +10,23 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::HtmlElement;
 
+use crate::icons::{Icon, icon};
+use crate::text::t;
+
+#[component]
+pub(crate) fn CloseButton(on_close: Callback<()>, #[prop(optional, into)] disabled: Signal<bool>) -> impl IntoView {
+    let button = NodeRef::<html::Button>::new();
+    view! {
+        <button type="button" class="overlay-action" data-panel-close="" node_ref=button
+            aria-label=move || t("ui.popover.close") title=move || t("ui.popover.close") disabled=move || disabled.get()
+            on:click=move |_| {
+                // A pointer press does not focus buttons on every platform.
+                if let Some(button) = button.get_untracked() { let _ = button.focus(); }
+                on_close.run(());
+            }>{icon(Icon::Close)}</button>
+    }
+}
+
 /// The size of the root font in pixels, the unit of every length the popover sets.
 fn rem(window: &web_sys::Window) -> f64 {
     window
@@ -58,8 +75,9 @@ thread_local! {
     static NEXT: Cell<u64> = const { Cell::new(0) };
 }
 
-/// A panel at `anchor`, shown while `open` is true. The user closes it with Escape (`on_dismiss`)
-/// or, where `closable`, by pressing outside the panel. While it opens, the focus moves to the first
+/// A panel at `anchor`, shown while `open` is true. While `closable`, it offers a close button and
+/// dismisses on outside presses. Escape calls `on_dismiss`. Menus and panels with their own close
+/// toolbar set `omit_close`. While it opens, the focus moves to the first
 /// element with the attribute `data-popover-focus`; when it closes with the focus inside, the
 /// focus returns to the anchor.
 #[component]
@@ -71,6 +89,7 @@ pub fn Popover(
     closable: Signal<bool>,
     #[prop(optional)] top_layer: bool,
     #[prop(optional, into)] explicit_dismiss: Signal<bool>,
+    #[prop(optional, into)] omit_close: Signal<bool>,
     children: Children,
 ) -> impl IntoView {
     let panel = NodeRef::<html::Div>::new();
@@ -111,11 +130,13 @@ pub fn Popover(
         }
         if is_open {
             return_focus.set_value(true);
+            let opening_focus = document().active_element();
             // after the panel is shown and before it is painted
             request_animation_frame(move || {
                 if open.try_get_untracked() != Some(true) { return; }
                 place_now();
-                if was_open != Some(true) {
+                // Keep any focus that moved after opening, including keyboard navigation in the panel.
+                if was_open != Some(true) && document().active_element() == opening_focus {
                     let target = panel
                         .try_get_untracked().flatten()
                         .and_then(|p| p.query_selector("[data-popover-focus]").ok().flatten())
@@ -220,7 +241,14 @@ pub fn Popover(
     });
     view! {
         <div class="popover" role="group" node_ref=panel popover=top_layer.then_some("manual") aria-label=move || label.get() hidden=move || !open.get()>
-            <div class="popover-body" node_ref=body>{children()}</div>
+            <div class="popover-body" node_ref=body>
+                <div class="popover-content">{children()}</div>
+                <Show when=move || !omit_close.get()>
+                    <div class="popover-close">
+                        <CloseButton on_close=on_dismiss disabled=Signal::derive(move || !closable.get()) />
+                    </div>
+                </Show>
+            </div>
         </div>
     }
 }

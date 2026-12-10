@@ -22,10 +22,23 @@ test('System stacks its sections at normal width and pairs related sections on u
   const [exports, facts, units, models, catalogue] = await positions()
   expect(facts.x).toBeGreaterThan(exports.right)
   expect(facts.y).toBe(exports.y)
-  expect(models.x).toBeGreaterThan(units.right)
-  expect(models.y).toBe(units.y)
-  expect(catalogue.x).toBe(models.x)
-  expect(catalogue.y).toBeGreaterThanOrEqual(models.bottom)
+  expect(units.x).toBe(exports.x)
+  expect(units.right).toBe(facts.right)
+  expect(models.y).toBeGreaterThanOrEqual(units.bottom)
+  expect(catalogue.x).toBeGreaterThan(models.right)
+  expect(catalogue.y).toBe(models.y)
+  for (const [width, wide] of [[390, false], [1440, true]] as const) {
+    await page.setViewportSize({ width, height: 900 })
+    const active = (await page.getByRole('region', { name: 'In Betrieb', exact: true }).boundingBox())!
+    const inactive = (await page.getByRole('region', { name: 'Nicht in Betrieb', exact: true }).boundingBox())!
+    if (wide) {
+      expect(inactive.y).toBe(active.y)
+      expect(inactive.x).toBeGreaterThan(active.x + active.width)
+    } else {
+      expect(inactive.x).toBe(active.x)
+      expect(inactive.y).toBeGreaterThan(active.y + active.height)
+    }
+  }
 })
 
 test('login help explains local SmartGuard access', async ({ page }) => {
@@ -43,9 +56,11 @@ test('rereading System configuration refreshes the inactive datapoints from the 
     json: missing ? { '1/1/5072': Math.ceil(Date.now() / 1000) } : {}
   }))
   await page.goto(base('live') + '/system')
-  const reload = page.getByRole('button', { name: 'Konfiguration neu lesen' })
+  const reload = page.locator('header.top').getByRole('button', { name: 'Konfiguration neu lesen' })
   const point = page.locator('table.inactive-datapoints tr[data-unit="1/1"][data-datapoint="5072"]')
   await expect(reload).toBeEnabled()
+  await expect(reload.locator('svg')).toBeVisible()
+  await expect(page.locator('.system').getByRole('button', { name: 'Konfiguration neu lesen' })).toHaveCount(0)
   await expect(point).toHaveCount(0)
   missing = true
   await reload.click()
@@ -65,29 +80,20 @@ const pages = [
   { path: '/unit/1002/1', unit: '1002/1', heading: 'OERTLI SI-GEO SQ kompakt' }
 ]
 
-test('F3 every unit page reads the applicable datapoints of the catalogue', async ({ page }) => {
-  for (const value of [
-    { unit: 'controller', id: 2053, value: true },
-    { unit: 'controller', id: 2703, value: 1 },
-    { unit: '1/2', id: 1002, value: 32 },
-    { unit: '1/2', id: 5804, value: true },
-    { unit: '1/3', id: 5804, value: true }
-  ]) await fake('values', 'POST', value)
+test('F3 expert unit pages show every datapoint in the catalogue', async ({ page }) => {
   await loggedIn(page, 'live')
   await chooseLevel(page, 'expert')
   for (const p of pages) {
     await page.goto(`${base('live')}${p.path}`)
     await expect(page.getByRole('heading', { level: 1, name: p.heading, exact: true })).toBeVisible()
     await settled(page)
-    const poolOnly = p.unit === '1/1' ? [5801, 5802, 5803, 5804] : []
-    for (const id of poolOnly) await expect(page.locator(`tr[data-datapoint="${id}"]`)).toHaveCount(0)
-    const applicable = datapointsOf(p.unit) - poolOnly.length
-    // The controller answers 1106 with 416. The request is recorded, but the table has no row for it.
-    await expect(page.locator('tr[data-datapoint]')).toHaveCount(applicable - (p.unit === 'controller' ? 1 : 0))
+    const rows = page.locator('tr[data-datapoint]')
+    await expect(rows).toHaveCount(datapointsOf(p.unit))
     await expect(page.locator('tr[data-datapoint] .message.error')).toHaveCount(0)
     const path = `/42424242/${p.unit === 'controller' ? '' : `${p.unit}/`}datapoints/`
     const read = new Set((await requests()).filter(r => r.method === 'GET' && r.path.includes(path)).map(r => Number(r.path.split('/').at(-1))))
-    expect([...read].filter(id => !poolOnly.includes(id)).length).toBe(applicable)
+    const shown = await rows.evaluateAll(elements => elements.map(row => Number(row.getAttribute('data-datapoint'))))
+    expect(new Set(shown)).toEqual(read)
   }
 })
 
@@ -163,7 +169,17 @@ test('F4 the system page shows identity, versions and the configuration of every
   await expect(page).toHaveURL(/\/unit\/1\/3$/)
   const disabled = page.locator('.device-heading .device-status')
   await expect(disabled).toHaveAttribute('data-state', 'warning')
-  await expect(disabled).toHaveText('Nicht in Betrieb')
+  await expect(disabled).toHaveAttribute('aria-label', 'Nicht in Betrieb')
+  const tip = disabled.locator('.device-status-tip')
+  await expect(tip).toBeHidden()
+  await disabled.hover()
+  await expect(tip).toBeVisible()
+  await page.locator('.device-heading h1').hover()
+  await expect(tip).toBeHidden()
+  await page.locator('.device-heading h1 button').focus()
+  await page.keyboard.press('Tab')
+  await expect(disabled).toBeFocused()
+  await expect(tip).toBeVisible()
   await page.goto(`${base('live')}/system`)
   await page.locator('details.model[data-model="1002"] summary').click()
   await page.locator('details.model[data-model="1002"]').getByRole('link', { name: 'Instanz 2' }).click()

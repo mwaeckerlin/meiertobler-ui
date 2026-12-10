@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { base, card, csrf, fake, loggedIn, overviewReady, postgresSql, reset, resetView } from './stack'
+import { base, card, csrf, fake, loggedIn, overviewReady, postgresSql, reset, resetView, useHttpReadings } from './stack'
 
 const order = (page: Page) => page.locator('.board-cards[data-row="dashboard"] .board-group > .slot').evaluateAll(slots =>
   slots.map(slot => slot.getAttribute('data-card')!))
@@ -8,19 +8,22 @@ const actions = (slot: Locator) => slot.locator('.card-heading')
 test.beforeEach(async () => { await reset() })
 test.afterEach(async ({ page }) => { if (page.url().startsWith(base('postgres'))) await resetView(page, 'postgres') })
 
-test('F22 a building card shows the effective heating target and an external pool shows the flow target', async ({ page }) => {
+test('F22 a building shows its effective heating target and an external pool shows both targets', async ({ page }) => {
   await fake('config', 'POST', { unit: '1/2', config: { enabled: true, label: '60: Pool Anforderung extern' } })
   await fake('values', 'POST', { unit: '1/1', id: 5201, value: 20 })
   await fake('values', 'POST', { unit: '1/1', id: 5203, value: -1 })
   await fake('values', 'POST', { unit: '1/2', id: 5803, value: 45 })
+  await fake('values', 'POST', { unit: '1/2', id: 5801, value: 30 })
   await loggedIn(page, 'postgres')
   const target = card(page, 'circuit:1/1').locator('.metric-pair')
     .filter({ has: page.getByText('Raumtemperatur SOLL Heizen', { exact: true }) })
-  await expect(target.locator('dd')).toHaveText(/19\.0\s*°C/)
+  await expect(target.locator('.metric-value')).toHaveText(/19\.0\s*°C/)
   const pool = card(page, 'circuit:1/2')
   await expect(pool.getByText('Vorlauftemperatur (Vorgabe)', { exact: true })).toBeVisible()
   await expect(pool.getByText('Raumtemperatur SOLL Heizen', { exact: true })).toHaveCount(0)
-  await expect(pool.getByText('Beckentemperatur (Soll)', { exact: true })).toHaveCount(0)
+  const poolTarget = pool.locator('[data-series="1/2/5801"]')
+  await expect(poolTarget.getByText('Beckentemperatur (Soll)', { exact: true })).toBeVisible()
+  await expect(poolTarget.locator('.metric-value')).toHaveText(/30\.0\s*°C/)
 })
 
 test('F28 dashboard readings, dashboard charts and standalone charts share title typography and insets', async ({ page }) => {
@@ -89,7 +92,7 @@ test('F28 readings and charts have one card heading with the same menu and movem
     const panel = slot.locator('.chart-options .popover:not([hidden])')
     commonActions.push(await panel.locator('[data-board-action], [data-chart-table]').evaluateAll(elements =>
       elements.map(el => el.getAttribute('data-board-action') || 'table').sort()))
-    await expect(panel.locator('.popover-close')).toHaveCount(0)
+    await expect(panel.getByRole('button', { name: 'Schliessen', exact: true })).toBeVisible()
     await expect(panel.getByRole('link')).toHaveCount(0)
     await expect(panel.getByRole('button',{name:'Bearbeiten',exact:true})).toBeVisible()
     await expect(panel.locator('[data-chart-table]')).toBeVisible()
@@ -103,7 +106,7 @@ test('F28 readings and charts have one card heading with the same menu and movem
       await expect(table.locator('tbody')).toContainText('Aussentemperatur')
       await expect(table.locator('tbody')).toContainText(/\d[.,]\d\s*°C/)
     }
-    await expect(panel.getByRole('button', { name: 'Schliessen' })).toHaveCount(0)
+    await expect(panel.locator('.chart-table-tools').getByRole('button', { name: 'Schliessen', exact: true })).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(menu).toHaveAttribute('aria-expanded', 'false')
     await menu.click()
@@ -266,6 +269,52 @@ const box = async (item: Locator) => {
 }
 type Point = { x: number, y: number }
 
+test('F28 the first chart uses two free value slots and one free slot shows the illustration', async ({ page }) => {
+  await page.setViewportSize({ width: 1720, height: 1440 })
+  await loggedIn(page, 'postgres')
+  const api = base('postgres') + '/api/view'
+  const headers = { 'x-csrf-token': await csrf(page, base('postgres')) }
+  const previous = await (await page.request.get(api)).json()
+  const values = ['outdoor', 'hot_water', 'cost', 'circuit:1/1', 'circuit:1/2', 'pump:1007/1']
+  const plots = ['chart:outdoor', 'chart:timeline']
+  await expect(card(page, plots[1])).toBeVisible()
+  const known = await order(page)
+  const configure = async (visible: string[]) => {
+    const hidden = [...new Set(['grid', ...known.filter(key => !visible.includes(key)), ...values.filter(key => !visible.includes(key))])]
+    expect((await page.request.post(api, { headers, data: {
+      level: 'standard', layout: { chosen: true, hidden, order: { dashboard: visible } }
+    } })).ok()).toBe(true)
+    await page.reload()
+  }
+  try {
+    await configure([...values, ...plots])
+    const board = page.locator('.board-cards')
+    await expect(board).toHaveAttribute('data-share-row', '')
+    const [last, first, second] = await Promise.all([box(card(page, values[5])), box(card(page, plots[0])), box(card(page, plots[1]))])
+    expect(Math.abs(last.y - first.y)).toBeLessThan(2)
+    expect(first.x).toBeGreaterThan(last.x + last.width)
+    expect(second.y).toBeGreaterThan(first.y + first.height)
+    await card(page, plots[0]).locator('[data-chart-grip]').press('ArrowRight')
+    await expect.poll(() => order(page)).toEqual([...values, ...plots.slice().reverse()])
+
+    await configure([...values.slice(0, 5), ...plots])
+    await expect(board).toHaveAttribute('data-illustration', '')
+    await expect(board).toHaveAttribute('data-share-row', '')
+    const art = page.locator('.board-gap-illustration')
+    await expect(art).toBeVisible()
+    await expect(art).toHaveAttribute('aria-hidden', 'true')
+    const position = await box(art)
+    const plot = await box(card(page, plots[0]))
+    expect(Math.abs(position.y - plot.y)).toBeLessThan(2)
+    expect(position.x).toBeGreaterThan(plot.x + plot.width)
+    await page.setViewportSize({ width: 390, height: 850 })
+    await expect(board).not.toHaveAttribute('data-share-row', '')
+    await expect(art).toBeHidden()
+  } finally {
+    expect((await page.request.post(api, { headers, data: { level: previous.level, layout: previous.layout } })).ok()).toBe(true)
+  }
+})
+
 test('F28 dropping in the free end of a board row inserts after its last card and dropping outside cancels', async ({ page }) => {
   await page.setViewportSize({ width: 1720, height: 1440 })
   await loggedIn(page, 'postgres')
@@ -423,6 +472,7 @@ test('F28 a held reading follows the pointer within its group through a live upd
   const touch = browserName === 'chromium'
   await page.setViewportSize(touch ? { width: 430, height: 1000 } : { width: 1280, height: 1000 })
   await fake('values', 'POST', { unit: 'controller', id: 1115, value: 7.4 })
+  await useHttpReadings(page)
   await loggedIn(page, 'postgres')
   await page.goto(base('postgres') + '/system')
   const first = ['outdoor', 'hot_water', 'cost', 'chart:outdoor']
@@ -539,8 +589,34 @@ test('current measurement rows align values and give status and numbers the same
   const circuit = card(page, 'circuit:1/1')
   const rows = circuit.locator('.reading-rows > .metric-pair')
   await expect.poll(() => rows.locator('dd > .metric-quantity > .metric-number').count()).toBeGreaterThan(1)
-  await expect(rows.filter({ has: page.locator('dt', { hasText: 'Betriebsstatus' }) }).locator('dd')).toBeVisible()
-  await expect(rows.locator('[data-extrema-for="1/1/1001"]')).toContainText(/29[.,]3/)
+  await expect(rows.filter({ has: page.locator('dt', { hasText: 'Betriebsstatus' }) }).locator('.metric-value')).toBeVisible()
+  const range = rows.locator('[data-extrema-for="1/1/1001"]')
+  await expect(range).toContainText(/29[.,]3/)
+  const directions = range.locator('dt')
+  await expect(directions).toHaveText(['↑', '↓'])
+  await expect(directions.nth(0)).toHaveAttribute('aria-label', 'Max.')
+  await expect(directions.nth(1)).toHaveAttribute('aria-label', 'Min.')
+  const placement = await range.evaluate(extrema => {
+    const dl = extrema.querySelector('dl')!
+    const [high, low] = Array.from(dl.children, element => element.getBoundingClientRect())
+    const row = extrema.closest('.metric-pair')!
+    const value = row.querySelector('.metric-value')!
+    const column = extrema.closest<HTMLElement>('.metric-extrema')!
+    const height = row.getBoundingClientRect().height
+    const reserved = column.style.inlineSize
+    column.style.inlineSize = `${column.getBoundingClientRect().width}px`
+    dl.style.display = 'none'
+    const withoutExtrema = row.getBoundingClientRect().height
+    dl.style.removeProperty('display')
+    column.style.inlineSize = reserved
+    return {
+      nextColumn: extrema.getBoundingClientRect().left >= value.getBoundingClientRect().right,
+      stacked: low.top > high.top,
+      equalHalves: high.height > 0 && Math.abs(high.height - low.height) <= 1,
+      sameRowHeight: Math.abs(height - withoutExtrema) <= 1,
+    }
+  })
+  expect(placement).toEqual({ nextColumn: true, stacked: true, equalHalves: true, sameRowHeight: true })
   await expect(rows.filter({ has: page.locator('dt', { hasText: /Raumtemperatur SOLL|Betriebsstatus/ }) }).locator('.temperature-range')).toHaveCount(0)
   const metrics = await circuit.locator('.reading-rows').evaluate(list => Array.from(list.children, item => {
     const value = item.querySelector('dd')!

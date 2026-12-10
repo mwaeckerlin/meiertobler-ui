@@ -1,7 +1,7 @@
-//! Personal preferences save on input. Shared service and tariff settings use one transaction.
+//! Service and tariff settings save on input in one transaction.
 
 use crate::energy::{EnergyEditor, EnergyForm};
-use crate::state::{ErrorBody, Failure, generation, get, is_current, post, t, tf, url};
+use crate::state::{ErrorBody, Failure, generation, get, is_current, post, t, tf};
 use crate::widgets::{ErrorBox, Help};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -9,9 +9,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use ui_kit::editors::FormRow;
-use ui_kit::header::LanguageChoice;
-use ui_kit::text::language;
-use ui_kit::view::{Level, LevelChoice, layout, level, stored};
+use ui_kit::view::{Level, level};
 use wasm_bindgen::JsCast;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -112,16 +110,17 @@ fn RecorderLoginPanel(may_configure: bool) -> impl IntoView {
     view! {
         {move || match answer.get() {
             Some(Ok(a)) if a.active => {
-                let class = if a.login.state == "recording" { "message success" } else { "message warning" };
                 let removable = may_configure && a.login.source.as_deref() == Some("stored") && a.login.user.is_some();
                 let text = login_text(&a.login);
                 view! {
                     <section class="recorder-login" data-recorder-login=a.login.state.clone()>
-                        <h2>{t("operating.recorder_login")}</h2>
-                        <p class=class data-field="recorder-login">{text}</p>
-                        {removable.then(|| view! {
-                            <button type="button" class="reset" disabled=move || busy.get() on:click=clear>{t("recorder.login_clear")}</button>
-                        })}
+                        <h2>{move || t("operating.recorder_login")}</h2>
+                        <div class="recorder-login-status">
+                            <p data-field="recorder-login" role="status">{text}</p>
+                            {removable.then(|| view! {
+                                <button type="button" class="reset" disabled=move || busy.get() on:click=clear>{move || t("recorder.login_clear")}</button>
+                            })}
+                        </div>
                         {move || failure.get().map(|f| view! { <ErrorBox failure=f write_failure=true /> })}
                     </section>
                 }
@@ -278,8 +277,6 @@ fn grouped(mut rest: Vec<OperatingField>) -> Vec<(&'static str, Vec<OperatingFie
     groups.retain(|(_, members)| !members.is_empty());
     groups
 }
-
-const LEVEL_NAME: &str = "level-settings";
 
 /// Marks the controls a refusal names, which other code than this page draws, and focuses the
 /// first; the marks of the save before are removed.
@@ -526,9 +523,7 @@ pub fn OperatingPage() -> impl IntoView {
         }
         wanted
     });
-    // «Einsteiger» shows the language and the level only; a direct request shows every setting
-    // without changing the level: an address with `#<target>` (a help link, the energy page),
-    // `?all` («Alle Einstellungen»), or the button below
+    // In beginner mode a direct request opens the service settings without changing the level.
     let shown_on_request = RwSignal::new(false);
     let requested = move || {
         shown_on_request.get()
@@ -556,7 +551,6 @@ pub fn OperatingPage() -> impl IntoView {
     view! {
         <section class="operating-page">
             <h1>{move || t("operating.title")}</h1>
-            <ViewSettings />
             <crate::circuit_preferences::CircuitPreferences />
             <Show when=move || beginner() && !requested()>
                 <p class="actions">
@@ -589,54 +583,6 @@ pub fn OperatingPage() -> impl IntoView {
                 </form>
             </Show>
         </section>
-    }
-}
-
-/// Personal preferences apply immediately. Shared service settings have their own form.
-#[component]
-fn ViewSettings() -> impl IntoView {
-    let scope = move || match stored() {
-        Some(s) if s.on_server => tf("view.scope_user", &[("user", s.user)]),
-        _ => t("view.scope_browser"),
-    };
-    let chosen_language = Signal::derive(language);
-    let chosen_level = Signal::derive(level);
-    let choose_language = Callback::new(move |code: String| ui_kit::text::set_language(&code));
-    let choose_level = Callback::new(ui_kit::view::set_level);
-    let confirm_reset = RwSignal::new(false);
-    view! {
-        <div class="view-settings">
-            <section aria-labelledby="view-language">
-                <h2 id="view-language">{move || t("ui.nav.language")}</h2>
-                <LanguageChoice name="language-settings" labelled_by="view-language" value=chosen_language on_change=choose_language />
-            </section>
-            <section aria-labelledby="view-level">
-                <h2 id="view-level">{move || t("ui.level.title")}</h2>
-                <LevelChoice name=LEVEL_NAME labelled_by="view-level" value=chosen_level on_change=choose_level />
-                <p>{scope}</p>
-            </section>
-            <Show when=move || level() != Level::Beginner>
-                <section aria-labelledby="view-board">
-                    <h2 id="view-board">{move || t("overview.title")}</h2>
-                    <p class="actions">
-                        <a class="button" href=format!("{}#add", url(""))>{move || t("ui.board.add_tile")}</a>
-                        <button type="button" disabled=move || !layout().changed() on:click=move |_| confirm_reset.set(true)>
-                            {move || t("ui.board.reset")}
-                        </button>
-                    </p>
-                    <Show when=move || confirm_reset.get()>
-                        <p class="confirm" role="alertdialog">
-                            {move || tf("ui.board.reset_question", &[("level", level().name())])}
-                            <button type="button" on:click=move |_| {
-                                confirm_reset.set(false);
-                                ui_kit::view::update_layout(|l| *l = l.reset());
-                            }>{move || t("ui.board.reset_confirm")}</button>
-                            <button type="button" on:click=move |_| confirm_reset.set(false)>{move || t("ui.board.cancel")}</button>
-                        </p>
-                    </Show>
-                </section>
-            </Show>
-        </div>
     }
 }
 

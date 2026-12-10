@@ -174,30 +174,24 @@ async function formColumns (page: Page, panels: string) {
       const label = (r.querySelector(':scope > .form-label') as HTMLElement).getBoundingClientRect()
       const value = (r.querySelector(':scope > .form-value') as HTMLElement).getBoundingClientRect()
       const control = r.querySelector(':scope > .form-value > :is(input, select, label)')?.getBoundingClientRect()
-      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
       return {
         name: r.querySelector('.name')?.textContent ?? '',
-        width: r.getBoundingClientRect().width / rem,
-        valueWidth: value.width / rem,
         labelLeft: Math.round(label.left),
         labelRight: Math.round(label.right),
         labelBottom: Math.round(label.bottom),
         valueLeft: Math.round(value.left),
+        valueRight: Math.round(value.right),
         valueTop: Math.round(value.top),
         controlLeft: control ? Math.round(control.left) : null
       }
     })).filter((rows) => rows.length > 0))
 }
 
-function expectFormColumns (row: Awaited<ReturnType<typeof formColumns>>[number][number], where: string): void {
+function expectStackedSetting (row: Awaited<ReturnType<typeof formColumns>>[number][number], where: string): void {
   const name = `${where}: ${row.name}`
-  if (row.width < 35) {
-    expect(row.valueLeft, `${name}: the stacked control aligns with the label`).toBe(row.labelLeft)
-    expect(row.valueTop, `${name}: the control fits below the label`).toBeGreaterThanOrEqual(row.labelBottom - 1)
-  } else {
-    expect(row.valueLeft, `${name}: the control stands right of the label`).toBeGreaterThanOrEqual(row.labelRight)
-    expect(row.valueWidth, `${name}: the control column fits 20rem`).toBeGreaterThanOrEqual(19.99)
-  }
+  expect(row.valueLeft, `${name}: the control aligns with the label`).toBe(row.labelLeft)
+  expect(row.labelRight, `${name}: the label can use the full width`).toBe(row.valueRight)
+  expect(row.valueTop, `${name}: the control fits below the label`).toBeGreaterThanOrEqual(row.labelBottom - 1)
 }
 
 /** The font sizes of every shown text and control of the content, in rem. */
@@ -222,7 +216,7 @@ async function expectThreeSizes (page: Page, where: string): Promise<void> {
 }
 
 for (const width of [1280, 390]) {
-  test(`F20 F23 the forms of «Einstellungen» set label and value in aligned columns, the unit beside the value, in at most three text sizes at ${width} px`, async ({ page }) => {
+  test(`F20 F23 card-free settings groups stack labels over their controls and keep units beside controls at ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     await loggedIn(page, 'postgres')
     await page.goto(`${base('postgres')}/settings?all`)
@@ -231,7 +225,7 @@ for (const width of [1280, 390]) {
     const form = page.locator('form.settings-form')
     await expect(form.getByRole('button', { name: 'Speichern', exact: true })).toHaveCount(0)
     await expect(form.getByRole('button', { name: 'Abbrechen', exact: true })).toHaveCount(0)
-    for (const group of await page.locator('.view-settings > section, .circuit-preferences fieldset, .operating-group').all()) {
+    for (const group of await page.locator('.circuit-preferences fieldset, .operating-group, #energy fieldset').all()) {
       await expect(group).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
     }
     const panels = await formColumns(page, '.operating-fields, #energy .energy-group, #energy fieldset[data-section]')
@@ -249,7 +243,7 @@ for (const width of [1280, 390]) {
       expect([...new Set(rows.map((r) => r.valueLeft))], `${where}: the values start at one edge`).toHaveLength(1)
       for (const r of rows) {
         if (r.controlLeft !== null) expect(r.controlLeft, `${where}: the control starts its column`).toBe(r.valueLeft)
-        expectFormColumns(r, where)
+        expectStackedSetting(r, where)
       }
     }
     // a long name wraps within its label: the help button stands beside the name, never on a line of its own
@@ -295,21 +289,19 @@ for (const width of [1280, 390]) {
   })
 }
 
-// The widths include rows on either side of the 35rem container breakpoint.
-test('F20 F23 a line of a form stands under its name wherever the column of its control would be narrower than 20rem, at 481, 560, 624, 640 and 800 px', async ({ page }) => {
+test('F20 F23 settings keep labels above controls when independent groups move into columns', async ({ page }) => {
   await loggedIn(page, 'postgres')
-  const layouts = new Set<string>()
-  for (const width of [481, 560, 624, 640, 800]) {
+  for (const width of [481, 560, 624, 640, 800, 3440]) {
     await page.setViewportSize({ width, height: 900 })
     await page.goto(`${base('postgres')}/settings?all`)
     await expect(page.locator('.operating-field[data-setting]').first()).toBeVisible()
     await expect(page.locator('#energy [data-field="assignment/hot_water_rise"] input')).toBeVisible()
     const lines = (await formColumns(page, 'form.settings-form')).flat()
     expect(lines.length, `the lines of the form at ${width} px`).toBeGreaterThan(10)
-    for (const row of lines) {
-      expectFormColumns(row, `${width} px`)
-      layouts.add(row.width < 35 ? 'stacked' : 'side by side')
-    }
+    for (const row of lines) expectStackedSetting(row, `${width} px`)
+    const groups = page.locator('.operating > .operating-group')
+    const [first, next] = await Promise.all([groups.first().boundingBox(), groups.nth(1).boundingBox()])
+    if (width === 3440) expect(next!.x).toBeGreaterThan(first!.x + first!.width)
+    else expect(next!.y).toBeGreaterThan(first!.y + first!.height)
   }
-  expect([...layouts].sort(), 'the rendered rows exercise both layouts').toEqual(['side by side', 'stacked'])
 })

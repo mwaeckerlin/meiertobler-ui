@@ -255,6 +255,30 @@ async fn recorder_samples_the_fake_into_history() {
 }
 
 #[tokio::test]
+async fn scoped_change_metadata_excludes_other_origins_and_datapoints() {
+    let store = Store::connect(&url()).await.expect("database");
+    store.clear().await.unwrap();
+    let (unit, datapoint) = ("1/1", 5201);
+    let physical = ChangeKey { unit: unit.into(), datapoint };
+    let local = ChangeKey { unit: SETTINGS_UNIT.into(), datapoint: 0 };
+    let actor = Actor::device("installer");
+    store.observe_setting(100, unit, datapoint, &json!(20)).await.unwrap();
+    store.observe_setting(160, unit, datapoint, &json!(21)).await.unwrap().unwrap();
+    store.save_settings(180, &dialog_save(&[("HISTORY_MAX_POINTS", Some("900"), "1000", "900")]), &actor).await.unwrap().unwrap();
+
+    assert_eq!(store.change_metadata(Some(Scope::Device)).await.unwrap(), (vec![physical.clone()], vec![Origin::Outside]));
+    assert_eq!(store.change_metadata(Some(Scope::Local)).await.unwrap(), (vec![local.clone()], vec![Origin::Tool]));
+    assert_eq!(store.change_metadata(None).await.unwrap(), (vec![physical.clone(), local], vec![Origin::Outside, Origin::Tool]));
+    let device = ChangeFilter { scope: Some(Scope::Device), ..ChangeFilter::default() };
+    let (entries, total) = store.changes(&device, 0).await.unwrap();
+    assert_eq!(total, 1);
+    assert_eq!(entries[0].origin, Origin::Outside);
+
+    store.record_write(220, unit, datapoint, &json!(22), &json!(22), &actor, WriteOutcome::Confirmed).await.unwrap().unwrap();
+    assert_eq!(store.change_metadata(Some(Scope::Device)).await.unwrap(), (vec![physical], vec![Origin::Outside, Origin::Tool]));
+}
+
+#[tokio::test]
 async fn settings_history_and_change_log() {
     let store = Store::connect(&url()).await.expect("database");
     store.clear().await.unwrap();
@@ -289,8 +313,7 @@ async fn settings_history_and_change_log() {
     let origin = |origin: Origin| ChangeFilter { origin: Some(origin), ..ChangeFilter::default() };
     assert_eq!(store.changes(&origin(Origin::Outside), 0).await.unwrap().0, vec![entries[1].clone()], "only the change from outside");
     assert_eq!(store.changes(&origin(Origin::Tool), 0).await.unwrap().0, vec![entries[0].clone()], "only the write through this tool");
-    assert_eq!(store.change_origins().await.unwrap(), vec![Origin::Outside, Origin::Tool]);
-    assert_eq!(store.change_keys().await.unwrap(), vec![ChangeKey { unit: unit.into(), datapoint: dp }]);
+    assert_eq!(store.change_metadata(None).await.unwrap(), (vec![ChangeKey { unit: unit.into(), datapoint: dp }], vec![Origin::Outside, Origin::Tool]));
     assert_eq!(store.latest_changes(unit).await.unwrap(), vec![tool]);
 
     store.observe_setting(500, "2/1", 3106, &json!(true)).await.unwrap();
@@ -2426,8 +2449,12 @@ async fn one_save_of_the_settings_page_stores_every_part_atomically_and_logs_one
     // the filters keep the local settings apart from the heat pump
     let (_, device) = call(&state, &cookie, &csrf, "GET", "/api/changes?scope=device", None).await;
     assert_eq!(device["total"], 0, "{device}");
+    assert_eq!(device["keys"], json!([]), "{device}");
+    assert_eq!(device["origins"], json!([]), "{device}");
     let (_, local) = call(&state, &cookie, &csrf, "GET", "/api/changes?scope=local&origin=tool", None).await;
     assert_eq!(local["total"], 1, "{local}");
+    assert_eq!(local["keys"], json!([{ "unit": SETTINGS_UNIT, "datapoint": 0 }]), "{local}");
+    assert_eq!(local["origins"], json!(["tool"]), "{local}");
     let (status, body) = call(&state, &cookie, &csrf, "GET", "/api/changes?scope=house", None).await;
     assert_eq!((status, body["code"].as_str()), (StatusCode::BAD_REQUEST, Some("bad_request")), "{body}");
     let (status, _) = call(&state, &cookie, "wrong", "POST", "/api/settings", Some(json!({ "operating": { "HISTORY_MAX_POINTS": "600" } }))).await;

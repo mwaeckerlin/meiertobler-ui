@@ -1,3 +1,20 @@
+- 2026-12-10 **1.0.20**
+    - Keep typed room, pool and hot water temperatures when the cost report refreshes. Sending stays disabled during a pending write. Invalid setpoints stay blocked, and unrelated report changes preserve keyboard focus.
+    - Keep keyboard focus on the selected control when the date picker opens.
+    - Remove the pool temperature-sensor status from cost adjustment.
+    - Fill recording gaps in the 24-hour energy and cost charts from the same Swiss clock hour in nearby recorded days, with preference for the same weekday.
+    - Use open dashboard space for existing charts. Show a transparent heat pump illustration when one reading slot remains.
+    - Align the current values in reading cards. Place the maximum above the minimum in the last column, at the original row height.
+    - Arrange Settings as sections with full-width labels, and show the detected use and pool control in the automatic options.
+    - Show the individual installation parts in the navigation when they fit. Put the unit status next to the title and give datapoint labels more room.
+    - Show the configured pool water target on the overview, including for an externally controlled pool.
+    - Group active and inactive parts separately in System, put the configuration refresh in the header and simplify the export layout.
+    - Refresh readings, tables and current charts from authenticated recorder updates over WebSocket.
+    - Show heating changes directly with their datapoint, previous and new values, and origin. Local settings history remains available through data export.
+    - Compare several readings or states against time or another datapoint. Show building and pool flow temperatures on one outdoor-temperature axis.
+    - Show the energy or cost distribution of the selected period as a pie chart.
+    - Add a common close button to popup panels and place it beside Download in chart tables.
+
 - 2026-12-10 **1.0.19**
     - Reorder the same visible cards with the keyboard or by dragging. Cards that are temporarily unavailable keep their saved position.
     - Hold the overview toolbar at its measured height during a drag so live updates keep the drop target in place.

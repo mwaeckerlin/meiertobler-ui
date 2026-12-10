@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
-import { base, card, cardRows, chooseLanguage, chooseLevel, csrf, fake, loggedIn, openChartMenu, openChartTable, openEditor, overviewReady as cardsReady, reset, resetView, settled } from './stack'
+import { base, card, cardRows, chooseLanguage, chooseLevel, csrf, fake, loggedIn, openChartMenu, openChartTable, openEditor, overviewReady as cardsReady, reset, resetView, settled, useHttpReadings } from './stack'
 import { clippedFindings, contrastFindings, smallestText, tickProblems } from './audit'
 
 test.beforeEach(async () => { await reset() })
@@ -144,6 +144,7 @@ for (const [source, action] of [['grid reading', 'open'], ['grid reading', 'drag
   test(`F30 a ${source} during a chart press at 430 pixels lets the user ${action}`, async ({ page }) => {
     await page.setViewportSize({ width: 430, height: 932 })
     await page.emulateMedia({ colorScheme: 'dark' })
+    if (source !== 'cost report') await useHttpReadings(page)
     if (source === 'grid reading') await fake('status', 'POST', { unit: 'controller', id: 1106 })
     const hourly = (url: URL) => url.pathname === '/api/energy/report' && url.searchParams.has('until')
     const match = (url: URL) => source === 'cost report' ? hourly(url) : url.pathname === `/api/units/controller/datapoints/${source === 'fault' ? 1004 : 1106}`
@@ -283,7 +284,7 @@ test('F6 F3 a state the device names in English reads in the words of the user: 
   await chooseLevel(page, 'expert')
   await page.goto(`${base('live')}/controller`)
   await settled(page)
-  await expect(page.locator('tr[data-datapoint="2703"]')).toHaveCount(0)
+  await expect(page.locator('tr[data-datapoint="2703"] .reading')).toHaveText('Kein Signal')
   await openEditor(page.locator('tr[data-datapoint="2702"]'))
   const options = await page.locator('tr[data-datapoint="2702"] select option').allTextContents()
   expect(options).toContain('Kein Signal')

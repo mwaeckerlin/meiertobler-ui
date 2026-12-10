@@ -2,7 +2,7 @@ import { test, expect, request, type Page } from '@playwright/test'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { base, browserViewKey, chooseLanguage, chooseLevel, csrf, fake, loggedIn, openPage, reset, writeValue } from './stack'
+import { base, browserViewKey, chooseLanguage, chooseLevel, csrf, fake, loggedIn, openPage, reset, useHttpReadings, writeValue } from './stack'
 import { CONFIG_TABLES, LOG_TABLES, SERIES_TABLES, csvRecords, tableRows, unzip } from './archive'
 // @ts-expect-error the stack module is plain JavaScript
 import { compose, stackState, waitFor } from '../stack.mjs'
@@ -102,6 +102,7 @@ async function clickWhileLoading (page: Page, scenario: 'healthy' | 'fault' | 'c
   const enlarged = scenario === 'cancel'
   await page.setViewportSize({ width: enlarged ? 320 : 390, height: 844 })
   await reset()
+  await useHttpReadings(page)
   if (fault) await fake('values', 'POST', { unit: 'controller', id: 1004, value: true })
   let release!: () => void
   const held = new Promise<void>(resolve => { release = resolve })
@@ -198,7 +199,7 @@ test('F34 System spaces its export and equipment panels by the same gutter as th
   const formats = [
     { width: 390, sideBySide: false, choiceRows: 4 },
     { width: 840, sideBySide: false, choiceRows: 2 },
-    { width: 1280, sideBySide: false, choiceRows: 2 },
+    { width: 1280, sideBySide: false, choiceRows: 1 },
     { width: 1720, sideBySide: true, choiceRows: 2 },
     { width: 3440, sideBySide: true, choiceRows: 1 }
   ]
@@ -217,6 +218,8 @@ test('F34 System spaces its export and equipment panels by the same gutter as th
         right: left + main.clientWidth,
         title: bounds(':scope > h1'),
         exportBox: bounds(':scope > .export'),
+        exportTitle: bounds('#export-title'),
+        exportChoices: bounds('.export-choices'),
         facts: bounds(':scope > .system-facts'),
         units: bounds(':scope > .system-units'),
         models: bounds(':scope > .system-models'),
@@ -229,20 +232,22 @@ test('F34 System spaces its export and equipment panels by the same gutter as th
     const edge = exportBox.left - layout.left
     const gaps = [exportBox.top - layout.title.bottom, layout.right - catalogue.right]
     expect(edge, `${width}px: page gutter`).toBeGreaterThan(0)
+    expect(layout.exportTitle.bottom, `${width}px: export title above its choices`).toBeLessThan(layout.exportChoices.top)
     expect(layout.choiceRows, `${width}px: rows of export choices`).toBe(choiceRows)
     for (const [index, panel] of equipment.entries()) {
-      expect(panel.left, `${width}px: device information shares one column`).toBeCloseTo(facts.left)
-      expect(panel.right).toBeCloseTo(facts.right)
-      if (index > 0) gaps.push(panel.top - equipment[index - 1].bottom)
+      expect(panel.left, `${width}px: device information stays inside its region`).toBeGreaterThanOrEqual(facts.left)
+      expect(panel.right).toBeLessThanOrEqual(facts.right)
+      const previous = equipment[index - 1]
+      if (previous) gaps.push(panel.top === previous.top ? panel.left - previous.right : panel.top - previous.bottom)
     }
     if (sideBySide) {
       expect(facts.top).toBeCloseTo(exportBox.top)
-      expect(units.top).toBeCloseTo(models.top)
       expect(units.left).toBeCloseTo(exportBox.left)
-      expect(models.left).toBeCloseTo(facts.left)
+      expect(units.right).toBeCloseTo(facts.right)
+      expect(models.left).toBeCloseTo(exportBox.left)
       expect(catalogue.left).toBeCloseTo(facts.left)
-      expect(catalogue.top - models.bottom).toBeGreaterThanOrEqual(edge - 1)
-      gaps.push(facts.left - exportBox.right, models.left - units.right, units.top - Math.max(exportBox.bottom, facts.bottom))
+      expect(catalogue.top).toBeCloseTo(models.top)
+      gaps.push(facts.left - exportBox.right, catalogue.left - models.right, units.top - Math.max(exportBox.bottom, facts.bottom), models.top - units.bottom)
     } else {
       const panels = [exportBox, facts, units, models, catalogue]
       for (const [index, panel] of panels.entries()) {

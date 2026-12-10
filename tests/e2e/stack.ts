@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { expect, type Locator, type Page } from '@playwright/test'
+import { expect, type BrowserContext, type Locator, type Page } from '@playwright/test'
 // @ts-expect-error the stack module is plain JavaScript
 import { compose, stackState } from '../stack.mjs'
 
@@ -140,6 +140,11 @@ export async function loggedIn (page: Page, variant: Variant): Promise<void> {
   await expect(page.locator('header.top nav a[href$="/unit/1/1"]')).toBeAttached()
 }
 
+/** Keep the HTTP fallback active in cases that hold or fail individual reading requests. */
+export async function useHttpReadings (target: Page | BrowserContext): Promise<void> {
+  await target.routeWebSocket('**/api/live', socket => socket.close())
+}
+
 /** The tab or menu entry of a page; a narrow window opens its menu first. */
 export async function openMenu (page: Page): Promise<void> {
   const button = page.locator('header.top .menu-button')
@@ -155,7 +160,7 @@ export const navigation = (page: Page): Locator => page.locator('header.top nav#
  */
 export async function openPage (page: Page, name: string): Promise<void> {
   const closedMenu = page.locator('header.top .menu-button[aria-expanded="false"]')
-  const closedGroup = page.locator('header.top[data-layout="wide"] nav li.group[data-open="false"]')
+  const closedGroup = page.locator('header.top[data-layout="wide"]:not([data-inline-groups]) nav li.group[data-open="false"]')
     .filter({ has: page.getByRole('link', { name, exact: true, includeHidden: true }) })
     .locator('button.group-toggle')
   // The header can change while Playwright waits to click. Open only the visible control

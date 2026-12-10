@@ -8,6 +8,7 @@ mod energy_summary;
 mod errors;
 mod export;
 mod format;
+mod live;
 mod operating;
 mod overview;
 mod pages;
@@ -91,6 +92,8 @@ fn Navigation() -> impl IntoView {
         };
         relative(&pathname.get()) == relative(&href)
     });
+    let system_page = move || is_current.run(url("system"));
+    let refresh_label = move || t(if system_page() { "system.units_reload" } else { "unit.refresh" });
     // the pages of the level: «Einsteiger» the overview, the room temperature and the costs;
     // «Standard» also the parts, the changes, the errors and the system; «Profi» also the settings
     let nav = Signal::derive(move || {
@@ -129,8 +132,9 @@ fn Navigation() -> impl IntoView {
             on_logout=Callback::new(logout)
         >
             {move || active_refresh.get().map(|refresh| view! {
-                <button type="button" class="refresh-unit" aria-label=move || t("unit.refresh")
-                    title=move || t("unit.refresh") on:click=move |_| refresh.update(|n| *n += 1)>
+                <button type="button" class="refresh-unit" aria-label=refresh_label title=refresh_label
+                    disabled=move || system_page() && state::units_loading()
+                    on:click=move |_| refresh.update(|n| *n += 1)>
                     {ui_kit::icons::icon(Icon::Refresh)}
                 </button>
             })}

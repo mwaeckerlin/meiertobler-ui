@@ -3,7 +3,8 @@
 //!
 //! The header measures the space needed by the one-row `wide` and `compact` layouts. It
 //! remeasures when the window or header changes size, navigation text or the current page
-//! changes, or the user, status, language or display level changes. `wide` shows page links;
+//! changes, or the user, status, language or display level changes. `wide` shows page links,
+//! including the links in each group when their combined width fits. The next candidate keeps groups;
 //! `compact` places them in a panel opened by «Menü» before the brand.
 //! If neither fits, `tight` uses two rows: «Menü» and the brand, then status, running commands
 //! and the account icon. All navigation destinations remain reachable. The account menu shows
@@ -210,8 +211,12 @@ pub fn Header(
         // the row and use the account icon before moving the whole page down a row.
         let alert = matches!(status.get_untracked().state, "warning" | "error");
         let _ = h.remove_attribute("data-account-icon");
+        let _ = h.set_attribute("data-layout", LAYOUTS[0]);
+        let _ = h.set_attribute("data-inline-groups", "");
+        let inline = fits(&h, &parts, &n, &l);
+        if !inline { let _ = h.remove_attribute("data-inline-groups"); }
         let last = LAYOUTS.len() - 1;
-        let wide = LAYOUTS.into_iter().enumerate().find(|(i, layout)| {
+        let wide = inline || LAYOUTS.into_iter().enumerate().find(|(i, layout)| {
             let _ = h.set_attribute("data-layout", layout);
             if *i == last || fits(&h, &parts, &n, &l) {
                 return true;
@@ -225,6 +230,9 @@ pub fn Header(
             }
             false
         }) == Some((0, LAYOUTS[0]));
+        if inline && group.get_untracked().is_some() {
+            group.set(None);
+        }
         // the wide layout shows the pages in the line: no menu is open
         if wide && menu.get_untracked() {
             menu.set(false);
@@ -449,7 +457,8 @@ pub fn Header(
                     {icon(Icon::Account)}
                     <span class="label">{user_text}</span>
                 </button>
-                <Popover anchor=account_button open=account_open.into() on_dismiss=close_account label=account_label closable=Signal::derive(|| true)>
+                <Popover anchor=account_button open=account_open.into() on_dismiss=close_account label=account_label
+                    closable=Signal::derive(|| true) omit_close=Signal::derive(|| true)>
                     <div class="account-panel">
                         <p class="account-name">{icon(Icon::Account)}<span>{user_text}</span></p>
                         <LanguageChoice name="language-menu" compact=true />

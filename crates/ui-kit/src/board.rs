@@ -8,6 +8,7 @@ use crate::text::{t, tf};
 use crate::view::{CardDisplay, Layout, Size, layout, update_layout};
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
 
 #[derive(Clone, Copy)]
 pub struct CardMenu {
@@ -62,6 +63,7 @@ pub struct Card {
     pub name: String,
     pub detail: String,
     pub series: Vec<String>,
+    pub x_series: Option<String>,
     pub size: Size,
     pub view: ViewFn,
     pub symbol: Option<Icon>,
@@ -94,7 +96,7 @@ fn available(mut cards: Vec<Card>, custom: &std::collections::BTreeMap<String, V
         if cards.iter().any(|card| card.key == *key) { continue; }
         cards.push(Card {
             key: key.clone(), row: CUSTOM_ROW, name: t("ui.board.custom"), detail: String::new(),
-            series: series.clone(), size: Size::Medium, symbol: None,
+            series: series.clone(), x_series: None, size: Size::Medium, symbol: None,
             view: ViewFn::from(|| view! { <p class="context">{t("ui.board.custom_pending")}</p> }.into_any()),
         });
     }
@@ -126,6 +128,7 @@ fn forget_chart(layout: &mut Layout, key: &str) {
     layout.titles.remove(key);
     layout.chart_groups.remove(key);
     layout.chart_series.remove(key);
+    layout.chart_x.remove(key);
     layout.series_off.remove(key);
     layout.series_on.remove(key);
     layout.size.remove(key);
@@ -232,7 +235,7 @@ fn DashboardCard(
 ) -> impl IntoView {
     let title_format = use_context::<Callback<String, String>>();
     let key = StoredValue::new(card_key.clone());
-    let plot = Memo::new(move |_| layout().card_display(&key.get_value()) == CardDisplay::History);
+    let plot = Memo::new(move |_| layout().card_display(&key.get_value()).is_chart());
     let anchor = NodeRef::<leptos::html::Button>::new();
     let menu_open = RwSignal::new(false);
     let menu = BoardChartActions { anchor, open: menu_open, options: NodeRef::new(), table: NodeRef::new(), show_table: RwSignal::new(false) };
@@ -266,6 +269,7 @@ fn DashboardCard(
             if open { menu.set_table(false); }
         }),
     };
+    let close_menu = Callback::new(move |()| menu_open.set(false));
     view! {
         <article class="slot dashboard-card" data-card=card_key.clone() data-card-id=card_key.clone()
             data-plot=move || plot.get().then_some("") data-size=move || if plot.get() { "m" } else { "s" }>
@@ -274,8 +278,8 @@ fn DashboardCard(
             <div class="card-body">{move || card.with(|c| c.as_ref().map(|c| c.view.clone())).map(|v| untrack(|| v.run()))}</div>
             <div class="chart-options" data-print-table=move || (menu_open.get() && menu.show_table.get()).then_some("true")>
                 <crate::popover::Popover anchor=anchor open=menu_open.into()
-                    on_dismiss=Callback::new(move |()| menu_open.set(false)) label=Signal::derive(label)
-                    closable=Signal::derive(|| true) top_layer=true>
+                    on_dismiss=close_menu label=Signal::derive(label)
+                    closable=Signal::derive(|| true) top_layer=true omit_close=menu.show_table>
                     <div class="chart-config" hidden=move || menu.show_table.get()>
                         <div node_ref=menu.options></div>
                         <button type="button" class="menu-item" data-chart-table="" on:click=move |_| menu.set_table(true)>{move || t("ui.chart.table")}</button>
@@ -287,12 +291,35 @@ fn DashboardCard(
                         }>{move || t("ui.card.remove")}</button>
                     </div>
                     <div class="table" role="group" data-chart-table-content="" tabindex="-1" aria-label=t("ui.chart.table") hidden=move || !menu.show_table.get()>
-                        {crate::charts::chart_table_tools()}
+                        {crate::charts::chart_table_tools(close_menu)}
                         <div node_ref=menu.table></div>
                     </div>
                 </crate::popover::Popover>
             </div>
         </article>
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct BoardRows {
+    readings: usize,
+    charts: usize,
+    occupied: usize,
+    illustration: bool,
+}
+
+impl BoardRows {
+    fn for_columns(columns: usize, readings: usize, charts: usize) -> Self {
+        let occupied = readings % columns;
+        if occupied == 0 { return Self::default(); }
+        let spaces = columns - occupied;
+        let shared = (spaces / 2).min(charts);
+        Self {
+            readings: readings.div_ceil(columns),
+            charts: if shared > 0 { 1 + (charts - shared).div_ceil(columns / 2) } else { 0 },
+            occupied,
+            illustration: spaces - shared * 2 == 1,
+        }
     }
 }
 
@@ -309,6 +336,7 @@ pub fn Board(
     #[prop(optional, into)] value_series: Signal<Vec<SeriesOption>>,
     #[prop(optional)] title_format: Option<Callback<String, String>>,
     #[prop(optional)] on_preview: Option<Callback<Vec<String>>>,
+    #[prop(optional)] distribution: Option<Callback<String, bool>>,
 ) -> impl IntoView {
     if let Some(format) = title_format { provide_context(format); }
     let dragging = RwSignal::new(false);
@@ -344,7 +372,8 @@ pub fn Board(
         let selected = next.chart_series.get(&key).or_else(|| next.custom.get(&key)).cloned().unwrap_or(card.series);
         let display = next.card_display(&key);
         let daily_extrema = next.card_daily_extrema(&key);
-        edit_chart.set(Some((Some(key), ChartEdit { title, series: selected, display, daily_extrema })));
+        let x = next.chart_x(&key, card.x_series.as_deref());
+        edit_chart.set(Some((Some(key), ChartEdit { title, series: selected, display, daily_extrema, x })));
     });
     let save_series = Callback::new(move |values: ChartEdit| {
         let Some((key, _)) = edit_chart.get_untracked() else { return };
@@ -372,6 +401,8 @@ pub fn Board(
             next.added.push(key.clone());
             key
         };
+        let native_x = cards.with_untracked(|cards| cards.iter().find(|card| card.key == key).and_then(|card| card.x_series.clone()));
+        next.set_chart_x(&key, native_x.as_deref(), values.x);
         next.set_card_display(&key, values.display);
         next.set_card_daily_extrema(&key, values.daily_extrema);
         if let Some(title) = values.title {
@@ -395,8 +426,12 @@ pub fn Board(
     let missing_plots = missing(series);
     let missing_values = missing(value_series);
     let show_card = move |card: &Card, prefs: &Layout| {
+        let display = prefs.card_display(&card.key);
+        if display == CardDisplay::Distribution {
+            return true;
+        }
         let selected = prefs.chart_series.get(&card.key).or_else(|| prefs.custom.get(&card.key)).unwrap_or(&card.series);
-        let history = prefs.card_display(&card.key) == CardDisplay::History;
+        let history = display == CardDisplay::History;
         if prefs.custom.contains_key(&card.key) {
             let choices = if history { series } else { value_series };
             return choices.with(|rows| rows.iter().any(|row| !row.no_reading && !row.inactive && selected.contains(&row.key)));
@@ -415,6 +450,33 @@ pub fn Board(
         let changed = previous.as_ref() != Some(&groups);
         (groups, changed)
     });
+    let board_cards = NodeRef::<leptos::html::Div>::new();
+    let columns = RwSignal::new(1usize);
+    let resize = StoredValue::new_local(None::<(web_sys::ResizeObserver, Closure<dyn FnMut()>)>);
+    Effect::new(move |_| {
+        let Some(element) = board_cards.get() else { return };
+        let measure = move || {
+            let Some(element) = board_cards.try_get_untracked().flatten() else { return };
+            let count = window().get_computed_style(&element).ok().flatten()
+                .and_then(|style| style.get_property_value("--reading-columns").ok())
+                .and_then(|text| text.trim().parse::<usize>().ok()).filter(|count| *count > 0).unwrap_or(1);
+            if columns.try_get_untracked() != Some(count) { let _ = columns.try_set(count); }
+        };
+        measure();
+        let callback = Closure::<dyn FnMut()>::new(measure);
+        if let Ok(observer) = web_sys::ResizeObserver::new(callback.as_ref().unchecked_ref()) {
+            observer.observe(&element);
+            resize.update_value(|watch| {
+                if let Some((previous, _)) = watch.replace((observer, callback)) { previous.disconnect(); }
+            });
+        }
+    });
+    on_cleanup(move || {
+        resize.try_update_value(|watch| {
+            if let Some((observer, _)) = watch.take() { observer.disconnect(); }
+        });
+    });
+    let packed = Memo::new(move |_| groups.with(|[readings, charts]| BoardRows::for_columns(columns.get(), readings.len(), charts.len())));
     let move_chart = Callback::new(move |(from, to, after): (String, String, bool)| {
         if from == to { return; }
         let mut next = read_layout();
@@ -444,6 +506,7 @@ pub fn Board(
                     let card = Signal::derive(move || index.with(|cards| cards.get(&stored_key.get_value()).cloned()));
                     view! { <DashboardCard card_key=key card=card choices=value_series on_move=move_chart on_configure=on_configure on_remove=on_remove /> }
                 } />
+                {(position == 0).then(|| view! { <span class="board-gap-illustration" aria-hidden="true"></span> })}
             </div>
     };
     let tiles = Memo::new(move |_| {
@@ -456,11 +519,20 @@ pub fn Board(
     });
     view! {
         <section class="board" aria-label=move || t("ui.board.label")>
-            <div class="board-cards" data-row="dashboard">{group(0, "values")}{group(1, "history")}</div>
+            <div class="board-cards" data-row="dashboard" node_ref=board_cards
+                data-share-row=move || (packed.get().charts > 0).then_some("")
+                data-illustration=move || packed.get().illustration.then_some("")
+                style:--reading-rows=move || packed.get().readings.to_string()
+                style:--history-rows=move || packed.get().charts.to_string()
+                style:--last-reading-count=move || packed.get().occupied.to_string()>
+                {group(0, "values")}{group(1, "history")}
+            </div>
         </section>
-        {move || edit_chart.get().map(|(key, initial)| view! {
+        {move || edit_chart.get().map(|(key, initial)| {
+            let can_distribute = key.as_ref().is_some_and(|key| distribution.is_some_and(|check| check.run(key.clone())));
+            view! {
             <ChartEditor creating=key.is_none() initial=initial options=series value_options=value_series
-                on_preview=on_preview
+                on_preview=on_preview can_distribute=can_distribute tile_distribution=distribution
                 on_reset=Callback::new(move |()| { edit_chart.set(None); update_layout(|d| *d = d.reset()); })
                 tiles=tiles.into()
                 on_tile_defaults=Callback::new(move |key: String| {
@@ -487,6 +559,7 @@ pub fn Board(
                     focus_add();
                 }
             }) />
+            }
         })}
     }
 }

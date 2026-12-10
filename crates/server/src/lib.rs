@@ -4,6 +4,7 @@ pub use catalogue::energy;
 pub mod energy_api;
 pub mod error;
 pub mod export;
+mod live;
 pub mod metrics;
 pub mod oidc;
 pub mod operating;

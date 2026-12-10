@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::any::AnyPoolOptions;
 use sqlx::{AnyConnection, AnyPool, AssertSqlSafe, Row};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -230,6 +230,15 @@ impl Scope {
             "local" => Some(Scope::Local),
             _ => None,
         }
+    }
+
+    fn sql_condition(self) -> String {
+        let operator = match self {
+            Scope::Local => "IN",
+            Scope::Device => "NOT IN",
+        };
+        let parameters = vec!["?"; Self::LOCAL_UNITS.len()].join(", ");
+        format!("unit {operator} ({parameters})")
     }
 }
 
@@ -1361,12 +1370,9 @@ impl Store {
             values.push(Bound::Number(i64::from(datapoint)));
         }
         if let Some(scope) = filter.scope {
-            let marks = vec!["?"; Scope::LOCAL_UNITS.len()].join(", ");
-            condition.push_str(&match scope {
-                Scope::Local => format!(" AND unit IN ({marks})"),
-                Scope::Device => format!(" AND unit NOT IN ({marks})"),
-            });
-            values.extend(Scope::LOCAL_UNITS.iter().map(|u| Bound::Text((*u).to_owned())));
+            condition.push_str(" AND ");
+            condition.push_str(&scope.sql_condition());
+            values.extend(Scope::LOCAL_UNITS.into_iter().map(|unit| Bound::Text(unit.to_owned())));
         }
         if let Some(origin) = filter.origin {
             condition.push_str(" AND origin = ?");
@@ -1390,23 +1396,22 @@ impl Store {
         Ok((entries, total))
     }
 
-    /// The origins the change log holds entries of, for the filter.
-    pub async fn change_origins(&self) -> Result<Vec<Origin>, StoreError> {
-        let rows = sqlx::query("SELECT DISTINCT origin FROM change_log").fetch_all(&self.pool).await?;
-        let mut origins = rows.iter().map(|r| r.try_get::<String, _>(0)).collect::<Result<Vec<_>, sqlx::Error>>()?;
-        origins.sort();
-        Ok(origins.iter().filter_map(|o| Origin::parse(o)).collect())
-    }
-
-    /// Every part and datapoint the change log holds entries for, for the filters.
-    pub async fn change_keys(&self) -> Result<Vec<ChangeKey>, StoreError> {
-        let rows = sqlx::query("SELECT DISTINCT unit, datapoint FROM change_log").fetch_all(&self.pool).await?;
-        let mut keys = rows
-            .iter()
-            .map(|r| Ok(ChangeKey { unit: r.try_get(0)?, datapoint: u32::try_from(r.try_get::<i64, _>(1)?).unwrap_or_default() }))
-            .collect::<Result<Vec<_>, sqlx::Error>>()?;
-        keys.sort();
-        Ok(keys)
+    /// The datapoints and origins in the requested scope, independent of the other filters.
+    pub async fn change_metadata(&self, scope: Option<Scope>) -> Result<(Vec<ChangeKey>, Vec<Origin>), StoreError> {
+        let condition = scope.map_or_else(String::new, |scope| format!(" WHERE {}", scope.sql_condition()));
+        let mut query = statement!(self, format!("SELECT DISTINCT unit, datapoint, origin FROM change_log{condition}"));
+        if scope.is_some() {
+            for unit in Scope::LOCAL_UNITS {
+                query = query.bind(unit);
+            }
+        }
+        let mut keys = BTreeSet::new();
+        let mut origins = BTreeSet::new();
+        for row in query.fetch_all(&self.pool).await? {
+            keys.insert(ChangeKey { unit: row.try_get(0)?, datapoint: u32::try_from(row.try_get::<i64, _>(1)?).unwrap_or_default() });
+            origins.insert(row.try_get::<String, _>(2)?);
+        }
+        Ok((keys.into_iter().collect(), origins.into_iter().filter_map(|origin| Origin::parse(&origin)).collect()))
     }
 
     /// The newest change of every datapoint of a part, in one query: the key of an entry starts
@@ -1585,6 +1590,7 @@ pub async fn sample(state: &AppState, credentials: &Credentials, serial: u64, se
     let t = unix_now();
     let mut samples = Vec::with_capacity(series.len());
     let mut observed = BTreeMap::new();
+    let mut live = BTreeMap::new();
     for s in series {
         let Some(dp) = catalogue.find(s.unit, s.id) else { continue };
         let observation = match state.device.get_value(credentials, &s.unit.datapoint_path(serial, s.id)).await {
@@ -1592,6 +1598,12 @@ pub async fn sample(state: &AppState, credentials: &Credentials, serial: u64, se
                 let reading = interpret(dp, &raw);
                 if matches!(reading, catalogue::Reading::Invalid { .. }) {
                     state.monitor.invalid_answer();
+                } else if state.store.is_some() {
+                    let shown = match &reading {
+                        catalogue::Reading::Missing { .. } => catalogue::Reading::Missing { raw: serde_json::Value::Null },
+                        reading => reading.clone(),
+                    };
+                    live.insert(s.key(), shown);
                 }
                 Observation::of(&reading)
             }
@@ -1614,6 +1626,7 @@ pub async fn sample(state: &AppState, credentials: &Credentials, serial: u64, se
             return Err(RecorderError::Database { message: error.message });
         }
         state.monitor.written(t);
+        state.live.send_replace(Some(Arc::new(crate::live::Update { serial, at: t, readings: live })));
     }
     Ok(samples.len())
 }

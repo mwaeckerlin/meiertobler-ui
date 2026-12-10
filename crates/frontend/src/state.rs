@@ -8,6 +8,7 @@ use leptos::prelude::*;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// Longest wait for one backend call; the backend queues every device request behind the others.
 const CALL_TIMEOUT_MS: u32 = 120_000;
@@ -119,7 +120,9 @@ pub fn is_current(generation: u64) -> bool {
 
 pub fn set_session(info: Option<SessionInfo>) {
     let changed = SESSION.with(|s| s.with_untracked(|now| now != &info));
+    let connect = changed.then(|| info.as_ref().map(|info| info.csrf.clone())).flatten();
     if changed {
+        crate::live::stop();
         GENERATION.with(|g| g.set(g.get() + 1));
         UNITS.with(|u| u.set(None));
         UNITS_LOADING.with(|loading| loading.set(false));
@@ -135,6 +138,7 @@ pub fn set_session(info: Option<SessionInfo>) {
         read_cache::switch(info.as_ref().and_then(|s| s.cache_scope.as_deref()));
     }
     SESSION.with(|s| s.set(info));
+    if let Some(token) = connect { crate::live::connect(token); }
 }
 
 pub fn login_reason() -> Option<String> {
@@ -620,6 +624,20 @@ pub fn last_known(unit: Unit, id: u32) -> Option<(DatapointAnswer, f64)> {
     KNOWN.with(|k| k.borrow().get(&known_key(unit, id)).cloned())
 }
 
+/// A recorder observation updates the same in-memory reading cache, without extending the
+/// per-user connection status or replacing a newer direct reading or write confirmation.
+pub(crate) fn remember_round(at: i64, readings: &BTreeMap<String, Reading>) {
+    let at = at as f64;
+    KNOWN.with(|known| {
+        let mut known = known.borrow_mut();
+        for (key, reading) in readings {
+            if known.get(key).is_none_or(|(_, previous)| *previous < at) {
+                known.insert(key.clone(), (DatapointAnswer { reading: reading.clone(), raw: Value::Null }, at));
+            }
+        }
+    });
+}
+
 /// Keeps what the device answered last for a datapoint, with the time of that answer.
 fn remember(unit: Unit, id: u32, answer: DatapointAnswer, at: f64, live: bool) {
     KNOWN.with(|k| k.borrow_mut().insert(known_key(unit, id), (answer, at)));
@@ -741,8 +759,6 @@ pub struct WriteAnswer {
 pub struct Change {
     pub unit: String,
     pub datapoint: u32,
-    #[serde(default)]
-    pub setting: Option<String>,
     pub after: Option<f64>,
     pub at: f64,
     pub old: Option<Value>,
@@ -767,23 +783,6 @@ pub struct Change {
     /// The value sent, where the read-back did not confirm it.
     #[serde(default)]
     pub requested: Option<Value>,
-    /// Every setting one save of the settings page changed.
-    #[serde(default)]
-    pub items: Option<Vec<ChangeItem>>,
-}
-
-/// One changed setting of a save: its part (`service`, `energy` or `view`), its name and its old
-/// and new value; for a password only that it changed.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct ChangeItem {
-    pub part: String,
-    pub setting: String,
-    #[serde(default)]
-    pub old: Option<Value>,
-    #[serde(default)]
-    pub new: Option<Value>,
-    #[serde(default)]
-    pub secret: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -809,9 +808,6 @@ pub struct ChangesAnswer {
     /// `tool` and `outside`, as far as the log holds entries of them.
     #[serde(default)]
     pub origins: Vec<String>,
-    /// The parts that hold the settings of this service; every other part is the heat pump.
-    #[serde(default)]
-    pub local_units: Vec<String>,
 }
 
 /// Writes a value. The read-back of the device, also one that differs from the value sent, is the

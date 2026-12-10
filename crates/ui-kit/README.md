@@ -85,8 +85,9 @@ fn App() -> impl IntoView {
         name: "Wasser".to_owned(),
         detail: "Wert".to_owned(),
         series: Vec::new(),
+        x_series: None,
         size: Size::Small,
-        heading: None,
+        symbol: None,
         view: ViewFn::from(|| view! { <p class="value">"27.5 °C"</p> }.into_any()),
     };
     view! {
@@ -178,7 +179,6 @@ Provide these keys in every supported language. The library passes placeholder v
 | `ui.chart.unchanged_states` | `count` | Unchanged in the period: {count} states |
 | `ui.editor.add` | | Add chart |
 | `ui.editor.available` | | Available series |
-| `ui.editor.close` | | Close |
 | `ui.editor.current` | | Current readings |
 | `ui.editor.daily_extrema` | | Daily minimum and maximum |
 | `ui.editor.display` | | Display |
@@ -239,10 +239,12 @@ meiertobler-ui installs every word that has a key `abbr.<word>` in its dictionar
 - `header`: `NavLink { label, href, icon }` with an optional `Icon` shown before the label in compact navigation and in other links that render it; `NavEntry::Link(NavLink)` and `NavEntry::Group { label, icon, links }`; `LAYOUTS` lists the values of `data-layout` in selection order: `wide` shows page links in one row; `compact` replaces them with «Menü» in one row. `Header` measures these candidates on resize and content changes, then falls back to the two-row `tight` layout with an account icon. Every layout shows the full user name in the account menu; `StatusRow { state, text }` with `state` one of `ok`, `info`, `warning`, `error` and `loading`; `StatusGroup { title, rows }`; `Status { state, text, groups, commands, links }`; components `Header { brand, home, nav, is_current, status, user, settings, on_logout }` and `LanguageChoice { name, compact?, labelled_by?, value?, on_change? }`, a labelled native select with each language written in its own language. The compact variant shows the language icon and keeps the translated field name for screen readers. `labelled_by` of `LanguageChoice` and `LevelChoice` names the id of a heading that labels the control instead of its own label or legend; `value` and `on_change` switch on the draft mode (see [Draft mode](#draft-mode)).
 - `charts`: `Line { key, label, short, slot, points, bounds, default_off, confirmed_empty, gaps, explicit_gaps }` with `Line::new(key, label, short, slot, points)`, where `confirmed_empty` records a successful query with no valid sample and `gaps` contains the times at which the recording was interrupted. Set `explicit_gaps` when the source marks all breaks before reducing the number of points. Otherwise the chart also compares each interval with the intervals on either side; `Together { first, second, threshold }`; `unchanged(points, bounds, gaps, from, to)`, whether a series held one value through the chosen period; `pair(a, b)`; `nice_ticks(min, max, count)`; `narrow_window()`; `forget_pointers()`; `properties(values)`; `Segment { from, to, slot, label }`; `TimelineRow { label, segments, readings }`, `readings` the number of readings the segments come from; `Stack { label, slot, values, projected }`, where a projected stack keeps the colour of its `slot` with a light fill and a dashed outline; components `LineChart { title, unit, lines, note?, chart?, together?, facts?, series_open?, band?, selection_key?, range? }`, `range` the period the user chose, `BarChart { title, unit, bars, series }`, `Scatter { title, x_unit, y_unit, points, references, unit?, chart? }`, whose `chart` key keeps «Alle Grenzen zeigen» with the overview, `Timeline { title, rows, from, to, band? }` and `StackedBarChart { title, unit, labels, stacks, decimals, empty, total }`. A `slot` from 1 to 11 selects `--series-<slot>`; 0 selects the reference colour.
 - `multi_chart`: `MultiUnitChart { title, chart, bands, states?, range }` draws a common time span on a separate vertical scale for each unit. `Band { key, unit, lines }` contains the measurements for one scale. Operating states share the time axis with numeric series. The chart menu opens the readings and the state intervals in one dialog.
+- `Scatter` also accepts `series: Vec<ScatterSeries>` and `x_value_unit`. Pass state codes and labels in `x_categories` and in each series' `categories`. Compatible series share a vertical scale.
+- `pie_chart`: `PieChart { chart, title, total_label, unit, decimals, slices, empty }` displays `PieSlice { id, label, slot, amount, share }` in the diagram, legend and table.
 
 Each chart exposes its options at the top right. The legend displays every selected series below the plot. A pointer position or keyboard inspection updates the values for that time. The data table remains available from the menu. The board renders the title, menu and handle for each card. A chart adds its series and data table to that menu. Standalone charts render their own title and measurement controls. Keep each band's drawing key distinct and share the card's `selection_key` for its series switches.
 
-- `board`: `Row { id, title }`; `Card { key, row, name, detail, series, size, view, heading }`; `SeriesOption { key, name, part, part_number, unit, current_value, numeric, search_aliases, no_reading, inactive }`; `CUSTOM_ROW` (`custom`); component `Board { rows, cards, defaults, adding, series?, value_series? }`.
+- `board`: `Row { id, title }`; `Card { key, row, name, detail, series, x_series, size, view, symbol }`; `x_series` is the preset horizontal datapoint. `SeriesOption { key, name, part, part_number, unit, current_value, numeric, search_aliases, no_reading, inactive }`; `CUSTOM_ROW` (`custom`); component `Board { rows, cards, defaults, adding, series?, value_series? }`.
 - `help`: `Block::{Paragraph, List}`; `blocks(text)`; `Inline::{Text, Link { kind, value }}`; `inlines(text)`; trait `HelpLinks { link(kind, value, close) -> Option<AnyView>, text(kind, value) -> Option<String> }`, where `text` returns `None` by default for a token the application does not know, which stays as written; component `Help { name, text, links?, brief?, facts? }`.
 - `popover`: component `Popover { anchor, open, on_dismiss, label, closable, top_layer?, children }`.
 - `editors`: components `NumberField { id, label, draft, unit, on_edit }`, `ChoiceField { id, label, draft, options, on_edit }` and `SwitchField { id, label, checked, text, on_edit }`; `split_unit(label)`, which turns «Preis (Rp./kWh)» into the name «Preis» and the unit «Rp./kWh» and leaves every other label whole; component `FormRow { label, unit?, control?, help?, after?, field?, children }`, one line of a form (see [Forms](#forms)).

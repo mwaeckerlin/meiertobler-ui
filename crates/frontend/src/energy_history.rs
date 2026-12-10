@@ -77,6 +77,7 @@ fn chronology(readings: &[Reading], start: i64, end: i64, raw: bool, codes: &[i6
 struct Timeline {
     entries: Vec<(i64, Observation)>,
     incomplete: bool,
+    window: (i64, i64),
 }
 
 pub(super) fn history_link(label: String, unit: Unit, start: i64, end: i64) -> impl IntoView {
@@ -92,15 +93,23 @@ pub(super) fn CircuitHistory(unit: Unit) -> impl IntoView {
         let query = query.read();
         let bound = |name| query.get(name)?.parse::<i64>().ok().filter(|n| (0..=253402300799).contains(n));
         let now = ui_kit::format::now_seconds() as i64;
-        let (start, end) = bound("from").zip(bound("to")).unwrap_or((now - 86400, now));
+        let selected = bound("from").zip(bound("to"));
+        let (start, end) = selected.unwrap_or((now - 86400, now));
         let end = end.min(now + 1);
         let open = hash.get().trim_start_matches('#') == DETAIL;
-        view! { <PeriodHistory unit=unit start=start end=end open=open /> }
+        view! { <PeriodHistory unit=unit start=start end=end open=open rolling=selected.is_none() /> }
     }
 }
 
 #[component]
-fn PeriodHistory(unit: Unit, start: i64, end: i64, open: bool) -> impl IntoView {
+fn PeriodHistory(unit: Unit, start: i64, end: i64, open: bool, rolling: bool) -> impl IntoView {
+    let window = Memo::new(move |_| {
+        if rolling && let Some(at) = crate::live::round() {
+            let now = ui_kit::format::now_seconds() as i64;
+            if (end..=now).contains(&at) { return (at - zurich::DAY, at); }
+        }
+        (start, end)
+    });
     let date_field = |first: bool| {
         let navigate = leptos_router::hooks::use_navigate();
         let day = |at| zurich::local(at).div_euclid(zurich::DAY);
@@ -116,6 +125,7 @@ fn PeriodHistory(unit: Unit, start: i64, end: i64, open: bool) -> impl IntoView 
                         let Some(selected) = zurich::parse_date(&event_target_value(&ev)) else { return };
                         let now = ui_kit::format::now_seconds() as i64;
                         if selected > day(now) { return; }
+                        let (start, end) = window.get_untracked();
                         let (from, to) = if first {
                             (zurich::midnight(selected), end)
                         } else {
@@ -129,26 +139,28 @@ fn PeriodHistory(unit: Unit, start: i64, end: i64, open: bool) -> impl IntoView 
         }
     };
     let series = Series::new(unit, CIRCUIT_STATE).key();
-    let path = format!("/api/history?series={series}&from={start}&to={end}&whole_intervals=true");
     let key = series.clone();
     let dp = Catalogue::embedded().find(unit, CIRCUIT_STATE).expect("catalogued circuit operating state");
     let result = RwSignal::new(None::<Result<Timeline, Failure>>);
-    let started = RwSignal::new(false);
-    let load = Callback::new(move |()| {
-        if end <= start || started.get_untracked() { return }
-        started.set(true);
-        result.set(None);
-        let path = path.clone();
+    let opened = RwSignal::new(open);
+    let loading = RwSignal::new(false);
+    let requested = RwSignal::new(None);
+    let load = Callback::new(move |(start, end): (i64, i64)| {
+        if end <= start || loading.get_untracked() || requested.get_untracked() == Some((start, end)) { return; }
+        requested.set(Some((start, end)));
+        loading.set(true);
+        let path = format!("/api/history?series={key}&from={start}&to={end}&whole_intervals=true");
         let key = key.clone();
         spawn_local(async move {
             let codes: Vec<_> = dp.options().into_iter().map(|(code, _)| code).collect();
-            let mut timeline = Timeline::default();
+            let mut timeline = Timeline { window: (start, end), ..Default::default() };
             let mut cursor = start;
             loop {
                 let page = match get::<History>(&format!("{path}&state_cursor={cursor}")).await {
                     Ok(page) => page,
                     Err(error) => {
                         let _ = result.try_set(Some(Err(error)));
+                        let _ = loading.try_set(false);
                         return;
                     }
                 };
@@ -163,23 +175,28 @@ fn PeriodHistory(unit: Unit, start: i64, end: i64, open: bool) -> impl IntoView 
                 let Some(next) = page.next else { break };
                 if next <= cursor || next >= end {
                     let _ = result.try_set(Some(Err(Failure::Unreachable("invalid circuit history continuation".to_owned()))));
+                    let _ = loading.try_set(false);
                     return;
                 }
                 cursor = next;
             }
             let _ = result.try_set(Some(Ok(timeline)));
+            let _ = loading.try_set(false);
         });
     });
-    if open { load.run(()); }
+    Effect::new(move |_| {
+        if opened.get() && !loading.get() { load.run(window.get()); }
+    });
     let body = move || {
         if end <= start { return view! { <p>{t("energy.circuit_history_empty")}</p> }.into_any() }
         result.with(|answer| match answer {
             None => view! { <p role="status">{t("value.loading")}</p> }.into_any(),
             Some(Err(error)) => view! {
                 <ErrorBox failure=error.clone() />
-                <button type="button" on:click=move |_| { started.set(false); load.run(()); }>{t("ui.view.retry")}</button>
+                <button type="button" on:click=move |_| { requested.set(None); load.run(window.get_untracked()); }>{t("ui.view.retry")}</button>
             }.into_any(),
             Some(Ok(timeline)) => {
+                let (start, end) = timeline.window;
                 let states = &timeline.entries;
                 if states.iter().all(|(_, state)| *state == Observation::Gap) {
                     return view! { <p data-history-series=series.clone()>{t("energy.circuit_history_empty")}</p> }.into_any();
@@ -208,9 +225,7 @@ fn PeriodHistory(unit: Unit, start: i64, end: i64, open: bool) -> impl IntoView 
     };
     view! {
         <details class="energy-circuit-history" open=open on:toggle=move |ev: web_sys::Event| {
-            if ev.target().and_then(|el| el.dyn_into::<web_sys::HtmlDetailsElement>().ok()).is_some_and(|details| details.open()) {
-                load.run(());
-            }
+            if let Some(details) = ev.target().and_then(|el| el.dyn_into::<web_sys::HtmlDetailsElement>().ok()) { opened.set(details.open()); }
         }>
             <summary id=DETAIL>{t("energy.circuit_history")}</summary>
             <div class="history-dates">{date_field(true)}{date_field(false)}</div>

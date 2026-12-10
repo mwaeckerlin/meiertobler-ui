@@ -43,9 +43,13 @@ mod tests {
 pub fn role(unit: Unit) -> CircuitRole {
     if unit.kind() != UnitKind::Circuit { return CircuitRole::Auto; }
     match preference(unit).role {
-        CircuitRole::Auto => labelled_role(&configured_unit_label(unit).unwrap_or_default()),
+        CircuitRole::Auto => detected_role(unit),
         explicit => explicit,
     }
+}
+
+fn detected_role(unit: Unit) -> CircuitRole {
+    labelled_role(&configured_unit_label(unit).unwrap_or_default())
 }
 
 pub fn name(unit: Unit) -> Option<String> {
@@ -66,9 +70,22 @@ pub fn pool_view(unit: Unit) -> bool {
 }
 
 pub fn pool_control(unit: Unit) -> PoolControl {
-    let chosen = preference(unit).pool_control;
-    if chosen != PoolControl::Auto { return chosen; }
+    match preference(unit).pool_control {
+        PoolControl::Auto => detected_pool_control(unit),
+        explicit => explicit,
+    }
+}
+
+fn detected_pool_control(unit: Unit) -> PoolControl {
     pool_control_label(&configured_unit_label(unit).unwrap_or_default())
+}
+
+fn automatic_label(detected: Option<&str>) -> String {
+    let automatic = t("circuit.auto");
+    match detected {
+        Some(key) => format!("{automatic} · {}", t(key)),
+        None => automatic,
+    }
 }
 
 pub fn temperature_control(unit: Unit) -> bool {
@@ -148,6 +165,16 @@ fn UnitName(unit: Unit) -> impl IntoView {
 }
 
 fn preferences_for(unit: Unit) -> impl IntoView {
+    let automatic_role = move || automatic_label(match detected_role(unit) {
+        CircuitRole::Building => Some("circuit.building"),
+        CircuitRole::Pool => Some("circuit.pool"),
+        CircuitRole::Auto => None,
+    });
+    let automatic_control = move || automatic_label(match detected_pool_control(unit) {
+        PoolControl::External => Some("circuit.external"),
+        PoolControl::Internal => Some("circuit.internal"),
+        PoolControl::Auto => None,
+    });
     view! {
         <fieldset data-circuit-preference=(unit.kind() == UnitKind::Circuit).then(|| unit.key())>
             <legend>{move || {
@@ -157,18 +184,18 @@ fn preferences_for(unit: Unit) -> impl IntoView {
                     None => device,
                 }
             }}</legend>
-            <label>{t("circuit.name")}<UnitName unit=unit /></label>
+            <label>{move || t("circuit.name")}<UnitName unit=unit /></label>
             {(unit.kind() == UnitKind::Circuit).then(|| view! {
-                <label>{t("circuit.use")}<select name="circuit-role" prop:value=move || match preference(unit).role { CircuitRole::Auto => "auto", CircuitRole::Building => "building", CircuitRole::Pool => "pool" }
+                <label>{move || t("circuit.use")}<select name="circuit-role" prop:value=move || match preference(unit).role { CircuitRole::Auto => "auto", CircuitRole::Building => "building", CircuitRole::Pool => "pool" }
                     on:change=move |ev| {
                         let role = match event_target_value(&ev).as_str() {
                             "building" => CircuitRole::Building, "pool" => CircuitRole::Pool, _ => CircuitRole::Auto,
                         };
                         change(unit, |p| p.role = role);
                     }>
-                    <option value="auto">{t("circuit.auto")}</option>
-                    <option value="building">{t("circuit.building")}</option>
-                    <option value="pool">{t("circuit.pool")}</option>
+                    <option value="auto">{automatic_role}</option>
+                    <option value="building">{move || t("circuit.building")}</option>
+                    <option value="pool">{move || t("circuit.pool")}</option>
                 </select></label>
                 <Show when=move || is_pool(unit)>
                     <label>{move || t("circuit.pool_control")}<select name="pool-control"
@@ -179,7 +206,7 @@ fn preferences_for(unit: Unit) -> impl IntoView {
                             };
                             change(unit, |p| p.pool_control = mode);
                         }>
-                        <option value="auto">{move || t("circuit.auto")}</option>
+                        <option value="auto">{automatic_control}</option>
                         <option value="external">{move || t("circuit.external")}</option>
                         <option value="internal">{move || t("circuit.internal")}</option>
                     </select></label>

@@ -307,9 +307,7 @@ pub fn ExportPanel(database: Signal<Option<bool>>) -> impl IntoView {
     });
     view! {
         <section class="export" aria-labelledby="export-title">
-            <div class="export-intro">
-                <h2 id="export-title">{move || t("system.export.title")}</h2>
-            </div>
+            <h2 id="export-title">{move || t("system.export.title")}</h2>
             <div class="export-form">
                 <div class="export-choices">
                     <fieldset class="choices" aria-labelledby="export-title" disabled=move || monitor.busy.get()>

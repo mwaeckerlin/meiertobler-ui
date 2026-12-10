@@ -594,14 +594,14 @@ test('F28 without a database a refused automatic browser save keeps the edited b
 // F20 F29 the settings at «Einsteiger»
 
 // the groups of the settings dialog need its database: on PostgreSQL
-test('F20 F29 at «Einsteiger» the settings show language and level with «Alle Einstellungen»; the address of a group and the account menu show every group at once, and the level stays', async ({ page }) => {
+test('F20 F29 at «Einsteiger» the settings show equipment first and reveal all sections on request without changing the level', async ({ page }) => {
   await loggedIn(page, 'postgres')
   await pickLevel(page, 'beginner')
   await expect.poll(async () => (await storedView(page, 'postgres')).level).toBe('beginner')
   await page.goto(`${base('postgres')}/settings`)
   const showAll = page.locator('[data-action="show-all-settings"]')
   await expect(showAll).toHaveText('Alle Einstellungen')
-  await expect(page.locator('section.operating-page h2')).toHaveText(['Sprache', 'Darstellung', 'Anlagenteile'])
+  await expect(page.locator('section.operating-page h2')).toHaveText(['Anlagenteile'])
   await expect(page.locator('.operating-field[data-setting]')).toHaveCount(0)
   await expect(page.locator('#energy')).toHaveCount(0)
   await showAll.click()
@@ -610,7 +610,8 @@ test('F20 F29 at «Einsteiger» the settings show language and level with «Alle
   await expect(page.locator('#energy').getByRole('heading', { level: 2, name: 'Energiekosten' })).toBeVisible()
   await expect(showAll).toHaveCount(0)
   await expect(accountButton(page)).toHaveText('installer · Einsteiger')
-  await expect(page.locator('input[name="level-settings"][value="beginner"]')).toBeChecked()
+  await expect((await accountMenu(page)).locator('input[name="level-menu"][value="beginner"]')).toBeChecked()
+  await closeAccountMenu(page)
   // the address of the group of the energy costs, loaded anew, shows it at once, in view and with its heading focused
   await page.goto('about:blank')
   await page.goto(`${base('postgres')}/settings#energy`)
@@ -663,23 +664,23 @@ test('F20 F29 at «Einsteiger» the settings show language and level with «Alle
 })
 
 // without a database the dialog is off: «Alle Einstellungen» shows its explanation instead of the groups
-test('F20 F29 without a database «Alle Einstellungen» at «Einsteiger» shows why the settings dialog is off, the energy costs and the personal choices, and the level stays', async ({ page }) => {
+test('F20 F29 without a database «Alle Einstellungen» at «Einsteiger» shows why service settings are off and keeps personal choices in the account', async ({ page }) => {
   await loggedIn(page, 'live')
   await pickLevel(page, 'beginner')
   await page.goto(`${base('live')}/settings`)
   const showAll = page.locator('[data-action="show-all-settings"]')
-  await expect(page.locator('section.operating-page h2')).toHaveText(['Sprache', 'Darstellung', 'Anlagenteile'])
-  await expect(page.locator('.view-settings section').filter({ has: page.getByRole('heading', { level: 2, name: 'Darstellung' }) }).locator('p')).toHaveText(german['view.scope_browser'])
+  await expect(page.locator('section.operating-page h2')).toHaveText(['Anlagenteile'])
   await showAll.click()
   await expect(page.locator('p[data-operating="off"][data-reason="no_database"]')).toHaveText(german['operating.off_no_database'])
   await expect(page.locator('section.operating-group')).toHaveCount(0)
   await expect(page.locator('.operating-field[data-setting]')).toHaveCount(0)
   await expect(page.locator('#energy').getByRole('heading', { level: 2, name: 'Energiekosten' })).toBeVisible()
   await expect(showAll).toHaveCount(0)
-  await expect(page.locator('.view-settings h2')).toHaveText(['Sprache', 'Darstellung'])
-  await expect(page.locator('input[name="level-settings"][value="beginner"]')).toBeChecked()
-  await expect(page.locator('.view-settings select[name="language-settings"]')).toHaveValue('de')
+  await expect(page.locator('.operating-page select[name^="language-"], .operating-page input[name^="level-"]')).toHaveCount(0)
   await expect(accountButton(page)).toHaveText('installer · Einsteiger')
+  const account = await accountMenu(page)
+  await expect(account.locator('input[name="level-menu"][value="beginner"]')).toBeChecked()
+  await expect(account.locator('select[name="language-menu"]')).toHaveValue('de')
 })
 
 test('F20 F30 a changed «Temperaturfühler zusammenfassen bis» applies to the hot water chart on the way back to the overview, without a reload or a new sign-in', async ({ page }) => {

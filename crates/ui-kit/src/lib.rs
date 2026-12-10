@@ -17,6 +17,7 @@ pub mod header;
 pub mod help;
 pub mod icons;
 pub mod multi_chart;
+pub mod pie_chart;
 pub mod popover;
 pub mod text;
 pub mod view;
@@ -50,6 +51,7 @@ pub const KEYS: &[&str] = &[
     "ui.chart.below",
     "ui.chart.day",
     "ui.chart.legend",
+    "ui.chart.mixed_amounts",
     "ui.chart.horizontal_axis",
     "ui.chart.vertical_axis",
     "ui.chart.options",
@@ -59,6 +61,7 @@ pub const KEYS: &[&str] = &[
     "ui.chart.period_totals",
     "ui.chart.select_series",
     "ui.chart.series",
+    "ui.chart.share",
     "ui.chart.show_references",
     "ui.chart.show_single",
     "ui.chart.table",
@@ -69,7 +72,6 @@ pub const KEYS: &[&str] = &[
     "ui.chart.unchanged_states",
     "ui.editor.add",
     "ui.editor.available",
-    "ui.editor.close",
     "ui.editor.group_readings",
     "ui.editor.no_results",
     "ui.editor.no_selection",
@@ -80,8 +82,11 @@ pub const KEYS: &[&str] = &[
     "ui.editor.current",
     "ui.editor.daily_extrema",
     "ui.editor.display",
+    "ui.editor.distribution",
     "ui.editor.history",
     "ui.editor.unavailable",
+    "ui.editor.x_axis",
+    "ui.editor.x_time",
     "ui.help.more",
     "ui.level.beginner",
     "ui.level.beginner_text",
@@ -124,11 +129,13 @@ mod tests {
         ("chart_editor.rs", include_str!("chart_editor.rs")),
         ("multi_chart.rs", include_str!("multi_chart.rs")),
         ("charts.rs", include_str!("charts.rs")),
+        ("charts/scatter.rs", include_str!("charts/scatter.rs")),
         ("editors.rs", include_str!("editors.rs")),
         ("format.rs", include_str!("format.rs")),
         ("header.rs", include_str!("header.rs")),
         ("help.rs", include_str!("help.rs")),
         ("icons.rs", include_str!("icons.rs")),
+        ("pie_chart.rs", include_str!("pie_chart.rs")),
         ("popover.rs", include_str!("popover.rs")),
         ("text.rs", include_str!("text.rs")),
         ("view.rs", include_str!("view.rs")),

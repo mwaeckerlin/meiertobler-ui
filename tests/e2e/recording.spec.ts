@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
-import { base, loggedIn, reset, username } from './stack'
+import { base, csrf, fake, loggedIn, reset, username } from './stack'
 // @ts-expect-error the stack module is plain JavaScript
 import { compose, stackState, waitFor } from '../stack.mjs'
 
@@ -84,6 +84,66 @@ test('F8 a failed history answer is no observation of zero samples', () => {
   expect(() => samplesOf(200, { active: true, series: { [SERIES]: [{ v: 1 }] } })).toThrow(/no time/)
   expect(samplesOf(200, { active: true, resolution: 'raw', series: { [SERIES]: [] } })).toEqual([])
   expect(samplesOf(200, { active: true, resolution: 'raw', series: { [SERIES]: [{ t: 5, v: 1 }, { t: 8, v: null }] } })).toEqual([5, 8])
+})
+
+test('F8 a recorder update reaches the overview and the controller table without a new device read', async ({ page }) => {
+  await reset()
+  const frames: number[] = []
+  page.on('websocket', socket => {
+    if (!socket.url().endsWith('/api/live')) return
+    socket.on('framereceived', ({ payload }) => {
+      if (typeof payload !== 'string') return
+      const data = JSON.parse(payload)
+      const value = data.readings?.[SERIES]?.value
+      if (typeof value === 'number') frames.push(value)
+    })
+  })
+  await loggedIn(page, 'postgres')
+  const root = base('postgres')
+  const origin = new URL(root).origin
+  const token = await csrf(page, root)
+  const upgrade = {
+    connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-version': '13',
+    'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ=='
+  }
+  for (const [requestOrigin, protocol] of [['http://other.example', `smartguard-live, ${token}`], [origin, 'smartguard-live, invalid']]) {
+    const refused = await page.request.get(`${root}/api/live`, { headers: {
+      ...upgrade, origin: requestOrigin, 'sec-websocket-protocol': protocol
+    } })
+    expect(refused.status()).toBe(403)
+  }
+  const controller = await page.context().newPage()
+  try {
+    const reads = [page, controller].map(tab => {
+      const requests: string[] = []
+      tab.on('request', request => {
+        if (request.url().endsWith('/api/units/controller/datapoints/1115')) requests.push(request.url())
+      })
+      return requests
+    })
+    await controller.goto(`${root}/controller`)
+    const value = controller.locator('#dp-1115 .reading')
+    const card = page.locator('.slot[data-card="outdoor"] .reading-feature > .value')
+    await expect(value).toBeVisible()
+    await expect(card).toBeVisible()
+    await expect.poll(() => frames.length).toBeGreaterThan(0)
+    await expect.poll(() => reads[1].length).toBe(1)
+    const previousReads = reads.map(requests => requests.length)
+    const history = page.waitForResponse(async response => {
+      if (!response.ok() || !new URL(response.url()).pathname.endsWith('/api/history')) return false
+      const body = await response.json()
+      return body.series?.[SERIES]?.some((point: { v: number }) => point.v === 17.1) ?? false
+    })
+    await fake('values', 'POST', { unit: 'controller', id: 1115, value: 17.1 })
+    await expect.poll(() => frames).toContain(17.1)
+    await expect(value).toContainText('17.1')
+    await expect(card).toContainText('17.1')
+    await history
+    expect(reads.map(requests => requests.length)).toEqual(previousReads)
+  } finally {
+    await controller.close()
+    await reset()
+  }
 })
 
 // app-recording has no variable for the recorder's login and a database of its own

@@ -139,7 +139,7 @@ fn group_of(dp: &Datapoint) -> &'static str {
 }
 
 #[component]
-fn DeviceStatus(config: Option<UnitConfig>, failure: Option<Failure>, #[prop(optional)] loading: bool) -> impl IntoView {
+fn DeviceStatus(config: Option<UnitConfig>, failure: Option<Failure>, #[prop(optional)] loading: bool, #[prop(optional)] indicator: bool) -> impl IntoView {
     move || {
         let (state, label) = match (&config, &failure) {
             (Some(c), _) if c.enabled => ("success", t("unit.enabled")),
@@ -149,7 +149,16 @@ fn DeviceStatus(config: Option<UnitConfig>, failure: Option<Failure>, #[prop(opt
             _ if loading => ("loading", t("unit.config_loading")),
             _ => ("quiet", t("value.unknown")),
         };
-        view! { <span class="device-status dot" data-state=state>{label}</span> }
+        if indicator {
+            let accessible_label = label.clone();
+            view! {
+                <span class="device-status device-indicator dot" data-state=state role="img" tabindex="0" aria-label=accessible_label>
+                    <span class="device-status-tip" aria-hidden="true">{label}</span>
+                </span>
+            }.into_any()
+        } else {
+            view! { <span class="device-status dot" data-state=state>{label}</span> }.into_any()
+        }
     }
 }
 
@@ -203,7 +212,9 @@ pub fn UnitView(unit: Unit) -> impl IntoView {
             }
             let visible = Memo::new(move |_| {
                 let requested = hash.get().trim_start_matches("#dp-").parse::<u32>().ok();
-                datapoints.iter().copied().filter(|dp| requested == Some(dp.id)
+                let expert = ui_kit::view::level() == ui_kit::view::Level::Expert;
+                datapoints.iter().copied().filter(|dp| expert || requested == Some(dp.id)
+                    || (dp.id == 5801 && crate::circuit_preferences::is_pool(unit))
                     || crate::circuit_preferences::visible(unit, dp.id)).collect::<Vec<_>>()
             });
             let heading = format!("{}-{}", unit.key().replace('/', "-"), group.replace('.', "-"));
@@ -237,31 +248,30 @@ pub fn UnitView(unit: Unit) -> impl IntoView {
         })
         .collect_view();
     let status = move || match config.get() {
-        None => view! { <DeviceStatus config=None failure=None loading=true /> }.into_any(),
+        None => view! { <DeviceStatus config=None failure=None loading=true indicator=true /> }.into_any(),
+        Some(Err(failure)) => view! { <DeviceStatus config=None failure=Some(failure) indicator=true /> }.into_any(),
+        Some(Ok(config)) => view! { <DeviceStatus config=Some(config) failure=None indicator=true /> }.into_any(),
+    };
+    let detail = move || match config.get() {
         Some(Err(failure)) => {
             let detail = failure.detail();
             let show_details = !detail.is_empty() && !(failure.is_connection_loss() && crate::state::offline_target().is_some());
-            view! {
-                <DeviceStatus config=None failure=Some(failure) />
-                {show_details.then(|| view! { <details><summary>{move || t("error.details")}</summary><p class="detail">{detail}</p></details> })}
-            }.into_any()
+            show_details.then(|| view! { <details><summary>{move || t("error.details")}</summary><p class="detail">{detail}</p></details> }).into_any()
         }
-        Some(Ok(c)) => {
-            view! {
-                <DeviceStatus config=Some(c) failure=None />
-                {read_time(&format!("{}/config", unit_path(unit)))}
-            }
-            .into_any()
-        }
+        Some(Ok(_)) => read_time(&format!("{}/config", unit_path(unit))).into_any(),
+        None => ().into_any(),
     };
     view! {
         <section class="unit" data-unit=unit.key()>
             <header class="device-heading">
                 <div class="device-identity">
-                    <crate::circuit_preferences::UnitHeading unit=unit />
+                    <div class="device-name">
+                        <crate::circuit_preferences::UnitHeading unit=unit />
+                        <span class="device-operation" role="status">{status}</span>
+                    </div>
                     {move || crate::format::unit_designation(unit, &unit_name(unit)).map(|kind| view! { <small class="unit-designation">{kind}</small> })}
+                    {detail}
                 </div>
-                <div class="device-operation" role="status">{status}</div>
             </header>
             <div class="unit-groups">{tables}</div>
             {(unit.kind() == catalogue::UnitKind::Circuit).then(|| view! { <crate::energy_history::CircuitHistory unit=unit /> })}
@@ -440,6 +450,7 @@ fn OperatingNotice() -> impl IntoView {
 
 #[component]
 pub fn SystemPage() -> impl IntoView {
+    let refresh = crate::page_refresh();
     let recorded = RwSignal::new(std::collections::BTreeMap::<String, i64>::new());
     let inventory_error = RwSignal::new(None::<Failure>);
     let inventory_request = RwSignal::new(0u32);
@@ -457,6 +468,12 @@ pub fn SystemPage() -> impl IntoView {
     };
     load_inactive();
     on_connection_restored(load_inactive);
+    Effect::new(move |_| {
+        if refresh.get() != 0 {
+            load_units(true);
+            load_inactive();
+        }
+    });
     let recorder = RwSignal::new(None::<Result<RecorderInfo, Failure>>);
     let load = move || spawn_local(async move {
         let result = get::<RecorderInfo>("/api/recorder").await;
@@ -562,14 +579,22 @@ pub fn SystemPage() -> impl IntoView {
                     </thead>
                 }
             };
+            let enabled = (!enabled.is_empty()).then(|| view! { <div class="scroll"><table class="units enabled">{header()}<tbody>{enabled}</tbody></table></div> });
+            let disabled = (!disabled.is_empty()).then(|| view! { <div class="scroll"><table class="units disabled">{header()}<tbody>{disabled}</tbody></table></div> });
             view! {
                 <p data-heat-pump=discovery.heat_pump.map(|s| s.to_string()).unwrap_or_default()>{heat_pump}</p>
-                <h3>{t("system.enabled_units")}</h3>
-                <div class="scroll"><table class="units enabled">{header()}<tbody>{enabled}</tbody></table></div>
-                <h3>{t("system.disabled_units")}</h3>
-                <div class="scroll"><table class="units disabled">{header()}<tbody>{disabled}</tbody></table></div>
-                {inactive_points}
-                {move || inventory_error.get().map(|failure| view! { <ErrorBox failure=failure /> })}
+                <div class="system-unit-groups">
+                    <section class="system-unit-group" aria-labelledby="system-enabled">
+                        <h3 id="system-enabled">{t("system.enabled_units")}</h3>
+                        {enabled}
+                    </section>
+                    <section class="system-unit-group" aria-labelledby="system-disabled">
+                        <h3 id="system-disabled">{t("system.disabled_units")}</h3>
+                        {disabled}
+                        {inactive_points}
+                        {move || inventory_error.get().map(|failure| view! { <ErrorBox failure=failure /> })}
+                    </section>
+                </div>
             }
             .into_any()
         }
@@ -602,8 +627,6 @@ pub fn SystemPage() -> impl IntoView {
             </div>
             <section class="system-units">
                 <h2>{move || t("system.units")}</h2>
-                <button type="button" class="refresh" disabled=crate::state::units_loading
-                    on:click=move |_| { load_units(true); load_inactive(); }>{move || t("system.units_reload")}</button>
                 {move || read_time("/api/units")}
                 {unit_list}
             </section>

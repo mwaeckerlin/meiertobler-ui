@@ -33,6 +33,7 @@ struct Drag {
     scroll_area: Option<HtmlElement>,
     page: Option<HtmlElement>,
     page_height: Option<i32>,
+    shared_rows: bool,
     row_grids: Vec<(HtmlElement, i32)>,
     pointer: i32,
     point: (i32, i32),
@@ -46,6 +47,24 @@ struct Drag {
 
 fn window_scroll() -> (f64, f64) {
     (window().scroll_x().unwrap_or_default(), window().scroll_y().unwrap_or_default())
+}
+
+fn shared_parent(scope: Scope, grid: &HtmlElement) -> Option<HtmlElement> {
+    if scope != Scope::Board { return None; }
+    grid.parent_element().filter(|board| board.has_attribute("data-share-row"))
+        .and_then(|board| board.dyn_into().ok())
+}
+
+fn row_grids(scope: Scope, grid: &HtmlElement, shared: Option<HtmlElement>) -> Vec<(HtmlElement, i32)> {
+    if let Some(board) = shared { return vec![(board, -1)]; }
+    let mut grids = vec![(grid.clone(), -1)];
+    if scope == Scope::Board
+        && let Some(sibling) = grid.previous_element_sibling().or_else(|| grid.next_element_sibling())
+        && sibling.matches(".board-group:not([hidden])").unwrap_or(false)
+        && let Ok(other) = sibling.dyn_into::<HtmlElement>() {
+        grids.push((other, -1));
+    }
+    grids
 }
 
 impl Drag {
@@ -88,6 +107,14 @@ impl Drag {
     }
 
     fn hold_rows(&mut self) {
+        let shared = shared_parent(self.scope, &self.grid);
+        if shared.is_some() != self.shared_rows {
+            for (grid, _) in &self.row_grids {
+                let _ = grid.style().remove_property("--board-drag-rows");
+            }
+            self.shared_rows = shared.is_some();
+            self.row_grids = row_grids(self.scope, &self.grid, shared);
+        }
         for (grid, previous_width) in &mut self.row_grids {
             let width = grid.client_width();
             if *previous_width == width { continue; }
@@ -132,10 +159,12 @@ impl Drag {
         if !self.inside(self.point) { return None; }
         let (x, y) = self.point;
         let hit = document().element_from_point(x as f32, y as f32)?;
-        if !self.grid.contains(Some(&hit)) { return None; }
         if let Some(slot) = hit.closest(self.scope.selector()).ok()? {
-            return (!self.slot.is_same_node(Some(&slot))).then_some((slot, false));
+            return (self.grid.contains(Some(&slot)) && !self.slot.is_same_node(Some(&slot))).then_some((slot, false));
         }
+        let shared = self.scope == Scope::Board && self.grid.parent_element().is_some_and(|board|
+            board.has_attribute("data-share-row") && board.contains(Some(&hit)));
+        if !self.grid.contains(Some(&hit)) && !shared { return None; }
         // In the gutter, use the nearest card within one handle-width.
         let radius = self.slot.query_selector("[data-chart-grip]").ok()??.get_bounding_client_rect().width();
         let slots = self.grid.query_selector_all(self.scope.selector()).ok()?;
@@ -309,16 +338,11 @@ pub(crate) fn ChartGrip(key: String, #[prop(into)] label: Signal<String>, on_mov
                 .filter(|area| area.scroll_height() > area.client_height())
                 .or_else(|| grid.closest("dialog").ok().flatten().and_then(|element| element.dyn_into::<HtmlElement>().ok()))
         } else { board_scroll_area };
-        let mut row_grids = vec![(grid.clone(), -1)];
-        // A change in the readings grid can move every row in the history grid.
-        if scope == Scope::Board
-            && let Some(sibling) = grid.previous_element_sibling().or_else(|| grid.next_element_sibling())
-            && sibling.matches(".board-group:not([hidden])").unwrap_or(false)
-            && let Ok(other) = sibling.dyn_into::<HtmlElement>() {
-            row_grids.push((other, -1));
-        }
+        let shared = shared_parent(scope, &grid);
+        let shared_rows = shared.is_some();
+        let row_grids = row_grids(scope, &grid, shared);
         let mut drag = Drag {
-            slot, grid, scope, scroll_area, page, page_height, row_grids, pointer: ev.pointer_id(), point,
+            slot, grid, scope, scroll_area, page, page_height, shared_rows, row_grids, pointer: ev.pointer_id(), point,
             grab: (f64::from(point.0) - rect.left(), f64::from(point.1) - rect.top()),
             translation: (0.0, 0.0), scroll: window_scroll(), wheel_during_drag: false, target: None, frame: None,
         };

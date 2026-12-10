@@ -69,6 +69,7 @@ test('F4 F27 the navigation shows the current page as the active tab, and a unit
   const header = page.locator('header.top')
   await expect(header.locator('.status[data-state="ok"]')).toBeVisible()
   await expect(header).toHaveAttribute('data-layout', 'wide')
+  await expect(header).not.toHaveAttribute('data-inline-groups', '')
   const tabs = navigation(page)
   expect(await topLevel(page)).toEqual(TOP_LEVEL)
   const group = tabs.locator('li.group')
@@ -140,6 +141,19 @@ test('F4 F27 the navigation shows the current page as the active tab, and a unit
     await animationsDone(page)
     expect(await contrastFindings(page, 'header.top'), `the header in the ${scheme} theme`).toEqual([])
   }
+  await page.setViewportSize({ width: 2560, height: 1080 })
+  await expect(header).toHaveAttribute('data-inline-groups', '')
+  await expect(toggle).toBeHidden()
+  for (const name of UNIT_PAGES) {
+    const link = tabs.getByRole('link', { name, exact: true })
+    await expect(link).toBeVisible()
+    await expectInView(page, link, `the inline equipment link «${name}»`)
+  }
+  await tabs.getByRole('link', { name: '60 Radiatoren' }).click()
+  await expect(tabs.getByRole('link', { name: '60 Radiatoren' })).toHaveAttribute('aria-current', 'page')
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await expect(toggle).toBeVisible()
+  await expect(toggle).toHaveAttribute('data-current', 'true')
 })
 
 test('F4 F27 on a phone the navigation is a menu that holds every destination, the unit pages included', async ({ page }) => {
@@ -318,7 +332,7 @@ test('F3 the datapoint tables have one column layout, the same on every page and
     expect(layout.length, `the tables of ${path}`).toBeGreaterThanOrEqual(1)
     expect(layout, `the columns of ${path} while its rows load and when they have answered`).toEqual(loading)
     // Tables can sit side by side or occupy the full row, with the same column proportions.
-    const proportions = [0.34, 0.38, 0.28]
+    const proportions = [0.40, 0.25, 0.35]
     for (const { width, columns } of layout) {
       expect(columns).toHaveLength(proportions.length)
       for (const [index, size] of columns.entries()) {
@@ -372,6 +386,14 @@ test('F3 numbers stand right-aligned with their unit in a column of its own', as
       numberRights: [...new Set(nums.map((n) => Math.round(n.getBoundingClientRect().right)))],
       unitLefts: [...new Set(units.map((u) => Math.round(u.getBoundingClientRect().left)))],
       aligned: nums.every((n) => getComputedStyle(n).textAlign === 'right'),
+      unitsStayWhole: units.every((u) => getComputedStyle(u).whiteSpace === 'nowrap'),
+      cellsKeepWords: Array.from(table.querySelectorAll('th, td')).every((cell) => getComputedStyle(cell).hyphens === 'none'),
+      valuesStayInColumn: Array.from(table.querySelectorAll('tbody .reading .num, tbody .reading .unit, tbody .reading .text')).every((item) => {
+        const cell = item.closest('td')!
+        const text = document.createRange()
+        text.selectNodeContents(item)
+        return Array.from(text.getClientRects()).every((box) => box.width === 0 || box.right <= cell.getBoundingClientRect().right + 1)
+      }),
       unitRight: units.every((u) => u.getBoundingClientRect().left >= (u.previousElementSibling?.getBoundingClientRect().right ?? 0) - 0.5)
     }
   }))
@@ -382,6 +404,9 @@ test('F3 numbers stand right-aligned with their unit in a column of its own', as
     expect(table.numberRights, 'the numbers of a table end at one edge').toHaveLength(1)
     expect(table.unitLefts, 'the units of a table start at one edge').toHaveLength(1)
     expect(table.unitRight, 'the unit stands right of its number').toBe(true)
+    expect(table.unitsStayWhole, 'a unit stays on one line').toBe(true)
+    expect(table.cellsKeepWords, 'table cells do not hyphenate words').toBe(true)
+    expect(table.valuesStayInColumn, 'the table keeps readings in the value column').toBe(true)
   }
 })
 
@@ -513,6 +538,9 @@ test('F3 every datapoint with a help text has an (i) button that opens it in the
         continue
       }
       await expect(button, `${path}: the button of ${key}`).toHaveCount(1)
+      const identifier = row.locator('.help-attachment > small.id')
+      await expect(identifier).toHaveText((await row.getAttribute('data-datapoint'))!)
+      expect(await identifier.evaluate(element => element.nextElementSibling?.matches('button.help'))).toBe(true)
       await expect(button).toHaveAttribute('aria-label', /^Hilfe zu «.+»$/)
       await expect(button).toHaveAttribute('aria-expanded', 'false')
       await button.click()
@@ -548,6 +576,13 @@ test('F3 every datapoint with a help text has an (i) button that opens it in the
   await expect(text).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(text).toHaveCount(0)
+  await expect(button).toBeFocused()
+  await button.press('Enter')
+  const popup = page.locator('.popover:not([hidden])')
+  const close = popup.getByRole('button', { name: 'Close', exact: true })
+  await expect(close.locator('svg[aria-hidden="true"]')).toBeVisible()
+  await close.press('Enter')
+  await expect(popup).toHaveCount(0)
   await expect(button).toBeFocused()
 })
 

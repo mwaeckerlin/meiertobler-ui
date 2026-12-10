@@ -10,6 +10,7 @@ struct Focused {
     card: String,
     control: String,
     reading: Option<f64>,
+    series: Option<String>,
 }
 
 thread_local! {
@@ -22,7 +23,7 @@ fn control_key(element: &Element) -> Option<String> {
     if let Some(key) = element.get_attribute("data-inspector") { return Some(format!("reading/{key}")); }
     if element.has_attribute("data-chart-menu") { return Some("options".into()); }
     element.closest(".chart-options").ok().flatten()?;
-    for key in ["data-chart-table", "data-chart-download", "data-chart-table-content"] {
+    for key in ["data-chart-table", "data-chart-download", "data-chart-table-content", "data-panel-close"] {
         if element.has_attribute(key) { return Some(key.to_owned()); }
     }
     if let Some(action) = element.get_attribute("data-board-action") { return Some(format!("card/{action}")); }
@@ -44,7 +45,8 @@ pub fn before_update() {
     let Some(tile) = previous.closest("[data-card]").ok().flatten() else { return };
     let Some(card) = tile.get_attribute("data-card") else { return };
     let reading = previous.get_attribute("data-inspected-time").and_then(|time| time.parse().ok());
-    let schedule = FOCUS.with(|state| state.replace(Some(Focused { previous, card, control, reading })).is_none());
+    let series = previous.get_attribute("data-inspected-series");
+    let schedule = FOCUS.with(|state| state.replace(Some(Focused { previous, card, control, reading, series })).is_none());
     if schedule {
         // A native key can arrive after DOM replacement and before the next paint.
         // Restore at the mutation checkpoint, once the replacement control exists.
@@ -67,6 +69,13 @@ pub fn before_update() {
 
 pub(crate) fn reading_for(inspector: &str) -> Option<f64> {
     FOCUS.with_borrow(|state| state.as_ref().filter(|saved| saved.control.strip_prefix("reading/") == Some(inspector)).and_then(|saved| saved.reading))
+}
+
+pub(crate) fn scatter_reading_for(inspector: &str) -> Option<(String, f64)> {
+    FOCUS.with_borrow(|state| {
+        let saved = state.as_ref().filter(|saved| saved.control.strip_prefix("reading/") == Some(inspector))?;
+        Some((saved.series.clone()?, saved.reading?))
+    })
 }
 
 pub(crate) fn restoring() -> bool { RESTORING.get() }
