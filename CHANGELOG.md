@@ -1,3 +1,24 @@
+- 2026-12-10 **1.0.16**
+    - The overview keeps readings and charts in separate groups. Cards in each group have equal dimensions and keep their saved order. Reading cards share one layout for a large current value, readings in rows and minimum and maximum for the selected period.
+    - A common card heading uses the same typography and spacing for readings and charts. Personal component names appear in card titles, and units follow their values, including CHF.
+    - The overview and energy costs share the same sticky period selector. The overview's add button sits to its left. The main navigation remains visible as the page scrolls.
+    - Inspect a chart by pointer, touch or keyboard. Its timestamp and values appear over the plot without moving the surrounding content. The inspection and keyboard focus survive a refresh and a window resize.
+    - Scatter plots label both axes. Chart tables open in a large dialog with CSV download. Card menus close when you select their trigger again, click outside or press Escape.
+    - Readings without a value and charts without any recorded values stay out of the overview. System lists known unavailable datapoints under «Nicht in Betrieb».
+    - Settings use a flat layout with columns where the screen has room. Valid edits save as you enter them. Help buttons stay beside the last word even when the label wraps.
+    - Component pages show the device type and operating state next to the name. Related tables sit in columns on wide screens. The operating history follows the tables and shows when each recorded state started and ended. Long selections load in bounded pages while retaining the transitions available in the recording.
+    - Changes lists configured areas for filtering. The login form explains how to activate the SmartGuard WLAN and set the credentials, with a link to Meier Tobler's video.
+    - Energy costs show one summary and two charts. Consumers without amounts stay out of the summary, and the displayed consumption and cost shares each add to 100%. Light blue dashed bars show projections.
+    - Choose the MeteoSwiss station for the installation. The projection uses recorded outside temperatures where available and the selected station's climate normals for other hours.
+    - Compare costs by adjusting the building's heating and cooling settings, the pool water temperature or the hot water target. The report updates as you edit. Reset restores the original values, and Send applies eligible settings to the controller.
+    - Configure whether a circuit serves a building or a pool and how the pool is controlled. A fresh device configuration read updates the automatic classification for energy costs. An externally controlled pool has pool-specific simulation inputs. An internally controlled pool with a sensor offers its water target under «Temperaturanpassung».
+    - Restoring a hidden dashboard card returns it to its previous position.
+    - Cards and selected readings keep their drop targets in place while new values arrive.
+    - The state timeline adjusts the number of time labels to the available width so adjacent times stay readable.
+    - Following a help link to another setting now updates the address. The Back button returns to the previous datapoint.
+    - Browser test groups start the Authentik provider only when they exercise sign-in through it.
+    - Use Serde 1.0.228 in place of the withdrawn 1.0.229 release.
+
 - 2026-12-08 **1.0.15**
     - Move any dashboard card by its handle. The card follows the pointer and the dashboard saves its new position when you release it.
     - Click a card title to rename it. Choose Edit in its menu to select readings by circuit or reorder them by their handles. The default title follows the selection until you give it a name.

@@ -40,6 +40,8 @@ pub fn cooling_degree_hours(t: f64) -> f64 {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Method {
+    /// Separate weather-dependent heating and cooling demand of one circuit.
+    CircuitHeatingCooling,
     /// Power = a + b × heating degree hours.
     DegreeHoursHeating,
     /// Power = a + b × cooling degree hours.
@@ -58,6 +60,19 @@ pub enum Method {
 /// How the energy of the time without recorded values of a report is projected.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Projection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hot_water_inputs: Option<HotWaterInputs>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pool_inputs: BTreeMap<String, PoolInputs>,
+    /// Latest recorded circuit mode selection (SmartGuard 5004), by consumer.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub circuit_modes: BTreeMap<String, i64>,
+    /// MeteoSwiss station used for a projected hour without an outdoor measurement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub climate_station: Option<String>,
+    /// Device room targets and outdoor switching limits used by the circuit forecasts.
+    #[serde(default)]
+    pub circuit_inputs: BTreeMap<String, CircuitInputs>,
     /// Projected seconds of the elapsed seconds of the range, 0 to 1.
     #[serde(default)]
     pub share: f64,
@@ -76,9 +91,77 @@ pub struct Projection {
     pub normals_share: f64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CircuitInputs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hot_water_target: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cold_water: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_target: Option<f64>,
+    pub heat_target: Option<f64>,
+    pub cool_target: Option<f64>,
+    #[serde(default)]
+    pub heat_shift: Option<f64>,
+    #[serde(default)]
+    pub cool_shift: Option<f64>,
+    pub heat_limit: f64,
+    pub cool_limit: f64,
+}
+
+impl Default for CircuitInputs {
+    fn default() -> Self {
+        Self { hot_water_target: None, cold_water: None, pool_target: None, heat_target: None, cool_target: None, heat_shift: None, cool_shift: None, heat_limit: 15.0, cool_limit: 24.0 }
+    }
+}
+
+impl CircuitInputs {
+    fn degrees(self, temperature: f64, cooling: bool) -> f64 {
+        if cooling && temperature >= self.cool_limit {
+            (temperature - self.cool_target.unwrap_or(21.0) - self.cool_shift.unwrap_or(0.0)).max(0.0)
+        } else if !cooling && temperature <= self.heat_limit {
+            (self.heat_target.unwrap_or(18.0) + self.heat_shift.unwrap_or(0.0) - temperature).max(0.0)
+        } else {
+            0.0
+        }
+    }
+}
+
 /// What a projected report needs beside the buckets of its range.
+pub type HistoricalInputs = BTreeMap<String, BTreeMap<i64, CircuitInputs>>;
+
+/// The active setpoint reported by all supplying heat pumps (1131), and their common setting range.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HotWaterInputs {
+    pub target: Option<f64>,
+    pub sources: Vec<String>,
+    pub minimum: f64,
+    pub maximum: f64,
+    pub air_source: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PoolInputs {
+    pub control: crate::circuit_label::PoolControl,
+    pub target: Option<f64>,
+    pub hysteresis: Option<f64>,
+    pub flow_target: Option<f64>,
+    pub sensor: Option<f64>,
+    pub kw_per_degree: Option<f64>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Context {
+    pub hot_water_inputs: Option<HotWaterInputs>,
+    pub pool_inputs: BTreeMap<String, PoolInputs>,
+    /// Circuits identified as pools by the device configuration.
+    pub pool_circuits: BTreeSet<Unit>,
+    pub circuit_modes: BTreeMap<String, i64>,
+    pub climate_normals: Option<crate::climate::Normals>,
+    pub circuit_inputs: BTreeMap<String, CircuitInputs>,
+    pub historical_inputs: HistoricalInputs,
+    pub simulation: BTreeMap<String, CircuitInputs>,
     /// Empirical shares of recorded electricity, separate from the load forecasts.
     pub circuit_model: Option<std::sync::Arc<crate::circuit_model::CircuitModel>>,
     /// Independent fits keyed by their canonical 28-day block. A quarter belongs to exactly one.
@@ -106,7 +189,9 @@ impl Context {
             Some(t) => (*t, false),
             None => {
                 let (_, month, _) = zurich::civil_from_days(zurich::local_day(hour));
-                (NORMALS[month as usize - 1], true)
+                let index = month as usize - 1;
+                let temperature = self.climate_normals.as_ref().map_or(NORMALS[index], |normals| normals.temperature(index, hour));
+                (temperature, true)
             }
         }
     }
@@ -114,6 +199,7 @@ impl Context {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Shape {
+    Seasonal { consumer: Consumer, heat_kw: f64, cool_kw: f64 },
     Linear { a: f64, b: f64, cooling: bool },
     /// Mean power per slot: 168 weekday hours or 24 hours of the day.
     Slots(Vec<f64>),
@@ -124,6 +210,10 @@ enum Shape {
 /// The model of one consumer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Model {
+    hot_water_change: Option<(f64, f64, f64, bool)>,
+    pub pool_kw_per_degree: Option<f64>,
+    /// Active hypothetical target and its reference, both settings, never measured pool temperatures.
+    pool_change: Option<(f64, f64)>,
     pub method: Method,
     shape: Shape,
     /// The standard deviation in kW of the hourly powers around the model, where it has
@@ -134,7 +224,55 @@ pub struct Model {
 impl Model {
     /// The mean power in kW in the hour starting at `hour`.
     pub fn power(&self, hour: i64, context: &Context) -> f64 {
+        self.power_in_mode(hour, context, None)
+    }
+
+    /// Missing observations before now use the unrestricted model. The selected operating mode
+    /// constrains only future hours. The controller publishes no frost-protection setpoint.
+    pub fn projected_energy(&self, consumer: Consumer, hour: i64, missing: i64, future: i64, context: &Context) -> f64 {
+        let mode = context.circuit_modes.get(consumer.code()).copied();
+        let power_seconds = if future == 0 || !matches!(mode, Some(4 | 5)) {
+            self.power(hour, context) * (missing + future) as f64
+        } else {
+            let past = if missing > 0 { self.power(hour, context) * missing as f64 } else { 0.0 };
+            past + self.power_in_mode(hour, context, mode) * future as f64
+        };
+        let baseline = power_seconds / HOUR as f64;
+        if let Some((reference, target, cold, air_source)) = self.hot_water_change {
+            if future == 0 || baseline == 0. { return baseline }
+            // At fixed draw volume, sensible heat is proportional to the rise above inlet
+            // temperature. For a known air-source pump, estimate the relative change in COP
+            // from the ideal temperature lift at equal fractional efficiency. The measured
+            // electrical profile supplies the baseline; neither COP nor tank losses are measured here.
+            let mut factor = (target - cold) / (reference - cold);
+            if air_source {
+                let air = context.temperature(hour).0;
+                if air < reference.min(target) {
+                    factor *= (reference + 273.15) / (target + 273.15) * (target - air) / (reference - air);
+                }
+            }
+            return baseline * (missing as f64 + future as f64 * factor) / (missing + future) as f64;
+        }
+        if let (Some(slope), Some((reference, target))) = (self.pool_kw_per_degree, self.pool_change)
+            && baseline > 0.0 {
+            let outdoor = context.temperature(hour).0;
+            let difference = (target - outdoor).max(0.) - (reference - outdoor).max(0.);
+            return (baseline + slope * difference * (missing + future) as f64 / HOUR as f64).max(0.);
+        }
+        baseline
+    }
+
+    fn power_in_mode(&self, hour: i64, context: &Context, mode: Option<i64>) -> f64 {
         match &self.shape {
+            Shape::Seasonal { consumer, heat_kw, cool_kw } => {
+                let input = context.simulation.get(consumer.code()).or_else(|| context.circuit_inputs.get(consumer.code())).copied().unwrap_or_default();
+                let temperature = context.temperature(hour).0;
+                let heat = if mode == Some(5) { 0.0 } else { heat_kw * input.degrees(temperature, false) };
+                let cool = if mode == Some(4) { 0.0 } else { cool_kw * input.degrees(temperature, true) };
+                heat + cool
+            }
+            Shape::Linear { cooling: true, .. } if mode == Some(4) => 0.0,
+            Shape::Linear { cooling: false, .. } if mode == Some(5) => 0.0,
             Shape::Linear { a, b, cooling } => a + b * degree_hours(context.temperature(hour).0, *cooling),
             Shape::Slots(values) => values[slot(hour, values.len())],
             Shape::Constant(power) => *power,
@@ -143,7 +281,22 @@ impl Model {
     }
 
     pub fn uses_temperature(&self) -> bool {
-        matches!(self.method, Method::DegreeHoursHeating | Method::DegreeHoursCooling)
+        self.pool_change.is_some() || self.hot_water_change.is_some_and(|(_, _, _, air)| air)
+            || matches!(self.method, Method::DegreeHoursHeating | Method::DegreeHoursCooling | Method::CircuitHeatingCooling)
+    }
+
+    pub fn uses_temperature_at(&self, hour: i64, context: &Context, mode: Option<i64>, future: bool) -> bool {
+        (future || self.hot_water_change.is_none()) && self.forecast_uses_temperature(mode)
+            && (self.pool_change.is_none() && self.hot_water_change.is_none() || self.power(hour, context) > 0.)
+    }
+
+    pub fn forecast_uses_temperature(&self, mode: Option<i64>) -> bool {
+        match (&self.shape, mode) {
+            (Shape::Seasonal { heat_kw, .. }, Some(4)) => *heat_kw > 0.0,
+            (Shape::Seasonal { cool_kw, .. }, Some(5)) => *cool_kw > 0.0,
+            (Shape::Linear { cooling: true, .. }, Some(4)) | (Shape::Linear { cooling: false, .. }, Some(5)) => false,
+            _ => self.uses_temperature(),
+        }
     }
 }
 
@@ -247,7 +400,7 @@ fn shape(method: Method, points: &[Point], context: &Context) -> Option<Shape> {
         Method::ProfileWeek => profile(points, 168).map(Shape::Slots),
         Method::ProfileDay => profile(points, 24).map(Shape::Slots),
         Method::Mean => (sw > 0.0).then(|| Shape::Constant(points.iter().map(|(_, w, y)| w * y).sum::<f64>() / sw)),
-        Method::None => None,
+        Method::None | Method::CircuitHeatingCooling => None,
     }
 }
 
@@ -268,16 +421,63 @@ fn methods(consumer: Consumer) -> &'static [Method] {
 fn fit(consumer: Consumer, hours: &[Observed], context: &Context) -> Model {
     let points: Vec<Point> = hours.iter().map(|h| (h.hour, h.weight, h.energy.get(&consumer).copied().unwrap_or(0.0) / h.weight)).collect();
     let sw: f64 = points.iter().map(|p| p.1).sum();
-    for method in methods(consumer) {
+    let pool = consumer.circuit().is_some_and(|unit| context.pool_circuits.contains(&unit));
+    if !pool && context.circuit_inputs.contains_key(consumer.code()) {
+        let history = context.historical_inputs.get(consumer.code());
+        let input_at = |hour: &i64| history.and_then(|series| series.get(hour)).copied().unwrap_or_default();
+        let slope = |cooling| {
+            let seasonal: Vec<_> = points.iter().filter_map(|(hour, weight, power)| {
+                let degrees = input_at(hour).degrees(context.temperature(*hour).0, cooling);
+                (degrees > 0.0).then_some((degrees, *weight, *power))
+            }).collect();
+            through_origin(&seasonal).map_or(0.0, |(_, factor)| factor)
+        };
+        let (heat_kw, cool_kw) = (slope(false), slope(true));
+        if heat_kw > 0.0 || cool_kw > 0.0 {
+            let sigma = (sw >= MIN_FIT_HOURS).then(|| {
+                let error: f64 = points.iter().map(|(hour, weight, power)| {
+                    let temperature = context.temperature(*hour).0;
+                    let input = input_at(hour);
+                    let estimate = heat_kw * input.degrees(temperature, false) + cool_kw * input.degrees(temperature, true);
+                    weight * (power - estimate).powi(2)
+                }).sum();
+                (error / sw).sqrt()
+            });
+            return Model { method: Method::CircuitHeatingCooling, shape: Shape::Seasonal { consumer, heat_kw, cool_kw }, sigma, pool_kw_per_degree: None, pool_change: None, hot_water_change: None };
+        }
+    }
+    let candidates: &[Method] = if pool { &[Method::ProfileWeek, Method::ProfileDay, Method::Mean] } else { methods(consumer) };
+    for method in candidates {
         let Some(shape) = shape(*method, &points, context) else { continue };
-        let mut model = Model { method: *method, shape, sigma: None };
+        let mut model = Model { method: *method, shape, sigma: None, pool_kw_per_degree: None, pool_change: None, hot_water_change: None };
+        if consumer == Consumer::HotWater && let Some(device) = &context.hot_water_inputs
+            && let Some(input) = context.simulation.get(consumer.code())
+            && let (Some(reference), Some(target), Some(cold)) = (device.target, input.hot_water_target, input.cold_water)
+            && reference != target && (device.minimum..=device.maximum).contains(&target) && (0.0..reference.min(target)).contains(&cold) {
+            model.hot_water_change = Some((reference, target, cold, device.air_source));
+        }
+        if pool {
+            // Fit electrical load against the recorded target-to-air difference. External control
+            // can set a different actual water temperature; only the change is estimated.
+            let history = context.historical_inputs.get(consumer.code());
+            let paired: Vec<_> = points.iter().filter_map(|(hour, weight, power)| {
+                let target = history?.get(hour)?.pool_target?;
+                Some(((target - context.outdoor.get(hour)?).max(0.), *weight, *power))
+            }).collect();
+            model.pool_kw_per_degree = linear(&paired).map(|(_, slope)| slope);
+            if model.pool_kw_per_degree.is_some() {
+                let reference = context.pool_inputs.get(consumer.code()).and_then(|p| p.target);
+                let target = context.simulation.get(consumer.code()).and_then(|p| p.pool_target);
+                model.pool_change = reference.zip(target).filter(|(a, b)| a != b);
+            }
+        }
         if sw >= MIN_FIT_HOURS {
             let squares: f64 = points.iter().map(|(hour, w, y)| w * (y - model.power(*hour, context)).powi(2)).sum();
             model.sigma = Some((squares / sw).sqrt());
         }
         return model;
     }
-    Model { method: Method::None, shape: Shape::Nothing, sigma: None }
+    Model { method: Method::None, shape: Shape::Nothing, sigma: None, pool_kw_per_degree: None, pool_change: None, hot_water_change: None }
 }
 
 /// The model of every heat pump consumer, fitted to `context.fit`.
@@ -289,6 +489,39 @@ pub fn models(context: &Context) -> BTreeMap<Consumer, Model> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hot_water_target_changes_future_draw_and_air_source_lift_without_changing_the_historical_profile() {
+        let code = Consumer::HotWater.code().to_owned();
+        let mut context = Context {
+            hot_water_inputs: Some(HotWaterInputs { target: Some(50.), minimum: 40., maximum: 65., sources: vec!["1007/1".into()], air_source: false }),
+            outdoor: [(0, 5.), (HOUR, 20.)].into(),
+            simulation: [(code.clone(), CircuitInputs { hot_water_target: Some(55.), cold_water: Some(10.), ..Default::default() })].into(),
+            ..Default::default()
+        };
+        let hours = [Observed { hour: 0, weight: 1., energy: [(Consumer::HotWater, 2.)].into() }];
+        let projected = |context: &Context, hour, missing, future| fit(Consumer::HotWater, &hours, context).projected_energy(Consumer::HotWater, hour, missing, future, context);
+        assert!(close(projected(&context, 0, 0, HOUR), 2.25));
+        assert!(close(projected(&context, 0, HOUR, 0), 2.));
+        context.hot_water_inputs.as_mut().unwrap().air_source = true;
+        let expected = 2.25 * 323.15 / 328.15 * 50. / 45.;
+        assert!(close(projected(&context, 0, 0, HOUR), expected));
+        assert!(close(projected(&context, 0, HOUR / 2, HOUR / 2), (2. + expected) / 2.));
+        assert!(projected(&context, HOUR, 0, HOUR) > expected);
+        context.simulation.get_mut(&code).unwrap().cold_water = None;
+        assert!(close(projected(&context, 0, 0, HOUR), 2.));
+    }
+
+    #[test]
+    fn selected_station_supplies_missing_temperatures_only() {
+        let hour = midnight(day("2026-01-14"));
+        let mut context = Context { climate_normals: Some(*crate::climate::normals("Lugano").unwrap()), ..Default::default() };
+        let january_mean = (0..24).map(|h| context.temperature(hour + h * HOUR).0).sum::<f64>() / 24.0;
+        assert!(close(january_mean, 3.8));
+        let july = midnight(day("2026-07-14"));
+        assert!((0..24).any(|h| cooling_degree_hours(context.temperature(july + h * HOUR).0) > 0.0));
+        context.outdoor.insert(hour, -2.0);
+        assert_eq!(context.temperature(hour), (-2.0, false));
+    }
     use super::*;
     use crate::energy::zurich::{DAY, midnight, parse_date};
     use crate::energy::{Assignment, Component, EnergySettings, FeeAllocation, PERIOD_FORMAT, Report, Step, TariffPeriod, Window, report_projected};
@@ -423,6 +656,146 @@ mod tests {
     }
 
     #[test]
+    fn pool_scenario_changes_only_the_projected_load_using_observed_target_and_weather() {
+        let code = CIRCUIT.code().to_owned();
+        let mut context = Context {
+            pool_circuits: [CIRCUIT.circuit().unwrap()].into(),
+            pool_inputs: [(code.clone(), PoolInputs { target: Some(28.), ..Default::default() })].into(),
+            ..Default::default()
+        };
+        let mut hours = Vec::new();
+        for i in 0..48 {
+            let time = i * HOUR;
+            let air = if i % 2 == 0 { 12. } else { 20. };
+            context.outdoor.insert(time, air);
+            context.historical_inputs.entry(code.clone()).or_default().insert(time, CircuitInputs { pool_target: Some(28.), ..Default::default() });
+            hours.push(Observed { hour: time, weight: 1., energy: [(CIRCUIT, 0.25 * (28. - air))].into() });
+        }
+        let baseline = fit(CIRCUIT, &hours, &context);
+        assert!(close(baseline.pool_kw_per_degree.unwrap(), 0.25));
+        let energy = baseline.projected_energy(CIRCUIT, 0, 0, HOUR, &context);
+        for (target, difference) in [(28., 0.), (29., 0.25), (26., -0.5)] {
+            context.simulation.insert(code.clone(), CircuitInputs { pool_target: Some(target), ..Default::default() });
+            let model = fit(CIRCUIT, &hours, &context);
+            assert!(close(model.projected_energy(CIRCUIT, 0, 0, HOUR, &context), energy + difference));
+            assert!(close(model.projected_energy(CIRCUIT, 0, 0, 0, &context), 0.));
+        }
+        context.historical_inputs.clear();
+        let unsupported = fit(CIRCUIT, &hours, &context);
+        assert_eq!(unsupported.pool_kw_per_degree, None);
+        assert!(close(unsupported.projected_energy(CIRCUIT, 0, 0, HOUR, &context), energy));
+    }
+
+    #[test]
+    fn device_labelled_pool_projects_its_measured_load_independently_of_room_targets() {
+        let context = Context {
+            pool_circuits: [CIRCUIT.circuit().unwrap()].into(),
+            circuit_inputs: [(CIRCUIT.code().into(), CircuitInputs::default())].into(),
+            outdoor: [(0, 0.0), (HOUR, 30.0)].into(),
+            ..Default::default()
+        };
+        let hours = [Observed { hour: 0, weight: 1.0, energy: [(CIRCUIT, 2.5)].into() }];
+        let model = fit(CIRCUIT, &hours, &context);
+        assert_eq!(model.method, Method::Mean);
+        assert!(close(model.power(HOUR, &context), 2.5));
+        assert_eq!(fit(CIRCUIT, &[], &context).method, Method::None);
+    }
+
+    #[test]
+    fn a_selected_circuit_mode_applies_only_after_now() {
+        let inputs = CircuitInputs { heat_target: Some(20.0), cool_target: Some(22.0), ..Default::default() };
+        let mut context = Context {
+            outdoor: [(0, 10.0), (HOUR, 28.0)].into(),
+            circuit_inputs: [(CIRCUIT.code().into(), inputs)].into(),
+            historical_inputs: [(CIRCUIT.code().into(), [(0, inputs), (HOUR, inputs)].into())].into(),
+            ..Default::default()
+        };
+        let observations = [
+            Observed { hour: 0, weight: 1.0, energy: [(CIRCUIT, 2.0)].into() },
+            Observed { hour: HOUR, weight: 1.0, energy: [(CIRCUIT, 3.0)].into() },
+        ];
+        for (mode, winter, summer) in [(0, 2.0, 3.0), (4, 2.0, 0.0), (5, 0.0, 3.0)] {
+            context.circuit_modes.insert(CIRCUIT.code().into(), mode);
+            let model = fit(CIRCUIT, &observations, &context);
+            assert!(close(model.projected_energy(CIRCUIT, 0, 0, HOUR, &context), winter));
+            assert!(close(model.projected_energy(CIRCUIT, HOUR, 0, HOUR, &context), summer));
+            assert!(close(model.projected_energy(CIRCUIT, 0, HOUR / 2, HOUR / 2, &context), (2.0 + winter) / 2.0));
+            assert!(close(model.projected_energy(CIRCUIT, HOUR, HOUR, 0, &context), 3.0));
+        }
+    }
+
+    #[test]
+    fn applying_a_setpoint_preserves_the_forecast_calibrated_at_the_old_target() {
+        let name = CIRCUIT.code().to_owned();
+        let old = CircuitInputs { heat_target: Some(20.0), ..Default::default() };
+        let new = CircuitInputs { heat_target: Some(22.0), ..old };
+        let mut context = Context {
+            outdoor: [(0, 0.0), (HOUR, 0.0)].into(),
+            circuit_inputs: [(name.clone(), old)].into(),
+            historical_inputs: [(name.clone(), [(0, old)].into())].into(),
+            simulation: [(name.clone(), new)].into(),
+            ..Default::default()
+        };
+        let hours = [Observed { hour: 0, weight: 1.0, energy: [(CIRCUIT, 2.0)].into() }];
+        assert!(close(fit(CIRCUIT, &hours, &context).power(HOUR, &context), 2.2));
+        context.circuit_inputs.insert(name, new);
+        context.simulation.clear();
+        assert!(close(fit(CIRCUIT, &hours, &context).power(HOUR, &context), 2.2));
+    }
+
+    #[test]
+    fn circuit_simulation_keeps_the_fit_and_projects_heating_and_cooling_separately() {
+        let heat = Observed { hour: 0, weight: 1.0, energy: [(CIRCUIT, 2.0)].into() };
+        let cool = Observed { hour: HOUR, weight: 1.0, energy: [(CIRCUIT, 3.0)].into() };
+        let name = CIRCUIT.code().to_owned();
+        let inputs = CircuitInputs { heat_target: Some(20.0), cool_target: Some(23.0), ..Default::default() };
+        let mut context = Context {
+            outdoor: [(0, 10.0), (HOUR, 29.0), (2 * HOUR, 18.0)].into(),
+            circuit_inputs: [(name.clone(), inputs)].into(),
+            historical_inputs: [(name.clone(), [(0, inputs), (HOUR, inputs)].into())].into(),
+            ..Default::default()
+        };
+        let model = fit(CIRCUIT, &[heat, cool], &context);
+        assert_eq!(model.method, Method::CircuitHeatingCooling);
+        assert!(close(model.power(0, &context), 2.0));
+        assert!(close(model.power(HOUR, &context), 3.0));
+        assert_eq!(model.power(2 * HOUR, &context), 0.0);
+        context.simulation.insert(name, CircuitInputs { heat_target: Some(19.0), cool_limit: 30.0, ..inputs });
+        assert!(close(model.power(0, &context), 1.8));
+        assert_eq!(model.power(HOUR, &context), 0.0);
+    }
+
+    #[test]
+    fn two_circuit_setpoint_changes_reduce_chart_rows_and_report_costs() {
+        let start = day("2026-01-01");
+        let mut context = three_days_before(start, true);
+        let second = Consumer::Circuit2;
+        context.circuits.push(second.circuit().unwrap());
+        context.fit.extend(quarters(second, midnight(start - 3), 72, linear_power));
+        let baseline = CircuitInputs { heat_target: Some(21.0), ..Default::default() };
+        for consumer in [CIRCUIT, second] {
+            context.circuit_inputs.insert(consumer.code().into(), baseline);
+        }
+        let mut scenario = context.clone();
+        for (consumer, target) in [(CIRCUIT, 20.0), (second, 19.0)] {
+            scenario.simulation.insert(consumer.code().into(), CircuitInputs { heat_target: Some(target), ..baseline });
+        }
+        for (end, step) in [(day("2026-01-31"), Step::Day), (day("2026-12-31"), Step::Month)] {
+            let report = |inputs| report_projected(&[], &settings(false), start, end, step, midnight(start), inputs);
+            let original = report(&context);
+            let changed = report(&scenario);
+            for consumer in [CIRCUIT, second] {
+                let key = consumer.code();
+                assert!(changed.total.consumers[key].projected_kwh < original.total.consumers[key].projected_kwh);
+                assert!(changed.rows[0].consumers[key].projected_chf < original.rows[0].consumers[key].projected_chf);
+            }
+            assert!(changed.total.projected_chf < original.total.projected_chf);
+            assert!(close(changed.total.projected_chf, changed.rows.iter().map(|row| row.projected_chf).sum()));
+            assert_eq!(changed.projection.circuit_inputs, original.projection.circuit_inputs);
+        }
+    }
+
+    #[test]
     fn enough_recorded_hours_fit_the_power_to_the_heating_degree_hours() {
         let d = day("2026-01-14");
         let context = three_days_before(d, true);
@@ -461,6 +834,26 @@ mod tests {
         assert_eq!(models(&points(Consumer::Pool))[&Consumer::Pool].method, Method::None);
         let few = Context { fit: quarters(Consumer::Pool, from, 4, |_| 2.0), outdoor: outdoor(from, start), ..Context::default() };
         assert_eq!(models(&few)[&Consumer::Pool].method, Method::None, "historical classifications create no new projection");
+    }
+
+    #[test]
+    fn forecast_weather_reports_only_projected_seconds_and_keeps_measured_and_normal_values_separate() {
+        let d = day("2026-01-14");
+        let start = midnight(d);
+        let mut context = three_days_before(d, false);
+        context.outdoor.insert(start, 2.0);
+        context.outdoor.insert(start + HOUR, 9.0);
+        let recorded = quarters(CIRCUIT, start, 1, |_| 1.0);
+        let report = report_projected(&recorded[..1], &settings(false), d, d, Step::Hour, midnight(d + 1), &context);
+        assert_eq!(report.rows[0].measured_outdoor.unwrap().seconds, 2700);
+        assert_eq!(report.rows[0].measured_outdoor.unwrap().mean, 2.0);
+        assert!(report.rows[0].climate_outdoor.is_none());
+        assert!(report.rows[2].measured_outdoor.is_none());
+        let measured = report.total.measured_outdoor.unwrap();
+        assert_eq!((measured.minimum, measured.maximum, measured.seconds), (2.0, 9.0, 6300));
+        assert!(close(measured.mean, 6.0));
+        let normals = report.total.climate_outdoor.unwrap();
+        assert_eq!((normals.mean, normals.seconds), (NORMALS[0], 22 * HOUR));
     }
 
     #[test]

@@ -367,6 +367,13 @@ pub const POOL_NONE: &str = "none";
 /// What decides the consumer of the heat pump's energy, where the device does not say it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Assignment {
+    /// Outdoor temperatures at which the circuit projection switches to heating or cooling.
+    #[serde(default = "default_heat_limit")]
+    pub heat_limit: f64,
+    #[serde(default = "default_cool_limit")]
+    pub cool_limit: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub climate_station: Option<String>,
     /// Retained only to read and preserve older settings; unused by the calculation.
     #[serde(default)]
     pub pool_circuit: Option<String>,
@@ -380,9 +387,18 @@ pub struct Assignment {
     pub heater_hot_water_kw: Option<f64>,
 }
 
+fn default_heat_limit() -> f64 { crate::projection::CircuitInputs::default().heat_limit }
+fn default_cool_limit() -> f64 { crate::projection::CircuitInputs::default().cool_limit }
+
+impl Assignment {
+    pub fn forecast_inputs(&self) -> crate::projection::CircuitInputs {
+        crate::projection::CircuitInputs { heat_limit: self.heat_limit, cool_limit: self.cool_limit, ..Default::default() }
+    }
+}
+
 impl Default for Assignment {
     fn default() -> Assignment {
-        Assignment { pool_circuit: None, hot_water_rise: 3.0, heater_buffer_kw: None, heater_hot_water_kw: None }
+        Assignment { heat_limit: default_heat_limit(), cool_limit: default_cool_limit(), climate_station: None, pool_circuit: None, hot_water_rise: 3.0, heater_buffer_kw: None, heater_hot_water_kw: None }
     }
 }
 
@@ -402,6 +418,8 @@ impl Default for EnergySettings {
 /// Why a value of the energy settings is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
+    UnknownClimateStation,
+    LimitOrder,
     NotDate,
     OutOfRange,
     NotQuarterHour,
@@ -422,6 +440,8 @@ impl Reason {
     /// The error code the interface sends; the frontend shows the text `error.<code>`.
     pub fn code(self) -> &'static str {
         match self {
+            Reason::UnknownClimateStation => "energy_unknown_climate_station",
+            Reason::LimitOrder => "energy_limit_order",
             Reason::NotDate => "energy_not_date",
             Reason::OutOfRange => "energy_out_of_range",
             Reason::NotQuarterHour => "energy_not_quarter_hour",
@@ -635,6 +655,14 @@ pub fn validate_all(mut settings: EnergySettings) -> Result<EnergySettings, Vec<
         }
     }
     let assignment = &mut settings.assignment;
+    noted(&mut refused, number_in("assignment/heat_limit".into(), assignment.heat_limit, -50.0, 60.0));
+    noted(&mut refused, number_in("assignment/cool_limit".into(), assignment.cool_limit, -50.0, 60.0));
+    if assignment.heat_limit >= assignment.cool_limit {
+        refused.push(invalid(Reason::LimitOrder, "assignment/cool_limit", assignment.cool_limit));
+    }
+    if let Some(name) = &assignment.climate_station && crate::climate::normals(name).is_none() {
+        refused.push(Invalid { reason: Reason::UnknownClimateStation, field: "assignment/climate_station".into(), value: name.clone(), min: String::new(), max: String::new() });
+    }
     noted(&mut refused, number_in("assignment/hot_water_rise".into(), assignment.hot_water_rise, 0.5, 100.0));
     for (field, power) in [("assignment/heater_buffer_kw", assignment.heater_buffer_kw), ("assignment/heater_hot_water_kw", assignment.heater_hot_water_kw)] {
         if let Some(kw) = power {
@@ -893,6 +921,9 @@ pub fn flatten(settings: &EnergySettings) -> BTreeMap<String, Value> {
     };
     let a = &settings.assignment;
     out.insert("assignment/hot_water_rise".into(), json!(a.hot_water_rise));
+    out.insert("assignment/heat_limit".into(), json!(a.heat_limit));
+    out.insert("assignment/cool_limit".into(), json!(a.cool_limit));
+    out.insert("assignment/climate_station".into(), json!(a.climate_station.as_deref().unwrap_or(crate::climate::LEGACY_STATION)));
     out.insert("assignment/heater_buffer_kw".into(), json!(a.heater_buffer_kw));
     out.insert("assignment/heater_hot_water_kw".into(), json!(a.heater_hot_water_kw));
     out
@@ -1511,9 +1542,42 @@ impl ConsumerCost {
     }
 }
 
+/// Outdoor temperatures used in one reporting interval, weighted by the projected seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TemperatureSummary {
+    pub minimum: f64,
+    pub mean: f64,
+    pub maximum: f64,
+    pub seconds: i64,
+}
+
+impl TemperatureSummary {
+    fn record(target: &mut Option<Self>, value: f64, seconds: i64) {
+        let summary = target.get_or_insert(Self { minimum: value, mean: value, maximum: value, seconds: 0 });
+        summary.minimum = summary.minimum.min(value);
+        summary.maximum = summary.maximum.max(value);
+        summary.seconds += seconds;
+        summary.mean += (value - summary.mean) * seconds as f64 / summary.seconds as f64;
+    }
+
+    fn merge(target: &mut Option<Self>, part: Option<Self>) {
+        if let Some(part) = part {
+            Self::record(target, part.mean, part.seconds);
+            if let Some(summary) = target {
+                summary.minimum = summary.minimum.min(part.minimum);
+                summary.maximum = summary.maximum.max(part.maximum);
+            }
+        }
+    }
+}
+
 /// One hour, day, month or year of a report, or its total.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReportRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured_outdoor: Option<TemperatureSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub climate_outdoor: Option<TemperatureSummary>,
     #[serde(default)] pub shared_kwh: f64,
     #[serde(default)] pub shared_chf: f64,
     #[serde(default)] pub shared_fee_chf: f64,
@@ -2048,7 +2112,6 @@ fn costs(rows: &[EnergyRow], settings: &EnergySettings, range: &Range, now: i64,
     // have a tariff; a price may be zero or negative
     let mut prices: Option<(f64, f64)> = None;
     if let (Some(context), false) = (context, projecting.is_empty()) {
-        let temperature = projecting.iter().any(|(_, m)| m.uses_temperature());
         // every quarter hour of the range, the first and the last one as far as the range reaches
         let mut bucket = range.start - range.start.rem_euclid(QUARTER);
         while bucket < range.end {
@@ -2066,11 +2129,20 @@ fn costs(rows: &[EnergyRow], settings: &EnergySettings, range: &Range, now: i64,
                 target.forecast_seconds += future;
                 projected_seconds += missing;
                 forecast_seconds += future;
-                if temperature && context.temperature(hour).1 {
-                    normal_seconds += missing + future;
+                let temperature = missing > 0 && projecting.iter().any(|(_, model)| model.uses_temperature_at(hour, context, None, false));
+                let future_temperature = future > 0 && projecting.iter().any(|(c, model)| model.uses_temperature_at(hour, context, context.circuit_modes.get(c.code()).copied(), true));
+                let duration = (if temperature { missing } else { 0 }) + (if future_temperature { future } else { 0 });
+                if duration > 0 {
+                    let (value, from_normal) = context.temperature(hour);
+                    if from_normal {
+                        normal_seconds += duration;
+                        TemperatureSummary::record(&mut target.climate_outdoor, value, duration);
+                    } else {
+                        TemperatureSummary::record(&mut target.measured_outdoor, value, duration);
+                    }
                 }
                 for (consumer, model) in &projecting {
-                    let kwh = model.power(hour, context) * (missing + future) as f64 / HOUR as f64;
+                    let kwh = model.projected_energy(*consumer, hour, missing, future, context);
                     if kwh == 0.0 {
                         continue;
                     }
@@ -2237,6 +2309,8 @@ fn costs(rows: &[EnergyRow], settings: &EnergySettings, range: &Range, now: i64,
         ..ReportRow::default()
     };
     for row in &out {
+        TemperatureSummary::merge(&mut total.measured_outdoor, row.measured_outdoor);
+        TemperatureSummary::merge(&mut total.climate_outdoor, row.climate_outdoor);
         total.shared_kwh += row.shared_kwh;
         total.shared_chf += row.shared_chf;
         total.shared_fee_chf += row.shared_fee_chf;
@@ -2260,10 +2334,22 @@ fn costs(rows: &[EnergyRow], settings: &EnergySettings, range: &Range, now: i64,
         }
     }
     let mut projection = Projection::default();
+    if let Some(context) = context {
+        projection.circuit_inputs.clone_from(&context.circuit_inputs);
+        projection.pool_inputs.clone_from(&context.pool_inputs);
+        projection.hot_water_inputs.clone_from(&context.hot_water_inputs);
+        projection.circuit_modes.clone_from(&context.circuit_modes);
+    }
     if let Some(models) = &models {
+        for (code, pool) in &mut projection.pool_inputs {
+            pool.kw_per_degree = Consumer::parse(code).and_then(|c| models.get(&c)).and_then(|model| model.pool_kw_per_degree);
+        }
         let share = |part: i64, whole: i64| if whole > 0 { part as f64 / whole as f64 } else { 0.0 };
         projection.share = share(total.projected_seconds, total.seconds);
         projection.normals_share = share(normal_seconds, projected_seconds + forecast_seconds);
+        if normal_seconds > 0 {
+            projection.climate_station = Some(settings.assignment.climate_station.as_deref().unwrap_or(crate::climate::LEGACY_STATION).to_owned());
+        }
         projection.methods = present
             .iter()
             .filter(|c| !c.heater() && **c != Consumer::Pool)
@@ -2324,6 +2410,22 @@ fn vat_unchecked(settings: &EnergySettings, from_day: i64, to_day: i64) -> bool 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn persisted_forecast_limits_default_for_older_documents_and_validate_together() {
+        let old: Assignment = serde_json::from_value(serde_json::json!({"hot_water_rise":3.0})).unwrap();
+        assert_eq!((old.heat_limit, old.cool_limit), (15.0, 24.0));
+        let mut settings = EnergySettings::default();
+        settings.assignment.heat_limit = 13.0;
+        settings.assignment.cool_limit = 21.5;
+        let saved = serde_json::to_string(&validate(settings.clone()).unwrap()).unwrap();
+        let restored: EnergySettings = serde_json::from_str(&saved).unwrap();
+        let baseline = restored.assignment.forecast_inputs();
+        assert_eq!((baseline.heat_limit, baseline.cool_limit), (13.0, 21.5));
+        settings.assignment.cool_limit = 13.0;
+        assert_eq!(validate(settings.clone()).unwrap_err().reason, Reason::LimitOrder);
+        settings.assignment.heat_limit = -51.0;
+        assert_eq!(validate(settings).unwrap_err().reason, Reason::OutOfRange);
+    }
     use super::zurich::*;
     use super::*;
     use crate::graphs::Timing;

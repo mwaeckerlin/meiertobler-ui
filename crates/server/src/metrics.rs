@@ -60,6 +60,8 @@ pub enum Observation {
     Value(f64),
     /// The sensor reads −273.15 or the device sent `null`.
     Missing,
+    /// The SmartGuard reported that this datapoint is unavailable on this installation.
+    Unavailable,
     /// The read failed, was refused, or its answer is no value of the datapoint.
     Failed,
 }
@@ -560,7 +562,7 @@ fn device_families(readings: &BTreeMap<Series, Observation>) -> Vec<Family> {
         let flag = match observation {
             Observation::Value(_) => 0.0,
             Observation::Missing => 1.0,
-            Observation::Failed => continue,
+                    Observation::Unavailable | Observation::Failed => continue,
         };
         missing.add(vec![("unit", series.unit.key()), ("datapoint", series.id.to_string())], flag);
     }

@@ -229,6 +229,20 @@ fn reading(unit: Unit, id: u32) -> Option<Reading> {
     last_known(unit, id).map(|(a, _)| a.reading)
 }
 
+pub(crate) fn inactive_datapoint(unit: Unit, id: u32) -> bool {
+    let value = reading(unit, id);
+    if unsupported(unit, id) || matches!(value, Some(Reading::Missing { .. })) {
+        return true;
+    }
+    value.and_then(|reading| reading.number()).is_some_and(|number| inactive_indicator(unit, id, number))
+}
+
+/// These codes record a missing sensor or a signal at rest.
+pub(crate) fn inactive_indicator(unit: Unit, id: u32, value: f64) -> bool {
+    value == 0.0 && ((unit == Unit::Controller && matches!(id, LOCK | GRID))
+        || (unit.kind() == UnitKind::Circuit && id == 5804))
+}
+
 /// The text of the lock: the device's value and the plain line.
 pub fn lock_line() -> (String, &'static str, Option<String>) {
     let dp = Catalogue::embedded().find(Unit::Controller, LOCK);
@@ -372,8 +386,13 @@ pub fn status() -> Status {
     let (lock_value, lock_state, lock_plain) = lock_line();
     let (grid_value, grid_state, commanding) = grid_line();
     let name = |id: u32| Catalogue::embedded().find(Unit::Controller, id).map(datapoint_name).unwrap_or_default();
-    let mut grid_rows = vec![StatusRow { state: lock_state, text: format!("{}: {lock_value}{}", name(LOCK), lock_plain.clone().map(|p| format!(" · {p}")).unwrap_or_default()) }];
-    grid_rows.push(StatusRow { state: grid_state, text: format!("{}: {grid_value}", name(GRID)) });
+    let mut grid_rows = Vec::new();
+    if !inactive_datapoint(Unit::Controller, LOCK) {
+        grid_rows.push(StatusRow { state: lock_state, text: format!("{} · {lock_value}{}", name(LOCK), lock_plain.clone().map(|p| format!(" · {p}")).unwrap_or_default()) });
+    }
+    if !inactive_datapoint(Unit::Controller, GRID) {
+        grid_rows.push(StatusRow { state: grid_state, text: format!("{} · {grid_value}", name(GRID)) });
+    }
     if let Some(notice) = operator_notice() {
         grid_rows.push(StatusRow { state: "info", text: notice });
     }
@@ -399,15 +418,18 @@ pub fn status() -> Status {
     if let Some(operator) = network_operator() {
         links.extend(operator.sources.into_iter().map(|source| NavLink { label: t(&source.label), href: source.href, icon: None }));
     }
-    Status {
-        state,
-        text,
-        groups: vec![
+    let mut groups = vec![
             StatusGroup { title: t("alarm.title"), rows: vec![StatusRow { state: fault_state, text: fault_text }] },
             StatusGroup { title: t("operating.group_device"), rows: vec![StatusRow { state: link.state, text: link.text }] },
             StatusGroup { title: t("system.recorder"), rows: vec![recording] },
-            StatusGroup { title: t("overview.grid"), rows: grid_rows },
-        ],
+    ];
+    if !grid_rows.is_empty() {
+        groups.push(StatusGroup { title: t("overview.grid"), rows: grid_rows });
+    }
+    Status {
+        state,
+        text,
+        groups,
         commands,
         links,
     }

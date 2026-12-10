@@ -219,25 +219,36 @@ fn definitions(pieces: &[Piece]) -> Vec<(&str, String)> {
 
 /// Shows the original label and its abbreviation definitions.
 pub fn table_label(text: &str) -> AnyView {
-    label_with_definitions(text, false)
+    let text = text.to_owned();
+    label_with_definitions(Signal::derive(move || text.clone()), false, None)
 }
 
 /// Datapoint rows reveal the definitions when the reader taps or focuses the name.
 pub fn datapoint_label(text: &str) -> AnyView {
-    label_with_definitions(text, true)
+    let text = text.to_owned();
+    label_with_definitions(Signal::derive(move || text.clone()), true, None)
 }
 
-fn label_with_definitions(text: &str, focusable: bool) -> AnyView {
-    let pieces = GLOSSARY.with(|g| abbreviations(text, g.borrow().as_slice()));
-    let label = text.to_lowercase();
-    let notes = definitions(&pieces).into_iter()
-        .filter(|(_, meaning)| !label.contains(&meaning.to_lowercase()))
-        .map(|(word, meaning)| format!("{word} = {meaning}"))
-        .collect::<Vec<_>>();
-    let focus = (focusable && !notes.is_empty()).then_some("0");
+pub fn datapoint_label_with_help(text: Signal<String>, trigger: AnyView) -> AnyView {
+    label_with_definitions(text, true, Some(trigger))
+}
+
+fn label_with_definitions(text: Signal<String>, focusable: bool, trigger: Option<AnyView>) -> AnyView {
+    let notes = Memo::new(move |_| text.with(|text| {
+        let pieces = GLOSSARY.with(|g| abbreviations(text, g.borrow().as_slice()));
+        let label = text.to_lowercase();
+        definitions(&pieces).into_iter()
+            .filter(|(_, meaning)| !label.contains(&meaning.to_lowercase()))
+            .map(|(word, meaning)| format!("{word} = {meaning}"))
+            .collect::<Vec<_>>()
+    }));
+    let name = match trigger {
+        Some(trigger) => crate::help::attach_help(text, trigger, abbreviated),
+        None => (move || text.with(|text| abbreviated(text))).into_any(),
+    };
     view! {
-        <span class="name" tabindex=focus>{render_pieces(pieces)}</span>
-        {(!notes.is_empty()).then(|| view! { <small class="abbr-definitions">{notes.join(" · ")}</small> })}
+        <span class="name" tabindex=move || (focusable && notes.with(|notes| !notes.is_empty())).then_some("0")>{name}</span>
+        {move || notes.with(|notes| (!notes.is_empty()).then(|| view! { <small class="abbr-definitions">{notes.join(" · ")}</small> }))}
     }.into_any()
 }
 

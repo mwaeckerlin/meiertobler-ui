@@ -1,8 +1,9 @@
 import { expect } from '@playwright/test'
+import { withExpandedApp } from './screenshot-layout.mjs'
 
 /** Photograph both compressor charts, even when a row break initially separates them. */
 export async function captureCompressorCharts (page, capture) {
-  const board = page.locator('.board-cards[data-row="dashboard"]')
+  const board = page.locator('.board-cards[data-row="dashboard"] > .board-group[data-card-group="history"]')
   const hours = board.locator('.slot[data-card^="chart:hours:"]')
   const starts = board.locator('.slot[data-card^="chart:cycles:"]')
   await expect(hours).toHaveCount(1)
@@ -21,9 +22,10 @@ export async function captureCompressorCharts (page, capture) {
     await move(starts, -1)
   }
   try {
-    await hours.evaluate(el => el.scrollIntoView({ block: 'start' }))
-    await page.mouse.move(0, 0)
-    await capture([hours, starts])
+    await withExpandedApp(page, async () => {
+      await page.mouse.move(0, 0)
+      await capture([hours, starts])
+    })
   } finally {
     if (split) {
       await move(starts, 1)

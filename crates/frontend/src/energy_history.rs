@@ -18,6 +18,7 @@ struct History {
     series: BTreeMap<String, Vec<Reading>>,
     #[serde(default)]
     incomplete: BTreeSet<String>,
+    next: Option<i64>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -36,7 +37,7 @@ enum Observation {
     Gap,
 }
 
-/// Even raw history may be thinned. Its min/max retain changes hidden by an average.
+/// A quarter's extrema distinguish a recorded state from several states in the same aggregate.
 fn observation(reading: &Reading, raw: bool, codes: &[i64]) -> Observation {
     let Some(value) = reading.v else { return Observation::Gap };
     let candidate = match (reading.min, reading.max) {
@@ -52,7 +53,7 @@ fn local_time(seconds: i64) -> String {
     let wall = zurich::local(seconds);
     let day = wall.div_euclid(zurich::DAY);
     let clock = wall.rem_euclid(zurich::DAY);
-    let time = format!("{} {:02}:{:02}", date_text(day), clock / 3600, clock / 60 % 60);
+    let time = format!("{} {:02}:{:02}:{:02}", date_text(day), clock / 3600, clock / 60 % 60, clock % 60);
     if zurich::at_clock(day, clock).1 == zurich::Clock::Twice {
         format!("{time} UTC+{}", zurich::offset(seconds) / 3600)
     } else {
@@ -72,6 +73,12 @@ fn chronology(readings: &[Reading], start: i64, end: i64, raw: bool, codes: &[i6
     entries
 }
 
+#[derive(Clone, Default)]
+struct Timeline {
+    entries: Vec<(i64, Observation)>,
+    incomplete: bool,
+}
+
 pub(super) fn history_link(label: String, unit: Unit, start: i64, end: i64) -> impl IntoView {
     let href = format!("{}?from={start}&to={end}#{DETAIL}", crate::format::unit_href(unit));
     view! { <a href=href>{label}</a> }
@@ -84,8 +91,9 @@ pub(super) fn CircuitHistory(unit: Unit) -> impl IntoView {
     move || {
         let query = query.read();
         let bound = |name| query.get(name)?.parse::<i64>().ok().filter(|n| (0..=253402300799).contains(n));
-        let now = (js_sys::Date::now() / 1000.0) as i64;
+        let now = ui_kit::format::now_seconds() as i64;
         let (start, end) = bound("from").zip(bound("to")).unwrap_or((now - 86400, now));
+        let end = end.min(now + 1);
         let open = hash.get().trim_start_matches('#') == DETAIL;
         view! { <PeriodHistory unit=unit start=start end=end open=open /> }
     }
@@ -93,18 +101,73 @@ pub(super) fn CircuitHistory(unit: Unit) -> impl IntoView {
 
 #[component]
 fn PeriodHistory(unit: Unit, start: i64, end: i64, open: bool) -> impl IntoView {
+    let date_field = |first: bool| {
+        let navigate = leptos_router::hooks::use_navigate();
+        let day = |at| zurich::local(at).div_euclid(zurich::DAY);
+        let today = day(ui_kit::format::now_seconds() as i64);
+        let first_day = day(start).min(today);
+        let last_day = day(end - 1).min(today);
+        view! {
+            <label>{t(if first { "energy.from" } else { "energy.to" })}
+                <input type="date" prop:value=zurich::format_date(if first { first_day } else { last_day })
+                    max=zurich::format_date(if first { last_day } else { today })
+                    min=(!first).then(|| zurich::format_date(first_day))
+                    on:change=move |ev| {
+                        let Some(selected) = zurich::parse_date(&event_target_value(&ev)) else { return };
+                        let now = ui_kit::format::now_seconds() as i64;
+                        if selected > day(now) { return; }
+                        let (from, to) = if first {
+                            (zurich::midnight(selected), end)
+                        } else {
+                            (start, zurich::midnight(selected + 1).min(now + 1))
+                        };
+                        if from < to {
+                            navigate(&format!("{}?from={from}&to={to}#{DETAIL}", crate::format::unit_href(unit)), Default::default());
+                        }
+                    } />
+            </label>
+        }
+    };
     let series = Series::new(unit, CIRCUIT_STATE).key();
     let path = format!("/api/history?series={series}&from={start}&to={end}&whole_intervals=true");
-    let result = RwSignal::new(None::<Result<History, Failure>>);
+    let key = series.clone();
+    let dp = Catalogue::embedded().find(unit, CIRCUIT_STATE).expect("catalogued circuit operating state");
+    let result = RwSignal::new(None::<Result<Timeline, Failure>>);
     let started = RwSignal::new(false);
     let load = Callback::new(move |()| {
         if end <= start || started.get_untracked() { return }
         started.set(true);
         result.set(None);
         let path = path.clone();
+        let key = key.clone();
         spawn_local(async move {
-            let answer = get::<History>(&path).await;
-            let _ = result.try_set(Some(answer));
+            let codes: Vec<_> = dp.options().into_iter().map(|(code, _)| code).collect();
+            let mut timeline = Timeline::default();
+            let mut cursor = start;
+            loop {
+                let page = match get::<History>(&format!("{path}&state_cursor={cursor}")).await {
+                    Ok(page) => page,
+                    Err(error) => {
+                        let _ = result.try_set(Some(Err(error)));
+                        return;
+                    }
+                };
+                if result.try_with_untracked(|_| ()).is_none() { return; }
+                let points = page.series.get(&key).map_or(&[][..], Vec::as_slice);
+                for (at, state) in chronology(points, cursor, end, page.resolution == "raw", &codes) {
+                    if timeline.entries.last().map(|&(_, previous)| previous) != Some(state) {
+                        timeline.entries.push((at, state));
+                    }
+                }
+                timeline.incomplete |= page.incomplete.contains(&key);
+                let Some(next) = page.next else { break };
+                if next <= cursor || next >= end {
+                    let _ = result.try_set(Some(Err(Failure::Unreachable("invalid circuit history continuation".to_owned()))));
+                    return;
+                }
+                cursor = next;
+            }
+            let _ = result.try_set(Some(Ok(timeline)));
         });
     });
     if open { load.run(()); }
@@ -116,28 +179,26 @@ fn PeriodHistory(unit: Unit, start: i64, end: i64, open: bool) -> impl IntoView 
                 <ErrorBox failure=error.clone() />
                 <button type="button" on:click=move |_| { started.set(false); load.run(()); }>{t("ui.view.retry")}</button>
             }.into_any(),
-            Some(Ok(history)) => {
-                let dp = Catalogue::embedded().find(unit, CIRCUIT_STATE).expect("catalogued circuit operating state");
-                let codes: Vec<_> = dp.options().into_iter().map(|(code, _)| code).collect();
-                let points = history.series.get(&series).map_or(&[][..], Vec::as_slice);
-                let states = chronology(points, start, end, history.resolution == "raw", &codes);
+            Some(Ok(timeline)) => {
+                let states = &timeline.entries;
                 if states.iter().all(|(_, state)| *state == Observation::Gap) {
                     return view! { <p data-history-series=series.clone()>{t("energy.circuit_history_empty")}</p> }.into_any();
                 }
-                let gap = history.incomplete.contains(&series) && !states.iter().any(|(_, state)| *state == Observation::Gap);
-                let rows = states.into_iter().map(|(at, state)| {
+                let gap = timeline.incomplete && !states.iter().any(|(_, state)| *state == Observation::Gap);
+                let rows = states.iter().enumerate().map(|(index, &(at, state))| {
+                    let until = states.get(index + 1).map_or(end, |&(next, _)| next);
                     let (code, label) = match state {
                         Observation::State(code) => (Some(code.to_string()), option_label(dp, code)),
                         Observation::Mixed => (None, t("energy.circuit_history_mixed")),
                         Observation::Unknown => (None, t("energy.circuit_history_unknown")),
                         Observation::Gap => (None, t("energy.circuit_history_gap")),
                     };
-                    view! { <tr data-at=at data-state-code=code><td>{local_time(at)}</td><td>{label}</td></tr> }
+                    view! { <tr data-at=at data-until=until data-state-code=code><td>{local_time(at)}</td><td>{local_time(until)}</td><td>{label}</td></tr> }
                 }).collect_view();
                 view! {
                     <table data-history-series=series.clone()>
                         <caption>{tf("energy.circuit_history_range", &[("from", local_time(start)), ("to", local_time(end))])}</caption>
-                        <thead><tr><th scope="col">{t("changes.time")}</th><th scope="col">{t("table.state")}</th></tr></thead>
+                        <thead><tr><th scope="col">{t("energy.from")}</th><th scope="col">{t("energy.to")}</th><th scope="col">{t("table.state")}</th></tr></thead>
                         <tbody>{rows}</tbody>
                     </table>
                     {gap.then(|| view! { <small>{t("energy.circuit_history_gap")}</small> })}
@@ -152,6 +213,7 @@ fn PeriodHistory(unit: Unit, start: i64, end: i64, open: bool) -> impl IntoView 
             }
         }>
             <summary id=DETAIL>{t("energy.circuit_history")}</summary>
+            <div class="history-dates">{date_field(true)}{date_field(false)}</div>
             {body}
         </details>
     }

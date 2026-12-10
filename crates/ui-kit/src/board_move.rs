@@ -28,6 +28,7 @@ struct Drag {
     grid: HtmlElement,
     scope: Scope,
     scroll_area: Option<HtmlElement>,
+    page: Option<HtmlElement>,
     grid_width: i32,
     pointer: i32,
     point: (i32, i32),
@@ -57,12 +58,23 @@ impl Drag {
         contains(&self.grid) && self.scroll_area.as_ref().is_none_or(contains)
     }
 
-    fn hold_board_rows(&mut self) {
-        if self.scope == Scope::Board && self.grid_width != self.grid.client_width() {
+    fn hold_rows(&mut self) {
+        if self.grid_width != self.grid.client_width() {
             let style = self.grid.style();
             let _ = style.remove_property("--board-drag-rows");
-            if let Some(computed) = window().get_computed_style(&self.grid).ok().flatten()
-                && let Ok(rows) = computed.get_property_value("grid-template-rows") {
+            let rows = match self.scope {
+                // CSSOM rounds fractional tracks. On long lists, restoring that
+                // rounded string changes both row heights and the scroll limit.
+                Scope::Series => self.grid.query_selector_all(self.scope.selector()).ok().map(|items| {
+                    (0..items.length()).filter_map(|index| {
+                        let row = items.get(index)?.dyn_into::<Element>().ok()?;
+                        Some(format!("{}px", row.get_bounding_client_rect().height()))
+                    }).collect::<Vec<_>>().join(" ")
+                }),
+                Scope::Board => window().get_computed_style(&self.grid).ok().flatten()
+                    .and_then(|computed| computed.get_property_value("grid-template-rows").ok()),
+            };
+            if let Some(rows) = rows {
                 let _ = style.set_property("--board-drag-rows", &rows);
             }
             self.grid_width = self.grid.client_width();
@@ -167,6 +179,9 @@ impl Drag {
         let _ = style.remove_property("--board-drag-x");
         let _ = style.remove_property("--board-drag-y");
         let _ = self.grid.style().remove_property("--board-drag-rows");
+        if let Some(page) = &self.page {
+            let _ = page.style().remove_property("--board-drag-page-height");
+        }
     }
 }
 
@@ -175,7 +190,7 @@ fn next_frame(active: ActiveDrag) {
     let frame = request_animation_frame_with_handle(move || {
         let running = active.try_update_value(|drag| {
             let Some(drag) = drag else { return false };
-            drag.hold_board_rows();
+            drag.hold_rows();
             let y = drag.point.1;
             let height = document().document_element().map(|el| el.client_height()).unwrap_or_default();
             let (top, bottom) = drag.scroll_area.as_ref().map_or((0, height), |area| {
@@ -233,19 +248,27 @@ pub(crate) fn ChartGrip(key: String, #[prop(into)] label: Signal<String>, on_mov
         ev.prevent_default();
         let rect = slot.get_bounding_client_rect();
         let point = (ev.client_x(), ev.client_y());
-        let _ = slot.set_attribute("data-dragging", "");
-        let scroll_area = (scope == Scope::Series).then(|| {
+        let board_scroll_area = grid.closest(".app-main").ok().flatten().and_then(|element| element.dyn_into::<HtmlElement>().ok());
+        let page = if scope == Scope::Board {
+            board_scroll_area.clone().or_else(|| document().document_element().and_then(|root| root.dyn_into::<HtmlElement>().ok()))
+        } else { None };
+        if let Some(page) = &page {
+            let height = page.scroll_height();
+            let _ = page.style().set_property("--board-drag-page-height", &format!("{height}px"));
+        }
+        let scroll_area = if scope == Scope::Series {
             grid.parent_element().and_then(|element| element.dyn_into::<HtmlElement>().ok())
                 .filter(|area| area.scroll_height() > area.client_height())
                 .or_else(|| grid.closest("dialog").ok().flatten().and_then(|element| element.dyn_into::<HtmlElement>().ok()))
-        }).flatten();
+        } else { board_scroll_area };
         let mut drag = Drag {
-            slot, grid, scope, scroll_area, grid_width: -1, pointer: ev.pointer_id(), point,
+            slot, grid, scope, scroll_area, page, grid_width: -1, pointer: ev.pointer_id(), point,
             grab: (f64::from(point.0) - rect.left(), f64::from(point.1) - rect.top()),
             translation: (0.0, 0.0), scroll: window_scroll(), target: None, frame: None,
         };
         drag.scroll = drag.position();
-        drag.hold_board_rows();
+        drag.hold_rows();
+        let _ = drag.slot.set_attribute("data-dragging", "");
         active.set_value(Some(drag));
         next_frame(active);
     };

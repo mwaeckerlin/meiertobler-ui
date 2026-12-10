@@ -27,17 +27,6 @@
 
 /* the short text under the title of a page wraps into columns, so it fills the width beside it */
 :is(.shift-page, .changes-page, .errors-page, .operating-page, .energy-page) > h1 + p { color: var(--text-quiet); column-width: 36rem; column-gap: var(--wide); }
-.energy-settings-group > h2 + p { max-inline-size: 78ch; color: var(--text-quiet); }
-
-.circuit-preferences, .inactive-preferences > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: var(--gap); }
-.inactive-preferences { grid-column: 1 / -1; }
-.inactive-preferences[open] > div { margin-block-start: var(--gap); }
-.circuit-preferences > :is(h2, p) { grid-column: 1 / -1; margin: 0; }
-.circuit-preferences fieldset { display: grid; align-content: start; gap: var(--short); min-inline-size: 0; margin: 0; padding: var(--gap); border: var(--hairline) solid var(--line); border-radius: var(--radius); background: var(--surface); }
-.circuit-preferences legend { max-inline-size: 100%; padding-inline: var(--close); overflow-wrap: anywhere; }
-.circuit-preferences label { display: grid; grid-template-columns: minmax(0,1fr); gap: var(--close); }
-.circuit-preferences :is(input, select) { box-sizing: border-box; min-inline-size: 0; inline-size: 100%; }
-
 /* a name or value in a narrow place breaks a long compound word at a syllable of the page language */
 th, td, fieldset.energy-group > legend { hyphens: auto; }
 
@@ -52,7 +41,7 @@ details.reason { margin-top: var(--close); color: var(--text-quiet); font-size: 
 details.reason summary { cursor: pointer; }
 details.reason p { margin: var(--close) 0; }
 
-.reading::before, table.units td[data-state]::before {
+.reading::before {
   content: "";
   display: inline-block;
   width: 0.6em;
@@ -64,12 +53,11 @@ details.reason p { margin: var(--close) 0; }
 
 .loading { color: var(--text-muted); }
 
-.system { container: system / inline-size; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap); hyphens: auto; overflow-wrap: anywhere; }
+.system { container: system / inline-size; display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-columns: minmax(0, 1fr); gap: var(--gap); hyphens: auto; overflow-wrap: anywhere; }
 .export {
   display: grid;
   grid-template-columns: minmax(13rem, 1fr) minmax(0, 2fr);
-  grid-template-areas: "intro form" "privacy form";
-  grid-template-rows: max-content 1fr;
+  grid-template-areas: "intro form";
   align-items: start;
   gap: var(--gap);
   padding: var(--gap);
@@ -80,8 +68,6 @@ details.reason p { margin: var(--close) 0; }
 }
 .export-intro { grid-area: intro; }
 .export-intro h2, .export-form p { margin: 0; }
-.export-privacy { grid-area: privacy; margin: 0; color: var(--text-quiet); font-size: var(--size-small); }
-.export-privacy p { margin: var(--short) 0 0; }
 .export-form { grid-area: form; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--short); min-width: 0; }
 .export-choices { container: export-choices / inline-size; min-width: 0; }
 .export .choices {
@@ -126,7 +112,7 @@ details.reason p { margin: var(--close) 0; }
 .export-meter progress { grid-column: 1 / -1; width: 100%; height: .65rem; accent-color: var(--accent); }
 .export-retrieve { justify-self: start; max-width: 100%; overflow-wrap: anywhere; }
 @container system (max-width: 46rem) {
-  .export { grid-template: "intro" auto "form" auto "privacy" auto / minmax(0, 1fr); }
+  .export { grid-template: "intro" auto "form" auto / minmax(0, 1fr); }
 }
 
 /* the login: the one block of its page, in a panel */
@@ -240,62 +226,62 @@ table.changes ul.items .value { font-variant-numeric: tabular-nums; }
 nav.pages { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin: var(--gap) 0; }
 nav.pages > span { color: var(--text-quiet); font-size: var(--size-small); }
 
-/* settings: the groups side by side as far as the width allows, each a panel */
-.operating { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: var(--long) var(--gap); align-items: start; margin: var(--gap) 0; }
-.operating-page { overflow-wrap: anywhere; hyphens: auto; }
+/* Settings groups keep their controls together and read from top to bottom. */
+.operating-page { display: grid; gap: var(--long); overflow-wrap: anywhere; hyphens: auto; }
+.operating-page > h1 { margin: 0; }
 .operating-page :is(button, input, select, a.button) { min-inline-size: 0; max-inline-size: 100%; }
-.operating-group h2 { margin: 0 0 var(--short); }
-/* a group is one panel; its fields are lines of the form (ui-kit `.form-row`) without a frame of
-   their own; a value stored in the dialog has an accent bar at its start */
-.operating-fields { background: var(--surface); border-radius: var(--radius); padding: var(--short) var(--gap); }
-.operating-field { margin: 0; padding-left: var(--short); border-left: 0.25rem solid transparent; }
-.operating-field + .operating-field { margin-top: var(--close); }
-.operating-field .form-value > input { width: var(--amount); }
-.operating-field code { color: var(--text-muted); font-size: var(--size-small); }
-.operating-field[data-source="dialog"] { border-left-color: var(--accent); }
-/* the choices of the user: language, display level, overview */
-.view-settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: var(--gap); margin: var(--gap) 0 var(--long); }
-.view-settings > section { padding: 0.75rem var(--gap); background: var(--surface); border-radius: var(--radius); }
-.view-settings h2 { margin: 0 0 var(--short); }
+.view-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: var(--gap) var(--wide);
+}
+.view-settings > section, .circuit-preferences, .service-settings, .energy-settings-group {
+  border-block-start: var(--hairline) solid var(--line);
+  padding-block-start: var(--gap);
+}
+.view-settings h2, .operating-group h2, .energy-settings-group > h2 { margin: 0 0 var(--short); }
 .view-settings p { margin: var(--short) 0 0; color: var(--text-quiet); font-size: var(--size-small); }
 .view-settings .actions { display: flex; flex-wrap: wrap; gap: var(--short); }
-/* the settings page is one form: its draft, then the bar with «Speichern» and «Abbrechen», which
-   stays at the foot of the window while the page scrolls; its bar at the start shows the state of
-   the draft */
-form.settings-form > fieldset.settings-draft { min-width: 0; margin: 0; padding: 0; border: 0; }
-form.settings-form .form-actions {
-  position: sticky;
-  bottom: 0;
-  z-index: 10;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--short);
-  margin: var(--gap) 0;
-  padding: var(--short) var(--gap);
-  justify-content: flex-end;
-  background: var(--surface);
-  border-left: 0.25rem solid var(--state);
-  border-radius: var(--radius);
-  box-shadow: 0 -0.25rem 1rem var(--shadow);
-}
-form.settings-form .form-actions[data-state="unsaved"] { --state: var(--state-warning); }
-form.settings-form .form-actions[data-state="saved"] { --state: var(--state-success); }
-form.settings-form .form-actions[data-state="clean"] { --state: var(--state-quiet); position: static; box-shadow: none; }
-form.settings-form .form-actions[data-state="clean"] .form-state { display: none; }
-form.settings-form .form-state { flex: 1 1 12rem; margin: 0; color: var(--text-quiet); font-size: var(--size-small); }
-@media (max-width: 36rem) {
-  form.settings-form .form-state { flex-basis: 100%; }
-}
-/* a field the draft changes: the bar at its start in the colour of an unsaved change */
-.operating-field[data-changed="true"] { border-left-color: var(--state-warning); }
+.circuit-preferences { display: grid; gap: var(--short); }
+.enabled-preferences, .inactive-preferences > div { columns: 20rem 5; column-gap: var(--wide); }
+.inactive-preferences[open] > div { margin-block-start: var(--gap); }
+.circuit-preferences fieldset { display: grid; break-inside: avoid; gap: var(--short); min-inline-size: 0; margin: 0 0 var(--gap); padding: 0; border: 0; }
+.circuit-preferences legend { max-inline-size: 100%; padding: 0; margin-block-end: var(--short); font-weight: 600; }
+.circuit-preferences label { display: grid; gap: var(--close); color: var(--text-quiet); font-size: var(--size-small); }
+.circuit-preferences :is(input, select) { box-sizing: border-box; min-inline-size: 0; inline-size: 100%; }
+.service-settings { display: grid; gap: var(--gap); }
+.operating { columns: 23rem 5; column-gap: var(--wide); }
+.operating:not(:has(.operating-group)) { display: none; }
+.operating-group { break-inside: avoid; padding-block-end: var(--gap); }
+.operating-fields { display: grid; gap: var(--short); }
+.operating-field { margin: 0; padding-inline-start: var(--short); border-inline-start: 0.25rem solid transparent; }
+.operating-field .form-value > input { width: var(--amount); }
+.operating-field code { color: var(--text-muted); font-size: var(--size-small); }
+.operating-field[data-source="dialog"] { border-inline-start-color: var(--accent); }
+.operating-field[data-changed="true"] { border-inline-start-color: var(--state-warning); }
+.energy-settings-group > h2 + p { max-inline-size: 70ch; color: var(--text-quiet); }
+form.settings-form > fieldset.settings-draft { display: grid; gap: var(--long); min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+form.settings-form .form-state { margin-block: var(--short); color: var(--text-quiet); font-size: var(--size-small); }
+form.settings-form .form-state:empty { display: none; }
+.device-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--short) var(--long); margin-block-end: var(--gap); }
+.device-identity { min-inline-size: 0; }
+.device-identity h1 { margin: 0; }
+.device-operation { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--close) var(--short); }
+.device-status { font-size: var(--size-small); }
+.unit-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 36rem), 1fr)); gap: var(--gap); align-items: start; }
+.unit-groups .datapoints { min-inline-size: 0; }
+.unit-groups .datapoints:not(:has(tbody > tr)) { display: none; }
+.unit .point-label { display: inline; }
+.unit .point-label .id { margin-inline-start: var(--close); font-weight: normal; color: var(--text-muted); white-space: nowrap; }
+.history-dates { display: flex; flex-wrap: wrap; gap: var(--gap); margin-block: var(--short); }
+.history-dates label { display: grid; gap: var(--close); }
 /* the values another save changed as well, as a list in their message */
 [data-energy="conflicts"] ul { margin: var(--close) 0 0; padding-left: 1.25rem; }
 [data-energy="conflicts"] li + li { margin-top: var(--close); }
 
 /* a heading with the (i) button of its help beside it */
-header.with-help { display: flex; align-items: center; }
-header.with-help h3 { margin: 0; }
+header.with-help { display: block; }
+header.with-help > :is(h1, h2, h3) { display: inline; margin: 0; }
 
 /* the page «Raumtemperatur»: per circuit a panel with its shifts, side by side as far as they fit */
 .shift-circuits { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: var(--gap); }
@@ -309,6 +295,26 @@ header.with-help h3 { margin: 0; }
 .stepper .shift-value { min-width: 5rem; text-align: center; font-size: var(--size-heading); font-weight: 600; font-variant-numeric: tabular-nums; }
 
 /* the head of the overview: its title, the period and the arrangement in one line */
+.app-layout {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  block-size: 100dvh;
+}
+.app-main { overflow: auto; }
+.app-main:has(> :is(.overview, .energy-page)) { padding-block-start: 0; }
+:is(.overview, .energy-page) > .page-head {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 5;
+  padding-block: calc(var(--long) + var(--short)) var(--short);
+  background: var(--page);
+}
+@media print {
+  .app-layout { display: block; block-size: auto; }
+  .app-main { overflow: visible; }
+  :is(.overview, .energy-page) > .page-head { position: static; }
+}
 .page-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--short) var(--gap); margin-bottom: var(--short); }
 .page-head h1 { margin: 0; flex: 1 1 auto; }
 .page-head .source { flex-basis: 100%; margin: 0; color: var(--text-quiet); font-size: var(--size-small); }
@@ -316,10 +322,12 @@ fieldset.range { display: flex; flex-wrap: wrap; align-items: center; gap: var(-
 fieldset.range legend { float: left; margin-right: var(--short); padding: 0.375rem 0; color: var(--text-quiet); font-size: var(--size-small); }
 fieldset.range button { padding: 0.25rem 0.625rem; font-size: var(--size-small); }
 
-/* Overview controls occupy one band. The readings below remain independent of the selected
-   history range, apart from the outdoor minimum and maximum. */
-/* Live readings elsewhere on a tall overview must not scroll a pressed chart control out from under the pointer. */
-html:has(.overview .slot[data-chart-press]) { overflow-anchor: none; }
+/* Overview controls occupy one band. Current readings stay independent of the selected
+   history range, which also supplies minimum and maximum. */
+/* Keep the pointer target still when live data replaces the history loading indicator. */
+.app-main:has(.overview .slot:is([data-chart-press], [data-dragging])) { overflow-anchor: none; }
+.overview:has(.slot[data-dragging]) { min-block-size: var(--board-drag-page-height, 0); }
+.overview:has(.slot[data-dragging]) .page-head { min-block-size: var(--drag-header-height, auto); }
 .overview .slot[data-chart-press] {
   position: relative;
   translate: var(--chart-press-shift, none);
@@ -327,9 +335,10 @@ html:has(.overview .slot[data-chart-press]) { overflow-anchor: none; }
 }
 .overview .page-head {
   display: grid;
+  box-sizing: border-box;
   container: overview-controls / inline-size;
   grid-template-columns: minmax(0, 1fr) auto auto;
-  grid-template-areas: "title period arrange" "source period arrange";
+  grid-template-areas: "title arrange period" "source arrange period";
   gap: var(--close) var(--gap);
   align-items: center;
   margin-block-end: var(--gap);
@@ -347,6 +356,8 @@ fieldset.period-control {
   border-radius: var(--radius);
   background: var(--surface);
 }
+.period-picker { display: flex; flex-wrap: wrap; align-items: end; gap: var(--short); }
+.period-picker label { display: grid; gap: var(--close); }
 .overview .period-control { grid-area: period; }
 .period-presets, .period-navigation { display: flex; align-items: center; flex-wrap: wrap; max-inline-size: 100%; }
 .period-presets { gap: var(--close); }
@@ -355,9 +366,7 @@ fieldset.period-control {
 .period-control .period-date { padding-inline: var(--close); font-variant-numeric: tabular-nums; }
 .metric-symbol .icon { inline-size: 1.15em; block-size: 1.15em; flex: none; }
 
-/* Cards follow their saved order. Charts share the width of two small tiles. */
 .overview { position: relative; container: overview-page / inline-size; }
-.overview .board { display: grid; gap: var(--gap); }
 .board-tools { grid-area: arrange; justify-self: end; display: flex; align-items: center; gap: var(--short); }
 .chart-add { display: inline-grid; place-items: center; inline-size: 2.75rem; block-size: 2.75rem; min-inline-size: 0; padding: 0; border-radius: var(--radius-control); font-size: 1.25rem; }
 .board .dashboard-card {
@@ -372,18 +381,10 @@ fieldset.period-control {
   background: var(--surface);
   box-shadow: var(--elevation-rest);
 }
-.card-heading { display: flex; align-items: flex-start; gap: var(--close); }
-.card-heading h3 { order: 1; flex: 1; min-inline-size: 0; margin: 0; }
-.card-heading .metric-symbol { order: 0; }
-:is(.card-heading, .unit-title) .card-name { display: block; text-align: start; font: inherit; color: inherit; hyphens: auto; overflow-wrap: break-word; padding: .35rem 0; background: transparent; border: 0; box-shadow: none; }
-.card-heading .card-name { font-weight: 650; }
-.unit-title .card-name { padding: 0; }
+.board-group[data-card-group="values"] > .dashboard-card { grid-template-rows: auto 1fr auto; }
+.unit-title .card-name { display: block; text-align: start; font: inherit; color: inherit; hyphens: auto; overflow-wrap: break-word; padding: 0; background: transparent; border: 0; box-shadow: none; }
 .unit-title .chart-rename { margin: 0; max-inline-size: 32rem; }
-:is(.card-heading, .unit-title) .card-name:is(:hover, :focus-visible) { color: var(--accent-strong); }
-.board .card-heading :is(.chart-menu-button, .board-grip) { flex: none; margin: 0; }
-.board .card-heading .board-grip { order: 4; }
-.board .card-heading .chart-menu-button { order: 3; }
-.board .card-heading .chart-rename { margin: 0; }
+.unit-title .card-name:is(:hover, :focus-visible) { color: var(--accent-strong); }
 .board .card-body, .board .card-body > * { min-inline-size: 0; }
 .board .card-body > .card, .board .card-body > .chart, .board .card-body > .chart-frame > .chart {
   margin: 0; padding: 0; border: 0; border-radius: 0; box-shadow: none;
@@ -422,8 +423,6 @@ fieldset.period-control {
 .chart-grip svg { inline-size: 1rem; block-size: 1.25rem; }
 .chart-grip:is(:hover, :focus-visible) { color: var(--accent-strong); background: var(--hover); }
 .chart-editor-selected .board-grip { margin: 0; }
-.board:has(.slot[data-dragging]) .plot-grid { overflow: clip; cursor: grabbing; grid-template-rows: var(--board-drag-rows, none); }
-.plot-grid:has(> .slot[data-dragging]) > .slot:not([data-dragging]) { max-block-size: 100%; overflow: clip; }
 .chart-editor-selected > li[data-dragging] { background: var(--surface); }
 :is(.slot, li[data-chosen-series])[data-dragging] {
   position: relative;
@@ -455,16 +454,6 @@ fieldset.period-control {
   background: var(--surface); border-radius: var(--radius);
 }
 .chart-rename input { flex: 1 0 100%; inline-size: 100%; min-inline-size: 0; box-sizing: border-box; }
-.overview .plot-grid { display: grid; gap: var(--gap); grid-template-columns: repeat(var(--tile-columns, 1), minmax(0, 1fr)); grid-auto-rows: auto; align-items: start; }
-.overview .plot-grid > .slot { box-sizing: border-box; min-inline-size: 0; }
-.overview .plot-grid > .slot[data-plot] { align-self: stretch; }
-@container overview-page (min-width: 41rem) {
-  .overview .plot-grid { --tile-columns: 2; }
-  .overview .plot-grid > .slot[data-plot] { grid-column: span 2; }
-}
-@container overview-page (min-width: 70rem) { .overview .plot-grid { --tile-columns: 4; } }
-@container overview-page (min-width: 126rem) { .overview .plot-grid { --tile-columns: 6; } }
-@container overview-page (min-width: 168rem) { .overview .plot-grid { --tile-columns: 8; } }
 .dashboard-card { --metric-ink: var(--accent); }
 .dashboard-card[data-card="hot_water"] { --metric-ink: color-mix(in oklab, var(--series-2) 60%, var(--text)); }
 .dashboard-card[data-card="cost"] { --metric-ink: color-mix(in oklab, var(--series-7) 65%, var(--text)); }
@@ -489,14 +478,22 @@ fieldset.period-control {
 .dashboard-card:has(.card-body > [data-state="ok"]) { --reading-state: var(--state-success); }
 .dashboard-card:has(.card-body > :is([data-state="warning"], [data-state="stale"])) { --reading-state: var(--state-warning); }
 .dashboard-card:has(.card-body > [data-state="error"]) { --reading-state: var(--state-error); }
-.overview .card h3 a { color: var(--text); text-decoration: none; }
-.overview .card h3 a:is(:hover, :focus-visible) { color: var(--accent); text-decoration: underline; }
-.overview .card.figure .value { margin: var(--gap) 0 var(--close); overflow-wrap: anywhere; white-space: normal; }
-.overview .metric-quantity { white-space: nowrap; overflow-wrap: normal; }
-.overview .metric-link { color: inherit; text-decoration-color: var(--text-quiet); text-underline-offset: .16em; }
-.overview .metric-link:is(:hover, :focus-visible) { color: var(--accent); text-decoration-color: currentColor; }
-.overview .metric-unit { color: var(--text-quiet); font-size: var(--size-small); font-weight: 400; padding-inline-start: .15em; }
-.overview .card.figure .context { margin: 0; overflow-wrap: anywhere; }
+.overview .card-body > .reading-card { display: flex; flex-direction: column; min-block-size: 100%; }
+.overview .reading-feature { flex: 1 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; }
+.overview .reading-feature:has(> .temperature-range) { grid-template-columns: minmax(0, 1fr) max-content; column-gap: var(--short); }
+.overview .reading-feature > .value { grid-area: 1 / 1; justify-self: center; margin: 0; text-align: center; font-size: clamp(1.5rem, calc(18cqi - 1rem), 4rem); font-weight: 700; line-height: 1.15; overflow-wrap: anywhere; }
+.overview .reading-feature > .value .metric-unit { padding: 0; color: inherit; font: inherit; }
+.overview .metric-quantity { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.overview .metric-unit { color: var(--text-quiet); font-size: .8em; font-weight: 400; padding-inline-start: .15em; }
+.overview .reading-feature > .context { grid-column: 1 / -1; margin: 0; overflow-wrap: anywhere; }
+.overview .reading-feature > .temperature-range { grid-area: 1 / 2; place-self: center end; }
+.overview .reading-feature > .temperature-range dl { display: grid; grid-template-columns: auto auto; }
+.overview .reading-feature > .temperature-range dl > div { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; }
+.overview .reading-feature > .temperature-range dd { text-align: end; }
+@container dashboard-tile (max-width: 12rem) {
+  .overview .reading-feature:has(> .temperature-range) { grid-template-columns: minmax(0, 1fr); row-gap: var(--close); align-content: center; }
+  .overview .reading-feature > .temperature-range { grid-area: 2 / 1; justify-self: end; }
+}
 .overview .temperature-range {
   grid-column: 1 / -1;
   display: flex;
@@ -516,35 +513,14 @@ fieldset.period-control {
 .overview .temperature-range dt, .overview .temperature-range dd { margin: 0; white-space: nowrap; }
 .overview .temperature-range dt span { margin-inline-end: .2em; }
 .overview .temperature-range dd { color: var(--text); font-variant-numeric: tabular-nums; }
-.overview .card.figure .cost-breakdown { grid-column: 1 / -1; font-size: var(--size-small); }
-.overview .card.figure .actions { display: flex; flex-wrap: wrap; gap: var(--short) var(--gap); grid-column: 1 / -1; margin: var(--short) 0 0; font-size: var(--size-small); }
-.overview .card .actions a { min-inline-size: 0; max-inline-size: 100%; overflow-wrap: anywhere; hyphens: auto; }
-.overview .card > dl { grid-template-columns: minmax(0, 1fr); gap: 0; margin-top: var(--short); }
-.overview .metric-pair { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(60%); gap: var(--short); align-items: baseline; padding-block: var(--close); }
+.overview .reading-card > .reading-rows:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(55%); gap: 0 var(--short); margin-block: var(--short) 0; font-size: 1rem; }
+.overview .metric-pair { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; align-items: baseline; padding-block: var(--close); }
 .overview .metric-pair + .metric-pair { border-block-start: var(--hairline) solid var(--line); }
-.overview .metric-pair dd { white-space: normal; overflow-wrap: anywhere; }
-.overview .card.pump dl { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(45%) max-content; column-gap: var(--close); }
-.overview .pump .metric-pair,
-.overview .pump .metric-pair dd:has(.metric-number),
-.overview .pump .metric-link:has(.metric-number),
-.overview .pump .metric-quantity {
-  display: grid;
-  grid-template-columns: subgrid;
-  grid-column: 1 / -1;
-  align-items: baseline;
-}
-.overview .pump .metric-pair { column-gap: inherit; }
-.overview .pump .metric-pair dd,
-.overview .pump .metric-pair dd:has(.metric-number) { grid-column: 2 / -1; text-align: end; }
-.overview .pump .metric-number { grid-column: 1; text-align: end; font-variant-numeric: tabular-nums; }
-.overview .pump .metric-unit { grid-column: 2; padding: 0; text-align: start; white-space: normal; }
-.overview .pump .metric-pair dd small { grid-column: 1 / -1; }
-.overview .circuit .metric-pair dd { text-align: end; font-size: 1rem; }
-.overview .circuit .metric-pair:first-child dd { font-size: var(--size-figure); }
-.overview .circuit .metric-pair dt { color: var(--text-muted); }
-.overview .circuit .actions { margin-top: auto; padding-top: var(--short); }
-.overview .circuit .actions a { display: inline-block; text-underline-offset: .2em; }
-.overview .card.grid { display: flex; }
+.overview .metric-pair > dt { grid-column: 1; color: var(--text-muted); }
+.overview .metric-pair > dd { grid-column: 2; margin: 0; text-align: end; font-size: 1.25rem; font-weight: 700; white-space: normal; overflow-wrap: anywhere; }
+.overview .metric-pair .metric-unit { padding: 0; font: inherit; }
+.overview .metric-pair > dd > .temperature-range { justify-content: end; }
+.overview .reading-table :is(th:last-child, td) { text-align: end; font-variant-numeric: tabular-nums; }
 /* Arrange the heading by its own space at the reader's chosen text size. */
 @container overview-controls (max-width: 52rem) {
   .overview .page-head h1 { grid-area: 1 / 1 / 2 / 3; }
@@ -558,26 +534,6 @@ fieldset.period-control {
 }
 @container overview-controls (max-width: 21rem) {
   .overview .period-control .period-presets { flex: 1 1 100%; }
-}
-@container overview-page (max-width: 22rem) {
-  .board .dashboard-card { padding: var(--short); }
-  .overview .metric-pair { grid-template-columns: minmax(0, 1fr) auto; }
-}
-/* The controls keep their touch targets. A narrow tile gives the name the full next line. */
-@container dashboard-tile (max-width: 20rem) {
-  .board .card-heading { display: grid; grid-template-columns: 1fr auto auto; }
-  .board .card-heading h3 { grid-column: 1 / -1; grid-row: 2; }
-  .board .card-heading .chart-menu-button { grid-column: 2; }
-  .board .card-heading .board-grip { grid-column: 3; }
-}
-@container dashboard-tile (max-width: 12rem) {
-  .board .card-heading { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .board .card-heading :is(.metric-symbol, .chart-menu-button, .board-grip) {
-    max-inline-size: 100%;
-    min-inline-size: 0;
-    padding-inline: 0;
-  }
-  .board .card-heading .metric-symbol { block-size: auto; aspect-ratio: 1; }
 }
 @container overview-page (max-width: 12rem) {
   .overview .page-head { grid-template: "title" auto "arrange" auto "period" auto "source" auto / minmax(0, 1fr); }
@@ -594,16 +550,14 @@ fieldset.period-control {
 
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 30rem), 1fr)); gap: var(--gap); }
 
-/* The two short lists of device details share a column beside the recording status on tablets. */
 .system > h1 { margin: 0; }
 .system-facts { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap); }
-@container system (min-width: 44rem) {
-  .system-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .system-facts .recorder { grid-column: 2; grid-row: 1 / span 2; }
-}
-@container system (min-width: 64rem) {
-  .system-facts { grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.5fr); }
-  .system-facts .recorder { grid-area: auto; }
+@container system (min-width: 100rem) {
+  .system > h1 { grid-column: 1 / span 2; }
+  .system > .export { grid-column: 1; grid-row: 2; align-self: start; }
+  .system-facts { grid-column: 2; grid-row: 2; align-content: start; }
+  .system-units { grid-column: 1; grid-row: 3 / span 2; align-self: start; }
+  .system-models, .system-catalogue { grid-column: 2; align-self: start; }
 }
 .system dl { display: grid; grid-template-columns: fit-content(50%) minmax(0, 1fr); gap: var(--close) var(--gap); margin: 0; }
 .system dt { color: var(--text-quiet); }
@@ -623,12 +577,7 @@ details.model summary { cursor: pointer; }
 @container energy-page (max-width: 24rem) {
   .energy-page .period-control { inline-size: 100%; }
   .energy-page .period-presets button { white-space: normal; }
-  .energy-page .energy-picker { justify-content: start; }
 }
-.energy-picker { display: flex; flex-wrap: wrap; justify-content: end; align-items: end; gap: var(--short); margin-block-end: var(--gap); }
-.energy-picker .field { display: grid; grid-template-columns: minmax(0, 1fr); min-inline-size: 0; max-inline-size: 100%; gap: var(--close); }
-.energy-picker input { box-sizing: border-box; min-inline-size: 0; max-inline-size: 100%; }
-.energy-picker .field > span { color: var(--text-quiet); font-size: var(--size-small); }
 .energy-circuit-history { margin-block: var(--short); }
 .energy-circuit-history summary { width: fit-content; max-width: 100%; }
 .circuit-history-table { width: 100%; margin-top: var(--short); table-layout: fixed; }
@@ -666,8 +615,32 @@ table.energy-grid [data-state="unassigned"] { color: var(--text-quiet); font-siz
     table.energy-grid .energy-amount { overflow-wrap: break-word; hyphens: none; }
   }
 }
-.energy-scope { display: inline-flex; align-items: center; gap: var(--close); }
+.energy-simulation {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--short) var(--gap);
+  min-inline-size: 0;
+  margin: var(--gap) 0;
+  padding: var(--short) 0;
+  border: 0;
+  border-block-start: var(--hairline) solid var(--line);
+}
+.energy-simulation legend { font-weight: 600; }
+.energy-simulation .field {
+  display: grid;
+  flex: 1 1 13rem;
+  min-inline-size: 0;
+  align-content: end;
+  gap: var(--close);
+}
+.energy-simulation input { inline-size: 8rem; max-inline-size: 100%; }
+.energy-simulation .message { flex-basis: 100%; }
 .energy-tariff-details { margin-block: var(--short); }
+.energy-page > :is(.energy-breakdown, .energy-tariff-details) > summary {
+  padding-block: var(--short);
+  font-weight: 600;
+}
 .energy-templates { display: flex; flex-wrap: wrap; align-items: center; gap: var(--short); margin: var(--gap) 0; }
 .energy-template-details { display: grid; gap: var(--short); }
 .energy-template-details .condition, .energy-source { color: var(--text-quiet); margin: 0; }
@@ -680,24 +653,17 @@ fieldset.energy-options .option { display: inline-flex; align-items: center; gap
 .energy-settings { display: grid; gap: var(--gap); margin: var(--gap) 0; }
 .energy-settings > button { justify-self: start; }
 .energy-periods { display: grid; gap: var(--gap); }
-.tariff-groups, .tariff-options {
-  display: grid;
-  /* At most two groups, each at least 28.5rem wide unless the whole form is narrower. */
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(28.5rem, calc((100% - var(--gap)) / 2))), 1fr));
-  gap: var(--gap);
-  align-items: start;
-  min-inline-size: 0;
-}
+.tariff-groups, .tariff-options { columns: 29rem 2; column-gap: var(--wide); min-inline-size: 0; }
 fieldset.energy-period, fieldset.energy-group {
   display: grid;
   gap: var(--short);
   min-inline-size: 0;
   margin: 0;
-  padding: var(--gap);
-  border: var(--hairline) solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
+  padding: var(--short) 0;
+  border: 0;
+  background: transparent;
 }
+:is(.tariff-groups, .tariff-options) > fieldset { break-inside: avoid; margin-block-end: var(--gap); }
 fieldset.energy-period[data-period] {
   padding: var(--short) 0 var(--gap);
   border: 0;
@@ -710,13 +676,11 @@ fieldset.energy-period > legend, fieldset.energy-group > legend {
 }
 fieldset.energy-period[data-period] > legend {
   box-sizing: border-box;
-  width: 100%;
-  padding: var(--short) var(--gap);
-  border-inline-start: .25rem solid var(--accent);
-  border-radius: var(--radius-control);
-  background: linear-gradient(100deg, var(--hover), transparent);
+  inline-size: 100%;
+  padding: var(--short) 0;
+  border-block-end: var(--hairline) solid var(--line);
 }
-fieldset.energy-group > legend { color: var(--accent-strong); }
+fieldset.energy-group > legend { padding-inline: 0; }
 .energy-row { display: grid; min-width: 0; }
 /* a second price component, window or fee starts after a thin line */
 .energy-row[data-component] + .energy-row[data-component], .energy-row[data-window] + .energy-row[data-window], .energy-row[data-fee] + .energy-row[data-fee] {

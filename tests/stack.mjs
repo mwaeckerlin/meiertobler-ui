@@ -366,15 +366,22 @@ export async function upBase ({ identity = true } = {}) {
   return state
 }
 
-// Phase 2: every app variant, each waited for on its health address.
-export async function upApps (state) {
-  const services = ['app-postgres', 'app-mariadb', 'app-mysql', 'app-recording', 'app-live', 'app-expiry', 'app-badtrust', 'app-down', 'app-oidc', 'app-oidc-group', 'app-metrics', 'prometheus']
-  const up = await compose(state, ['--profile', 'oidc', 'up', '-d', ...services])
+// Phase 2: start the app variants and wait for their health addresses.
+export async function upApps (state, { identity = true } = {}) {
+  const apps = [
+    ['app-postgres', 'postgres'], ['app-mariadb', 'mariadb'], ['app-mysql', 'mysql'],
+    ['app-recording', 'recording'], ['app-live', 'live'], ['app-expiry', 'expiry'],
+    ['app-badtrust', 'badtrust'], ['app-down', 'down'], ['app-metrics', 'metricsapp']
+  ]
+  if (identity) apps.push(['app-oidc', 'oidc'], ['app-oidc-group', 'oidcgroup'])
+  const profiles = identity ? ['--profile', 'oidc'] : []
+  const up = await compose(state, [...profiles, 'up', '-d', ...apps.map(([service]) => service), 'prometheus'])
   if (up.code !== 0) throw new Error(`the app variants do not start: ${failure(up)}`)
-  for (const name of ['postgres', 'mariadb', 'mysql', 'recording', 'live', 'expiry', 'badtrust', 'down', 'oidc', 'oidcgroup', 'metricsapp']) {
-    await waitFor(`app-${name}`, async () => (await fetch(`http://127.0.0.1:${state.ports[name]}/healthz`)).ok, 120)
+  for (const [service, port] of apps) {
+    await waitFor(service, async () => (await fetch(`http://127.0.0.1:${state.ports[port]}/healthz`)).ok, 120)
   }
   await waitFor('prometheus', async () => (await fetch(`http://127.0.0.1:${state.ports.prometheus}/-/ready`)).ok, 120)
+  if (!identity) return
   // the blueprint is applied once both applications answer their discovery document
   for (const slug of ['meiertobler', 'meiertobler-open']) {
     await waitFor(`Authentik application ${slug}`, async () =>

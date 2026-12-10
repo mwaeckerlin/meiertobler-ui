@@ -7,6 +7,15 @@ async function centre (element: Locator) {
   return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) }
 }
 
+const mainScrollTop = (page: Page) => page.locator('.app-main').evaluate(el => el.scrollTop)
+
+async function lastSavedChart (page: Page): Promise<string | undefined> {
+  const response = await page.request.get(base('postgres') + '/api/view')
+  expect(response.ok()).toBe(true)
+  const { layout } = await response.json()
+  return layout?.order?.dashboard?.filter((key: string) => key.startsWith('chart:')).at(-1)
+}
+
 async function holdRecordedHistory (page: Page) {
   await expect(card(page, 'chart:outdoor').locator('path.series[d*="L"]').first()).toBeAttached({ timeout: 60_000 })
   let release!: () => void
@@ -28,9 +37,9 @@ test.afterEach(async ({ page }) => { if (page.url().startsWith(base('postgres'))
 test('F28 the first card follows the grip to the last row by edge scrolling and stays there after reload', async ({ page }) => {
   const height = 800
   await page.setViewportSize({ width: 390, height })
-  const board = page.locator('.board-cards')
+  const board = page.locator('.board-cards > .plot-grid[data-card-group="history"]')
   const order = () => board.locator(':scope > [data-card]').evaluateAll(items => items.map(item => item.getAttribute('data-card')!))
-  const source = card(page, 'outdoor')
+  const source = card(page, 'chart:outdoor')
   const target = card(page, 'chart:timeline')
   await expect(target).toBeAttached()
   const handle = source.locator('[data-chart-grip]')
@@ -42,7 +51,7 @@ test('F28 the first card follows the grip to the last row by edge scrolling and 
     // A real edge gesture scrolls the board while the pointer stays down.
     const x = Math.round((await centre(target)).x)
     await page.mouse.move(x, height - 8, { steps: 10 })
-    await expect.poll(() => page.evaluate(() => scrollY), { timeout: 20_000 }).toBeGreaterThan(height)
+    await expect.poll(() => mainScrollTop(page), { timeout: 20_000 }).toBeGreaterThan(height)
     await expect.poll(async () => {
       const rect = await target.boundingBox()
       return rect !== null && rect.y + rect.height <= height
@@ -60,11 +69,10 @@ test('F28 the first card follows the grip to the last row by edge scrolling and 
       expect(Math.abs(start.y - finish.y)).toBeGreaterThan(10)
     }).toPass({ timeout: 8000 })
   } finally { await page.mouse.up() }
-  await expect.poll(async () => (await order()).at(-1)).toBe('outdoor')
-  const persisted = async () => (await (await page.request.get(base('postgres') + '/api/view')).json()).layout?.order?.dashboard?.at(-1)
-  await expect.poll(persisted).toBe('outdoor')
+  await expect.poll(async () => (await order()).at(-1)).toBe('chart:outdoor')
+  await expect.poll(() => lastSavedChart(page)).toBe('chart:outdoor')
   await page.reload()
-  await expect.poll(async () => (await order()).at(-1)).toBe('outdoor')
+  await expect.poll(async () => (await order()).at(-1)).toBe('chart:outdoor')
 })
 
 test('F28 F30 selected readings use the same grip inside the chart dialog and save their order after reload', async ({ page }) => {
@@ -139,15 +147,21 @@ test('F28 F30 selected readings use the same grip inside the chart dialog and sa
   const last = list.locator('[data-chosen-series="' + moved.at(-1) + '"]')
   await first.locator('[data-chart-grip]').hover()
   const modal = (await dialog.boundingBox())!
-  const dialogTop = await dialog.evaluate(el => el.scrollTop)
-  const dialogHeight = await dialog.evaluate(el => el.scrollHeight)
+  const geometry = (el: Element) => ({
+    top: el.scrollTop,
+    height: el.scrollHeight,
+    rows: Array.from(el.querySelectorAll('[data-chosen-series]'), row => row.getBoundingClientRect().height),
+  })
+  const before = await dialog.evaluate(geometry)
   await page.mouse.down()
   try {
     await expect(first).toHaveAttribute('data-dragging', '')
     await page.mouse.move(modal.x + modal.width / 2, modal.y + modal.height - 4, { steps: 6 })
-    await expect.poll(() => dialog.evaluate(el => el.scrollTop)).toBeGreaterThan(dialogTop)
+    await expect.poll(() => dialog.evaluate(el => el.scrollTop)).toBeGreaterThan(before.top)
     await expect.poll(async () => (await last.boundingBox())!.y + (await last.boundingBox())!.height, { timeout: 15_000 }).toBeLessThan(modal.y + modal.height)
-    expect(await dialog.evaluate(el => el.scrollHeight)).toBe(dialogHeight)
+    const during = await dialog.evaluate(geometry)
+    expect(during.height).toBe(before.height)
+    expect(during.rows).toEqual(before.rows)
     const row = (await last.boundingBox())!
     await page.mouse.move(row.x + row.width / 2, row.y + .8 * row.height, { steps: 3 })
     await expect(last).toHaveAttribute('data-drop-target', 'after')
@@ -161,7 +175,7 @@ test('F28 arriving chart histories preserve the hovered last row until a long dr
   try {
     await page.reload()
     await waiting
-    const source = card(page, 'outdoor')
+    const source = card(page, 'chart:outdoor')
     const last = card(page, 'chart:timeline')
     await expect(last).toBeAttached()
     await source.locator('[data-chart-grip]').hover()
@@ -179,14 +193,20 @@ test('F28 arriving chart histories preserve the hovered last row until a long dr
       await page.mouse.move(x,y)
       await expect(last).toHaveAttribute('data-drop-target','after')
       const at = (await last.boundingBox())!
+      const toolbar = page.locator('.overview .page-head')
+      await expect(toolbar.locator('.source')).toBeVisible()
+      const headerHeight = (await toolbar.boundingBox())!.height
+      const scrollBefore = await mainScrollTop(page)
       release()
-      await expect(card(page, 'chart:outdoor').locator('path.series[d*="L"]').first()).toBeAttached()
+      await expect(source.locator('path.series[d*="L"]').first()).toBeAttached()
       const updated = (await last.boundingBox())!
+      expect(await mainScrollTop(page)).toBe(scrollBefore)
       expect(Math.abs(at.y - updated.y)).toBeLessThan(2)
+      expect(Math.abs(headerHeight - (await toolbar.boundingBox())!.height)).toBeLessThan(2)
       expect(await page.evaluate(({x,y}) => document.elementFromPoint(x,y)?.closest('[data-card]')?.getAttribute('data-card'), {x,y})).toBe('chart:timeline')
       await expect(last).toHaveAttribute('data-drop-target','after')
     } finally { await page.mouse.up() }
-    await expect.poll(async () => (await (await page.request.get(base('postgres') + '/api/view')).json()).layout?.order?.dashboard?.at(-1)).toBe('outdoor')
+    await expect.poll(() => lastSavedChart(page)).toBe('chart:outdoor')
   } finally { release(); await page.unrouteAll({ behavior: 'wait' }) }
 })
 

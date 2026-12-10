@@ -1479,7 +1479,7 @@ pub fn current_value(state: &AppState, now: impl FnOnce() -> i64, operating: &Op
                         let (state, value) = match observation {
                             Observation::Value(v) => ("value", json!(Some(*v).filter(|v| v.is_finite()))),
                             Observation::Missing => ("missing", Value::Null),
-                            Observation::Failed => ("failed", Value::Null),
+                            Observation::Unavailable | Observation::Failed => ("failed", Value::Null),
                         };
                         map.insert("state".into(), json!(state));
                         map.insert("value".into(), value);

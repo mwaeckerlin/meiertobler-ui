@@ -252,6 +252,11 @@ pub fn ChangesPage() -> impl IntoView {
     let filter_view = move |a: &ChangesAnswer| {
         let is_local = |unit: &str| a.local_units.iter().any(|u| u == unit);
         let mut units: Vec<String> = a.keys.iter().map(|k| k.unit.clone()).collect();
+        let scope = filters.scope.get();
+        if let Some(Ok(discovery)) = crate::state::units() {
+            units.extend(discovery.enabled().into_iter().map(|unit| unit.key().to_string()));
+        }
+        units.sort();
         units.dedup();
         // the kinds and origins the log holds, each choice only where an entry has it
         let mut scopes = vec![(String::new(), t("changes.all_scopes"))];
@@ -266,7 +271,6 @@ pub fn ChangesPage() -> impl IntoView {
             let label = if origin == "tool" { t("changes.origin_tool") } else { t("changes.outside") };
             origins.push((origin.clone(), label));
         }
-        let scope = filters.scope.get();
         units.retain(|u| match scope.as_str() {
             "device" => !is_local(u),
             "local" => is_local(u),
@@ -399,11 +403,16 @@ pub fn ChangesPage() -> impl IntoView {
         }
     };
 
+    let title = Signal::derive(|| t("changes.title"));
     view! {
         <section class="changes-page">
             <header class="with-help">
-                <h1>{move || t("changes.title")}</h1>
-                <crate::widgets::Help text_key="changes.intro".to_owned() name=Signal::derive(|| t("changes.title")) />
+                <crate::widgets::Help text_key="changes.intro".to_owned() name=title
+                    caption=Some(Callback::new(move |trigger| view! {
+                        <h1 aria-label=move || title.get()>
+                            {ui_kit::help::label_with_help(title, trigger)}
+                        </h1>
+                    }.into_any())) />
             </header>
             {body}
         </section>

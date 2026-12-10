@@ -1,8 +1,24 @@
+import { ok, strictEqual } from 'node:assert'
 import { test, expect, type Locator, type Page } from '@playwright/test'
 import { chooseLanguage, chooseLevel, fake, loggedIn, navigation, openPage, reset, type Language, type Level } from './stack'
 import { contrastFindings } from './audit'
 
 test.beforeEach(async () => { await reset() })
+
+test('navigation and overview period stay visible while the main area scrolls', async ({ page }) => {
+  await loggedIn(page, 'postgres')
+  const header = page.locator('header.top')
+  const period = page.locator('.overview .period-control')
+  const main = page.locator('main.app-main')
+  await expect(period).toBeVisible()
+  const start = (await header.boundingBox())!.y
+  await main.evaluate(el => el.scrollBy(0, 400))
+  await expect.poll(() => main.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+  expect((await header.boundingBox())!.y).toBe(start)
+  expect(Math.abs((await page.locator('.overview > .page-head').boundingBox())!.y - (await main.boundingBox())!.y)).toBeLessThan(1)
+  expect((await period.boundingBox())!.y).toBeGreaterThanOrEqual((await header.boundingBox())!.height + start)
+  await expect(period).toBeInViewport()
+})
 
 test('F27 the account popup uses menu entries and closes by toggle, outside press or Escape', async ({ page }) => {
   await loggedIn(page, 'live')
@@ -95,7 +111,8 @@ type Measure = {
   chips: Array<{ name: string, height: number, overflow: number }>
 }
 
-const measure = (page: Page): Promise<Measure> => page.locator('header.top').evaluate((h) => {
+const measure = (page: Page, afterResize = false): Promise<Measure> => page.locator('header.top').evaluate(async (h, afterResize) => {
+  if (afterResize) await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
   const box = (e: Element) => e.getBoundingClientRect()
   const shown = (e: Element) => getComputedStyle(e).display !== 'none' && !['absolute', 'fixed'].includes(getComputedStyle(e).position)
   const list = h.querySelector('nav.tabs > ul') as HTMLElement
@@ -108,15 +125,17 @@ const measure = (page: Page): Promise<Measure> => page.locator('header.top').eva
       .filter((e) => (e as HTMLElement).offsetParent !== null && getComputedStyle(e).display !== 'none')
       .map((e) => ({ name: (e.textContent ?? '').trim(), height: box(e).height, overflow: (e as HTMLElement).scrollWidth - (e as HTMLElement).clientWidth }))
   }
-})
+}, afterResize)
 
 /** Sets the width and waits until the header has measured itself for it. */
 async function widthOf (page: Page, width: number): Promise<Measure> {
   await page.setViewportSize({ width, height: 900 })
-  // the header measures itself on the resize event; two frames later it is painted in its layout
-  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-  await expect.poll(async () => (await measure(page)).header.right, { message: `the header at ${width} px` }).toBeLessThanOrEqual(width + 0.5)
-  return measure(page)
+  let snapshot!: Measure
+  await expect.poll(async () => {
+    snapshot = await measure(page, true)
+    return snapshot.header.right
+  }, { message: `the header at ${width} px` }).toBeLessThanOrEqual(width + 0.5)
+  return snapshot
 }
 
 /** Parts that share one line: each starts above the end of every other. */
@@ -128,55 +147,61 @@ const oneLine = (parts: Measure['parts']): boolean => Math.max(...parts.map((p) 
  * no caption is cut; in the wide layout the pages stand in one line too.
  */
 function expectDesigned (m: Measure, what: string): void {
-  expect(LAYOUTS, what).toContain(m.layout)
+  ok(LAYOUTS.includes(m.layout), `${what}: unknown header layout`)
   const part = (name: string) => m.parts.filter((p) => p.name === name)
   if (m.layout === 'tight') {
     const [first, second] = [[...part('brand'), ...part('menu-button')], [...part('status-area'), ...part('account')]]
-    expect(first, `${what}: brand and «Menü»`).toHaveLength(2)
-    expect(second, `${what}: status and account`).toHaveLength(2)
-    expect(oneLine(first), `${what}: the first row ${JSON.stringify(first)}`).toBe(true)
-    expect(oneLine(second), `${what}: the second row ${JSON.stringify(second)}`).toBe(true)
-    expect(Math.min(...second.map((p) => p.top)), `${what}: the second row below the first`).toBeGreaterThanOrEqual(Math.max(...first.map((p) => p.bottom)) - 0.5)
-    expect(m.header.height, `${what}: the header is two rows high`).toBeLessThan(130)
+    strictEqual(first.length, 2, `${what}: brand and «Menü»`)
+    strictEqual(second.length, 2, `${what}: status and account`)
+    ok(oneLine(first), `${what}: the first row ${JSON.stringify(first)}`)
+    ok(oneLine(second), `${what}: the second row ${JSON.stringify(second)}`)
+    ok(Math.min(...second.map((p) => p.top)) >= Math.max(...first.map((p) => p.bottom)) - 0.5, `${what}: the second row below the first`)
+    ok(m.header.height < 130, `${what}: header height ${m.header.height} for two rows`)
   } else {
-    expect(oneLine(m.parts), `${what}: one line ${JSON.stringify(m.parts)}`).toBe(true)
-    expect(m.header.height, `${what}: the header is one line high`).toBeLessThan(80)
+    ok(oneLine(m.parts), `${what}: one line ${JSON.stringify(m.parts)}`)
+    ok(m.header.height < 80, `${what}: header height ${m.header.height} for one line`)
     // in one line, no caption breaks inside a control
-    for (const c of m.chips) expect(c.height, `${what}: «${c.name}» on one line`).toBeLessThan(48)
+    for (const c of m.chips) ok(c.height < 48, `${what}: «${c.name}» height ${c.height} on one line`)
   }
   for (const p of m.parts) {
-    expect(p.left, `${what}: ${p.name} inside the header`).toBeGreaterThanOrEqual(m.header.left - 0.5)
-    expect(p.right, `${what}: ${p.name} inside the header`).toBeLessThanOrEqual(m.header.right + 0.5)
+    ok(p.left >= m.header.left - 0.5 && p.right <= m.header.right + 0.5, `${what}: ${p.name} spans ${p.left}–${p.right} inside ${m.header.left}–${m.header.right}`)
   }
-  for (const c of m.chips) expect(c.overflow, `${what}: «${c.name}» not cut`).toBeLessThanOrEqual(1)
+  for (const c of m.chips) ok(c.overflow <= 1, `${what}: «${c.name}» overflow ${c.overflow}`)
   if (m.layout === 'wide') {
-    expect(new Set(m.tabs.tops).size, `${what}: the pages in one line`).toBe(1)
-    expect(m.tabs.overflow, `${what}: every page inside the navigation`).toBeLessThanOrEqual(1)
+    strictEqual(new Set(m.tabs.tops).size, 1, `${what}: the pages in one line`)
+    ok(m.tabs.overflow <= 1, `${what}: navigation overflow ${m.tabs.overflow}`)
   }
 }
 
-test('F27 the header keeps its designed form at every width, in every language and at every level, and narrows step by step', async ({ page }) => {
+async function checkHeaderWidths(page: Page, level: Level) {
   test.setTimeout(600_000)
   await loggedIn(page, 'live')
-  for (const level of ['beginner', 'standard', 'expert'] as Level[]) {
-    await chooseLevel(page, level)
-    for (const language of ['de', 'fr', 'it', 'en'] as Language[]) {
-      await chooseLanguage(page, language)
-      let narrowest = 0
-      // from the widest window to the narrowest: the layout never gets wider while the window gets narrower
-      for (const width of [...WIDTHS].reverse()) {
-        const m = await widthOf(page, width)
-        const what = `${width} px, ${language}, ${level}, ${m.layout}`
-        expectDesigned(m, what)
-        const index = LAYOUTS.indexOf(m.layout)
-        expect(index, `${what}: no wider layout than at a wider window`).toBeGreaterThanOrEqual(narrowest)
-        narrowest = index
-      }
-      await page.setViewportSize({ width: 1280, height: 900 })
+  await chooseLevel(page, level)
+  for (const language of ['de', 'fr', 'it', 'en'] as Language[]) {
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await chooseLanguage(page, language)
+    let narrowest = 0
+    for (const width of [...WIDTHS].reverse()) {
+      const m = await widthOf(page, width)
+      const what = `${width} px, ${language}, ${level}, ${m.layout}`
+      expectDesigned(m, what)
+      const index = LAYOUTS.indexOf(m.layout)
+      ok(index >= narrowest, `${what}: layout got wider on a narrower viewport`)
+      narrowest = index
     }
   }
-  await chooseLanguage(page, 'de')
-  await chooseLevel(page, 'standard')
+}
+
+test('F27 the header keeps its designed form at every width in every language at beginner level', async ({ page }) => {
+  await checkHeaderWidths(page, 'beginner')
+})
+
+test('F27 the header keeps its designed form at every width in every language at standard level', async ({ page }) => {
+  await checkHeaderWidths(page, 'standard')
+})
+
+test('F27 the header keeps its designed form at every width in every language at expert level', async ({ page }) => {
+  await checkHeaderWidths(page, 'expert')
 })
 
 test('F27 on a 390 px phone a healthy installation fits one header row with its named menu and account', async ({ page }) => {
@@ -196,7 +221,7 @@ test('F27 on a 390 px phone a healthy installation fits one header row with its 
   await expect(header.locator('.status-ok-symbol svg')).toBeVisible()
   await expect(header.locator('.menu-button > .label')).toBeVisible()
   await expect(header.locator('.account-button > .label')).toBeVisible()
-  const status = header.getByRole('button', { name: /Zustand der Anlage: Keine Störung gemeldet/ })
+  const status = header.getByRole('button', { name: /Zustand der Anlage: Keine Störung/ })
   await status.click()
   await expect(page.locator('.popover:not([hidden]) .status-panel')).toBeVisible()
   await page.keyboard.press('Escape')
@@ -229,7 +254,7 @@ test('F27 F4 a new current page measures the header again, at the narrowest widt
     if ((await widthOf(page, middle)).layout === 'wide') high = middle
     else low = middle
   }
-  for (const name of ['Raumtemperatur', 'Energiekosten', 'Änderungen', 'Fehler', 'System', 'Übersicht']) {
+  for (const name of ['Temperaturanpassung', 'Energiekosten', 'Änderungen', 'Fehler', 'System', 'Übersicht']) {
     await widthOf(page, high)
     // the page changes within the application, without a new load: only the current tab changes in the header
     await openPage(page, name)
@@ -266,7 +291,7 @@ test('F27 F4 every layout keeps the brand, the status, the account and every pag
     const [headerBox, panelBox] = [await header.boundingBox(), await panel.boundingBox()]
     expect(panelBox?.y ?? 0, `${what}: the menu below the header`).toBeGreaterThanOrEqual((headerBox?.y ?? 0) + (headerBox?.height ?? 0) - 1)
     expect((panelBox?.x ?? 0) + (panelBox?.width ?? 0), `${what}: the menu inside the window`).toBeLessThanOrEqual(width + 0.5)
-    for (const name of ['Übersicht', 'Raumtemperatur', 'Energiekosten', 'Änderungen', 'Fehler', 'System', 'SmartGuard 2.0', '50 FBH Haus']) {
+    for (const name of ['Übersicht', 'Temperaturanpassung', 'Energiekosten', 'Änderungen', 'Fehler', 'System', 'SmartGuard 2.0', '50 FBH Haus']) {
       const link = panel.getByRole('link', { name, exact: true })
       await expect(link, `${what}: «${name}» in the menu`).toBeVisible()
       const box = await link.boundingBox()
@@ -431,7 +456,7 @@ test('F27 double text size keeps the named menu beside the full brand and the st
         await header.getByRole('button', { name: 'Menü', exact: true }).click()
         const menu = navigation(page)
         await expectHeaderPanelFits(menu, view + ' navigation')
-        for (const name of ['Übersicht', 'Raumtemperatur']) {
+        for (const name of ['Übersicht', 'Temperaturanpassung']) {
           const label = menu.getByRole('link', { name, exact: true }).locator('.label')
           await expect(label).toBeVisible()
           const lines = await label.evaluate(el => {

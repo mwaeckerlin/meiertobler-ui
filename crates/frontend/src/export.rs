@@ -353,11 +353,6 @@ pub fn ExportPanel(database: Signal<Option<bool>>) -> impl IntoView {
                     reason.map(|reason| view! { <p class="message error" role="alert" data-export="failed">{tf("system.export.failed", &[("reason", reason)])}</p> })
                 }}
             </div>
-            <details class="export-privacy" data-export="details">
-                <summary>{move || t("system.export.details")}</summary>
-                <p>{move || t("system.export.intro")}</p>
-                <p data-export="who">{move || t("system.export.who")}</p>
-            </details>
         </section>
     }
 }

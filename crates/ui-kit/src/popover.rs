@@ -1,7 +1,6 @@
 //! A popover: a small panel that hangs at an element, covers what lies below it without moving
 //! it, stays inside the visible window, and closes with Escape.
 
-use crate::text::t;
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
@@ -25,7 +24,7 @@ fn rem(window: &web_sys::Window) -> f64 {
 
 /// Puts the panel below the anchor, aligned to its start; above it where there is no room below;
 /// moved inside the window where it would reach beyond an edge. A panel taller than the window
-/// starts at its top margin and scrolls inside, so its end and its close button stay reachable.
+/// starts at its top margin and scrolls inside, so all its content stays reachable.
 fn place(anchor: &HtmlElement, panel: &HtmlElement) {
     let Some(window) = web_sys::window() else { return };
     let Some(root) = window.document().and_then(|d| d.document_element()) else { return };
@@ -57,7 +56,7 @@ thread_local! {
 }
 
 /// A panel at `anchor`, shown while `open` is true. The user closes it with Escape (`on_dismiss`)
-/// or, where `closable`, with its close button. While it opens, the focus moves to the first
+/// or, where `closable`, by pressing outside the panel. While it opens, the focus moves to the first
 /// element with the attribute `data-popover-focus`; when it closes with the focus inside, the
 /// focus returns to the anchor.
 #[component]
@@ -68,7 +67,6 @@ pub fn Popover(
     label: Signal<String>,
     closable: Signal<bool>,
     #[prop(optional)] top_layer: bool,
-    #[prop(optional)] hide_close_button: bool,
     #[prop(optional, into)] explicit_dismiss: Signal<bool>,
     children: Children,
 ) -> impl IntoView {
@@ -147,11 +145,14 @@ pub fn Popover(
             place_now();
         }
     });
-    let scrolled = window_event_listener(ev::scroll, move |_| {
+    let scroll_window = window();
+    let scrolled = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
         if open.try_get_untracked() == Some(true) {
             place_now();
         }
     });
+    let _ = scroll_window.add_event_listener_with_callback_and_bool("scroll", scrolled.as_ref().unchecked_ref(), true);
+    let scroll_handler = StoredValue::new_local(scrolled);
     // The browser otherwise paints the top layer across the printed pages, on top of the report.
     let print_events = top_layer.then(|| {
         let before = window_event_listener(ev::Custom::<ev::Event>::new("beforeprint"), move |_| {
@@ -173,9 +174,10 @@ pub fn Popover(
             on_dismiss.run(());
         }
     });
-    // Informational panels dismiss on an outside press. Errors stay available to read and copy.
+    // On touch screens, an outside tap also dismisses feedback that otherwise needs Escape.
     let pressed = window_event_listener(ev::pointerdown, move |event| {
-        if open.try_get_untracked() != Some(true) || closable.try_get_untracked() != Some(true) || explicit_dismiss.try_get_untracked() == Some(true) {
+        if open.try_get_untracked() != Some(true) || closable.try_get_untracked() != Some(true)
+            || (explicit_dismiss.try_get_untracked() == Some(true) && event.pointer_type() != "touch") {
             return;
         }
         let target = event.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok());
@@ -195,7 +197,9 @@ pub fn Popover(
     on_cleanup(move || {
         if let Some((before, after)) = print_events { before.remove(); after.remove(); }
         resized.remove();
-        scrolled.remove();
+        scroll_handler.try_with_value(|listener| {
+            let _ = scroll_window.remove_event_listener_with_callback_and_bool("scroll", listener.as_ref().unchecked_ref(), true);
+        });
         keyed.remove();
         pressed.remove();
         if let Some((observer, _)) = WATCHED.with(|w| w.borrow_mut().remove(&id)) {
@@ -205,11 +209,6 @@ pub fn Popover(
     view! {
         <div class="popover" role="group" node_ref=panel popover=top_layer.then_some("manual") aria-label=move || label.get() hidden=move || !open.get()>
             <div class="popover-body" node_ref=body>{children()}</div>
-            <Show when=move || !hide_close_button && closable.get()>
-                <button type="button" class="popover-close" on:click=move |_| on_dismiss.run(())>
-                    {move || t("ui.popover.close")}
-                </button>
-            </Show>
         </div>
     }
 }

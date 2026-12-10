@@ -217,10 +217,11 @@ pub enum Inline {
     Datapoint(u32),
     /// `[[page:temperature]]`: a page of `HELP_PAGES`.
     Page(String),
+    /// A link to the controller setup page or the manufacturer's setup video.
+    Setup(String),
 }
 
-/// The pieces of the text of a block: `[[dp:<number>]]` and `[[page:<name of HELP_PAGES>]]` are
-/// links; every other text, a malformed or unknown token included, stays text as written.
+/// A block keeps its known link tokens and preserves other text as written.
 pub fn inlines(text: &str) -> Vec<Inline> {
     fn push_text(out: &mut Vec<Inline>, text: &str) {
         if text.is_empty() {
@@ -235,6 +236,7 @@ pub fn inlines(text: &str) -> Vec<Inline> {
         match inner.split_once(':')? {
             ("dp", number) if !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()) => number.parse().ok().map(Inline::Datapoint),
             ("page", name) if HELP_PAGES.contains(&name) => Some(Inline::Page(name.to_owned())),
+            ("setup", name @ ("device" | "video")) => Some(Inline::Setup(name.to_owned())),
             _ => None,
         }
     }
@@ -326,6 +328,9 @@ mod tests {
             ("help.circuit.5801", Unit::sub(1, 1), &[5803], &[5804], false),
             ("help.circuit.5803", Unit::sub(1, 1), &[5801], &[], false),
             ("help.circuit.5804", Unit::sub(1, 1), &[5801, 5802, 5803], &[5003], false),
+            ("help.pool_flow", Unit::sub(1, 1), &[5803], &[], false),
+            ("help.pool_flow_internal", Unit::sub(1, 1), &[5801, 5803], &[], false),
+            ("help.pool_flow_external", Unit::sub(1, 1), &[5803], &[], false),
             ("help.circuit.5224", Unit::sub(1, 1), &[5201, 5203, 5222, 5223, 5225], &[], false),
             ("help.circuit.5252", Unit::sub(1, 1), &[5202, 5204], &[], true),
             ("help.circuit.5256", Unit::sub(1, 1), &[5202, 5204], &[5257, 5258], true),
@@ -406,7 +411,9 @@ mod tests {
     /// the circuits. A help of a settings field has no part.
     fn help_hosts(key: &str) -> Vec<catalogue::Unit> {
         use catalogue::{Unit, UnitKind};
-        if key == "help.pool_flow" { return help_hosts("help.circuit.1001"); }
+        if matches!(key, "help.pool_flow" | "help.pool_flow_internal" | "help.pool_flow_external") {
+            return help_hosts("help.circuit.1001");
+        }
         if key == "help.pool_return" { return help_hosts("help.circuit.1002"); }
         let mut parts = key.split('.');
         let (Some("help"), Some(kind), Some(number), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
@@ -596,7 +603,6 @@ mod tests {
             "ui.level.standard",
             "ui.level.expert",
             "ui.status.short",
-            "overview.chf",
             "short.maximum",
             "system.title",
             "field.hardware",
@@ -610,6 +616,9 @@ mod tests {
             "energy.unit_kwh",
             "energy.unit_chf",
             "energy.percent",
+            "energy.simulation",
+            "energy.sim_reset",
+            "login.setup_name",
             // the share «< 1%» and «> 99%» is a sign and a number in German and Italian
             "energy.percent_below",
             "energy.percent_above",
@@ -639,7 +648,7 @@ mod tests {
                     // Shared notation is valid only with its actual symbol or standard format name.
                     .filter(|key| !matches!((key.as_str(), table(*a)[*key].as_str()),
                         ("overview.minimum", "Min.") | ("overview.maximum", "Max.") |
-                        ("overview.day_short", "24 h") | ("system.export.json", "JSON")))
+                        ("system.export.json", "JSON")))
                     .collect();
                 assert!(same.is_empty(), "same text in {a:?} and {b:?}: {same:?}");
             }

@@ -169,6 +169,7 @@ pub(crate) fn checked_layout(layout: &Value) -> Result<String, ApiError> {
         for (key, preference) in circuits.as_object().ok_or_else(invalid)? {
             if !matches!(key.as_str(), "1/1" | "1/2" | "1/3") || !preference.is_object()
                 || !matches!(preference.get("role").map(Value::as_str), None | Some(Some("auto" | "building" | "house" | "pool")))
+                || !matches!(preference.get("pool_control").map(Value::as_str), None | Some(Some("auto" | "external" | "internal")))
                 || preference.get("name").is_some_and(|name| name.as_str().is_none_or(|s| s.chars().any(char::is_control)))
             { return Err(invalid()); }
         }

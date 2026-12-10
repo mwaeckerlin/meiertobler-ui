@@ -20,6 +20,30 @@ const ids = ['1/1/1001','1/2/1001','1007/1/1049','1007/1/1050','controller/1115'
 test.beforeEach(async ({ page }) => { await reset(); await loggedIn(page, 'postgres'); await add(page).waitFor() })
 test.afterEach(async ({ page }) => { if (page.url().startsWith(base('postgres'))) await resetView(page,'postgres') })
 
+test('current selections distinguish a resting signal and an unsupported sensor from a genuine zero reading', async ({ page }) => {
+  const cases = [
+    { key: 'controller/2703', unit: 'controller', id: 2703, value: 0, missing: true },
+    { key: '1/1/1002', unit: '1/1', id: 1002, value: null, missing: true },
+    { key: '1007/1/1049', unit: '1007/1', id: 1049, value: 0, missing: false }
+  ]
+  for (const entry of cases) {
+    if (entry.value === null) await fake('status', 'POST', { unit: entry.unit, id: entry.id, status: 416 })
+    else await fake('values', 'POST', { unit: entry.unit, id: entry.id, value: entry.value })
+  }
+  await page.reload()
+  await chooseLevel(page, 'expert')
+  await add(page).click()
+  const dialog = editor(page)
+  await dialog.getByRole('radio', { name: 'Aktuelle Messwerte', exact: true }).check()
+  for (const entry of cases) {
+    await dialog.getByRole('searchbox').fill(entry.key)
+    const row = dialog.locator('[data-option]').filter({ has: page.locator('input[value="' + entry.key + '"]') })
+    await expect(row.getByRole('checkbox')).toBeEnabled()
+    if (entry.missing) await expect(row).toHaveAttribute('data-no-reading', '')
+    else await expect(row.locator('.chart-editor-value')).toHaveText(/^0\s*kW$/)
+  }
+})
+
 test('F28 current extrema require a recorded numeric selection', async ({ page }) => {
   await add(page).click()
   const dialog = editor(page)
@@ -28,8 +52,11 @@ test('F28 current extrema require a recorded numeric selection', async ({ page }
   await expect(extrema).toBeHidden()
   await choose(dialog,'1/1/5003')
   await expect(extrema).toBeHidden()
+  await choose(dialog,'1/1/5201')
+  await expect(extrema).toBeHidden()
   await choose(dialog,'1/1/1001')
   await expect(extrema).toBeVisible()
+  await expect(extrema).toBeChecked()
   await options(dialog,'1/1/1001').uncheck()
   await expect(extrema).toBeHidden()
 })
@@ -63,10 +90,14 @@ test('F28 mixed history shows temperature units and named operating states in th
   await expect(tile.locator('.timeline-row[data-row]')).toContainText('Heizen')
   await expect(tile.locator('.chart-ends')).toContainText(['°C','Betriebsstatus'])
   await openChartTable(tile)
-  const tables = tile.locator('.chart-options .table')
-  await expect(tables).toContainText('°C')
-  await expect(tables).toContainText(/35[.,]5/)
-  await expect(tables).toContainText('Heizen')
+  const tables = tile.locator('.chart-options .table').getByRole('table')
+  await expect(tables).toHaveCount(2)
+  const readings = tables.filter({has:page.getByRole('columnheader',{name:/Vorlauftemperatur IST.*°C/})})
+  await expect(readings.getByRole('cell')).toHaveText([/^35[.,]5$/, /^34[.,]5$/])
+  const intervals = tables.filter({has:page.getByRole('columnheader',{name:'Zustand',exact:true})})
+  await expect(intervals.getByRole('columnheader')).toHaveText(['Zustand','Wert','Von','Bis'])
+  await expect(intervals.getByRole('rowheader')).toHaveText([/Betriebsstatus/, /Betriebsstatus/])
+  await expect(intervals.locator('tbody tr td:first-of-type')).toHaveText(['Bereitschaft','Heizen'])
 })
 
 test('F28 one tile can switch between current readings and history without losing its selection', async ({ page }) => {
@@ -179,7 +210,7 @@ test('F28 F30 the series picker separates equally named units and selects a comp
   await expect(dialog.locator('[data-chosen-series="1/1/1001"] small')).toContainText('Westflügel · 50')
   await expect(dialog.locator('[data-chosen-series="1/2/1001"] small')).toContainText('Westflügel · 60')
   const title = dialog.getByRole('textbox', { name: 'Titel', exact: true })
-  await expect(title).toHaveAttribute('placeholder', 'Westflügel · 50 — Westflügel · 60')
+  await expect(title).toHaveAttribute('placeholder', 'Westflügel · 50 · Westflügel · 60')
   await expect(all).toBeChecked()
   await search.fill('1/2/1001')
   await options(dialog,'1/2/1001').uncheck()
@@ -197,10 +228,10 @@ test('F28 F30 the series picker separates equally named units and selects a comp
   await expect(open).toHaveAttribute('aria-expanded','true')
   await expect(other).toHaveAttribute('aria-expanded','false')
   await expect(options(dialog,'1/1/1001')).toBeChecked()
-  await expect(title).toHaveAttribute('placeholder', 'Westflügel · 50 — Vorlauftemperatur IST')
+  await expect(title).toHaveAttribute('placeholder', 'Westflügel · 50 · Vorlauftemperatur IST')
   await choose(dialog, '1/2/1001')
   await create(dialog).click()
-  await expect(page.getByRole('heading', { name: 'Westflügel · 50 — Westflügel · 60', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Westflügel · 50 · Westflügel · 60', exact: true })).toBeVisible()
 })
 
 test('F28 F30 automatic titles follow the selected readings and an empty recorded series remains selectable', async ({ page }) => {
@@ -242,12 +273,12 @@ test('F28 F30 automatic titles follow the selected readings and an empty recorde
   await expect(empty.getByRole('checkbox')).toBeEnabled()
   await expect(selected(dialog).locator('.chart-editor-value')).toHaveText(/-?[\d.,]+\s*°C/)
   await expect(name).toHaveValue('')
-  await expect(name).toHaveAttribute('placeholder','50 FBH Haus — Vorlauftemperatur IST')
+  await expect(name).toHaveAttribute('placeholder','50 FBH Haus · Vorlauftemperatur IST')
   const second = group.locator('[data-option] input:not([value="'+id+'"])').first()
   await second.check()
   await expect(name).toHaveAttribute('placeholder','50 FBH Haus')
   await choose(dialog,'1/2/1001')
-  const automatic = '50 FBH Haus — 60 Radiatoren'
+  const automatic = '50 FBH Haus · 60 Radiatoren'
   await expect(name).toHaveAttribute('placeholder',automatic)
   await create(dialog).click()
   const tile = page.locator('.slot[data-card^="custom:"]').filter({has:page.getByRole('heading',{name:automatic,exact:true})})
@@ -265,7 +296,7 @@ test('F28 F30 automatic titles follow the selected readings and an empty recorde
   await choose(dialog,'controller/1115')
   await expect(name).toHaveValue('')
   const expanded = await name.getAttribute('placeholder')
-  expect(expanded).toMatch(/^50 FBH Haus — 60 Radiatoren — .+/)
+  expect(expanded).toMatch(/^50 FBH Haus · 60 Radiatoren · .+/)
   await page.keyboard.press('Escape')
   await expect(current.getByRole('heading')).toHaveText(expanded!)
   expect(await storedTitle()).toBeNull()
@@ -285,13 +316,13 @@ test('F28 F30 automatic titles follow the selected readings and an empty recorde
   await expect(current.getByRole('heading')).toHaveText(next!)
 })
 
-test('F28 missing readings follow the selected level in both the dashboard and the editor without losing saved choices', async ({ page }) => {
+test('F28 missing readings stay out of the dashboard at every level without losing saved choices', async ({ page }) => {
   const root = base('postgres')
   const absent = '1/1/1002', present = 'controller/1115', supply = '1/1/1001', single = 'value:'+absent
   await page.goto(root+'/system')
   await fake('values','POST',{unit:'1/1',id:1002,value:-273.15})
   await fake('values','POST',{unit:'controller',id:1115,value:8.4})
-  const layout = {chosen:true,added:[single,'custom:1','custom:2'],custom:{'custom:1':[absent],'custom:2':[present,absent]}}
+  const layout = {chosen:true,added:[single,'custom:1','custom:2','custom:3'],custom:{'custom:1':[absent],'custom:2':[present,absent],'custom:3':['1/9/1001']}}
   expect((await page.request.post(root+'/api/view',{headers:{'x-csrf-token':await csrf(page,root)},data:{level:'expert',layout}})).ok()).toBe(true)
   await page.route(url => url.pathname === '/api/history',async route => {
     const response = await route.fetch()
@@ -308,26 +339,15 @@ test('F28 missing readings follow the selected level in both the dashboard and t
     const expert = level === 'expert'
     const partial = card(page,'custom:2')
     await expect(partial).toBeVisible()
-    await expect(card(page,'custom:1')).toHaveCount(expert ? 1 : 0)
-    await expect(card(page,single)).toHaveCount(expert ? 1 : 0)
+    await expect(card(page,'custom:1')).toHaveCount(0)
+    await expect(card(page,single)).toHaveCount(0)
+    await expect(card(page,'custom:3')).toHaveCount(0)
     await expect(partial.locator('.chart-ends [data-series="'+present+'"]')).toBeVisible()
     const legend = partial.locator('.chart-ends [data-series="'+absent+'"]')
-    if (expert) {
-      await expect(card(page,single).locator('.card-body')).toContainText(/kein Messwert/i)
-      await expect(legend).toContainText('Kein Messwert')
-    } else { await expect(legend).toHaveCount(0) }
+    await expect(legend).toHaveCount(0)
     await partial.locator('[data-chart-menu]').click()
     const switchRow = partial.locator('.series-row[data-series="'+absent+'"]')
-    if (expert) {
-      await expect(switchRow).toHaveAttribute('data-availability','empty')
-      const colour = (point: Locator) => point.evaluate(el => getComputedStyle(el).color)
-      expect(await colour(switchRow)).not.toBe(await colour(partial.locator('.series-row[data-series="'+present+'"]')))
-      const toggle = switchRow.getByRole('switch')
-      await toggle.uncheck()
-      await expect(legend).toHaveCount(0)
-      await toggle.check()
-      await expect(legend).toHaveCount(1)
-    } else { await expect(switchRow).toHaveCount(0) }
+    await expect(switchRow).toHaveCount(0)
     await partial.locator('[data-board-action="configure"]').click()
     const dialog = editor(page)
     await dialog.getByRole('searchbox').fill(absent)
@@ -464,7 +484,7 @@ test('F28 an existing untitled custom chart keeps its series, order and card ide
   expect(response.ok()).toBe(true)
   await page.goto(origin)
   const plot=page.locator('.slot[data-card="custom:1"]')
-  await expect(plot.getByRole('heading',{name:'60 Radiatoren — 50 FBH Haus',exact:true})).toBeVisible()
+  await expect(plot.getByRole('heading',{name:'60 Radiatoren · 50 FBH Haus',exact:true})).toBeVisible()
   await expect(page.locator('.slot[data-card="cost"]')).toHaveCount(0)
   await plot.locator('button[data-chart-menu]').click()
   await plot.locator('[data-board-action="configure"]').click()

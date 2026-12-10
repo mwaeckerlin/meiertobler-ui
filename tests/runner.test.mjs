@@ -228,14 +228,29 @@ test('a green run removes its stack, its images, its state and its lock; every s
   assert.equal(existsSync(fx.artifact('run.lock')), false)
 })
 
+test('a selection without OIDC runs the store and browser cases without starting Authentik', async (t) => {
+  const fx = fixture(t, { failUp: 'authentik' })
+  const id = e2e(INVENTORY[0])
+  const result = await fx.run('--exact', 'store:postgres', '--exact', id)
+  assert.equal(result.code, 0, result.output)
+  assert.equal(fx.journal()['store:postgres']?.outcome, 'passed')
+  assert.equal(fx.journal()[id]?.outcome, 'passed')
+  const starts = composeCalls(fx).filter((e) => e.args.includes('up'))
+  assert.ok(starts.some((e) => e.args.includes('app-postgres')))
+  const identity = ['identity-database', 'authentik', 'authentik-worker', 'app-oidc', 'app-oidc-group']
+  assert.ok(starts.every((e) => identity.every((service) => !e.args.includes(service))))
+})
+
+const oidc = { project: 'chromium', file: 'oidc.spec.ts', title: 'signs in through the provider' }
 for (const failUp of ['fake', 'authentik']) {
   test(`a start that fails after creating containers (${failUp}) leaves nothing and keeps its failure`, async (t) => {
-    const fx = fixture(t, { failUp })
-    const result = await fx.run('--only', 'store:postgres')
+    const fx = fixture(t, { failUp, inventory: [...INVENTORY, oidc] })
+    const id = failUp === 'fake' ? 'store:postgres' : e2e(oidc)
+    const result = await fx.run('--exact', id)
     assert.deepEqual(leftovers(fx), NOTHING, result.output)
     assert.equal(existsSync(fx.artifact('stack.json')), false)
     assert.notEqual(result.code, 0)
-    assert.match(fx.journal()['store:postgres']?.error ?? '', failUp === 'fake' ? /base stack does not start/ : /Authentik does not start/)
+    assert.match(fx.journal()[id]?.error ?? '', failUp === 'fake' ? /base stack does not start/ : /Authentik does not start/)
   })
 }
 

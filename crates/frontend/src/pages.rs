@@ -26,8 +26,23 @@ fn reason_text(code: &str) -> String {
     }
 }
 
+struct LoginHelpLinks;
+
+impl ui_kit::help::HelpLinks for LoginHelpLinks {
+    fn link(&self, kind: &str, value: &str, _close: Callback<()>) -> Option<AnyView> {
+        let href = match (kind, value) {
+            ("setup", "device") => "http://192.168.8.1",
+            ("setup", "video") => "https://vimeo.com/1196581175/b0731c6dd2?fe=ec&fl=ip",
+            _ => return None,
+        };
+        let label = if value == "video" { t("login.setup_video") } else { href.into() };
+        Some(view! { <a href=href rel="external noopener" target="_blank">{label}</a> }.into_any())
+    }
+}
+
 #[component]
 pub fn Login() -> impl IntoView {
+    let setup_links: std::sync::Arc<dyn ui_kit::help::HelpLinks> = std::sync::Arc::new(LoginHelpLinks);
     let username = RwSignal::new(String::new());
     let password = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
@@ -70,7 +85,16 @@ pub fn Login() -> impl IntoView {
                     }
                 }
             >
-            <p>{move || t("login.intro")}</p>
+            <div class="login-intro">
+                <ui_kit::help::Help
+                    name=Signal::derive(|| t("login.setup_name"))
+                    text=Signal::derive(|| t("login.setup_help"))
+                    links=setup_links.clone()
+                    caption=Some(Callback::new(|trigger| view! {
+                        <p>{ui_kit::help::label_with_help(Signal::derive(|| t("login.intro")), trigger)}</p>
+                    }.into_any()))
+                />
+            </div>
             <form on:submit=submit>
                 <label>
                     <span>{move || t("login.username")}</span>
@@ -111,6 +135,21 @@ fn group_of(dp: &Datapoint) -> &'static str {
         "group.states"
     } else {
         "group.readings"
+    }
+}
+
+#[component]
+fn DeviceStatus(config: Option<UnitConfig>, failure: Option<Failure>, #[prop(optional)] loading: bool) -> impl IntoView {
+    move || {
+        let (state, label) = match (&config, &failure) {
+            (Some(c), _) if c.enabled => ("success", t("unit.enabled")),
+            (Some(_), _) => ("warning", t("unit.disabled")),
+            (_, Some(e)) if crate::state::offline_target().is_some() && e.is_connection_loss() => ("quiet", t("value.no_reading")),
+            (_, Some(e)) => ("error", crate::format::failure_text(e)),
+            _ if loading => ("loading", t("unit.config_loading")),
+            _ => ("quiet", t("value.unknown")),
+        };
+        view! { <span class="device-status dot" data-state=state>{label}</span> }
     }
 }
 
@@ -162,8 +201,11 @@ pub fn UnitView(unit: Unit) -> impl IntoView {
             if datapoints.is_empty() {
                 return None;
             }
-            let visible = Memo::new(move |_| datapoints.iter().copied()
-                .filter(|dp| crate::circuit_preferences::visible(unit, dp.id)).collect::<Vec<_>>());
+            let visible = Memo::new(move |_| {
+                let requested = hash.get().trim_start_matches("#dp-").parse::<u32>().ok();
+                datapoints.iter().copied().filter(|dp| requested == Some(dp.id)
+                    || crate::circuit_preferences::visible(unit, dp.id)).collect::<Vec<_>>()
+            });
             let heading = format!("{}-{}", unit.key().replace('/', "-"), group.replace('.', "-"));
             let labelled_by = heading.clone();
             Some(view! {
@@ -195,21 +237,18 @@ pub fn UnitView(unit: Unit) -> impl IntoView {
         })
         .collect_view();
     let status = move || match config.get() {
-        None => view! { <p class="message info" role="status">{t("unit.config_loading")}</p> }.into_any(),
-        Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
-        Some(Ok(c)) => {
-            let (state, text) = if c.enabled { ("success", t("unit.enabled")) } else { ("warning", t("unit.disabled")) };
-            let device_name = c.label.as_deref().map(str::trim).filter(|label| {
-                !label.is_empty() && crate::circuit_preferences::name(unit).is_some_and(|name| name != *label)
-            });
-            let description = match device_name {
-                Some(label) => tf("unit.config", &[("label", label.to_owned()), ("state", text)]),
-                None => text,
-            };
+        None => view! { <DeviceStatus config=None failure=None loading=true /> }.into_any(),
+        Some(Err(failure)) => {
+            let detail = failure.detail();
+            let show_details = !detail.is_empty() && !(failure.is_connection_loss() && crate::state::offline_target().is_some());
             view! {
-                <p class="message config" data-state=state data-enabled=c.enabled.to_string()>
-                    {ui_kit::text::abbreviated(&description)}
-                </p>
+                <DeviceStatus config=None failure=Some(failure) />
+                {show_details.then(|| view! { <details><summary>{move || t("error.details")}</summary><p class="detail">{detail}</p></details> })}
+            }.into_any()
+        }
+        Some(Ok(c)) => {
+            view! {
+                <DeviceStatus config=Some(c) failure=None />
                 {read_time(&format!("{}/config", unit_path(unit)))}
             }
             .into_any()
@@ -217,11 +256,15 @@ pub fn UnitView(unit: Unit) -> impl IntoView {
     };
     view! {
         <section class="unit" data-unit=unit.key()>
-            <crate::circuit_preferences::UnitHeading unit=unit />
-            {move || crate::format::unit_designation(unit, &unit_name(unit)).map(|kind| view! { <small class="unit-designation">{kind}</small> })}
-            {status}
+            <header class="device-heading">
+                <div class="device-identity">
+                    <crate::circuit_preferences::UnitHeading unit=unit />
+                    {move || crate::format::unit_designation(unit, &unit_name(unit)).map(|kind| view! { <small class="unit-designation">{kind}</small> })}
+                </div>
+                <div class="device-operation" role="status">{status}</div>
+            </header>
+            <div class="unit-groups">{tables}</div>
             {(unit.kind() == catalogue::UnitKind::Circuit).then(|| view! { <crate::energy_history::CircuitHistory unit=unit /> })}
-            {tables}
         </section>
     }
 }
@@ -397,6 +440,23 @@ fn OperatingNotice() -> impl IntoView {
 
 #[component]
 pub fn SystemPage() -> impl IntoView {
+    let recorded = RwSignal::new(std::collections::BTreeMap::<String, i64>::new());
+    let inventory_error = RwSignal::new(None::<Failure>);
+    let inventory_request = RwSignal::new(0u32);
+    let load_inactive = move || {
+        let request = inventory_request.get_untracked().wrapping_add(1);
+        inventory_request.set(request);
+        spawn_local(async move {
+            let result = get::<std::collections::BTreeMap<String, i64>>("/api/units/inactive").await;
+            if inventory_request.try_get_untracked() != Some(request) { return }
+            match result {
+                Ok(snapshot) => { recorded.set(snapshot); inventory_error.set(None); }
+                Err(error) => inventory_error.set(Some(error)),
+            }
+        });
+    };
+    load_inactive();
+    on_connection_restored(load_inactive);
     let recorder = RwSignal::new(None::<Result<RecorderInfo, Failure>>);
     let load = move || spawn_local(async move {
         let result = get::<RecorderInfo>("/api/recorder").await;
@@ -405,23 +465,66 @@ pub fn SystemPage() -> impl IntoView {
     load();
     on_connection_restored(load);
     let catalogue = Catalogue::embedded();
+    let probes = Memo::new(move |_| units().and_then(Result::ok).map(|discovery| discovery.enabled()));
+    let probe_round = RwSignal::new(0u32);
+    Effect::new(move |_| {
+        let Some(enabled) = probes.get() else { return };
+        let session = crate::state::generation();
+        spawn_local(async move {
+            for unit in enabled {
+                let ids: &[u32] = match unit {
+                    Unit::Controller => &[crate::status::LOCK, crate::status::GRID],
+                    _ if unit.kind() == catalogue::UnitKind::Circuit => &[catalogue::graphs::RETURN, 5804],
+                    _ => &[],
+                };
+                for &id in ids {
+                    if !crate::state::is_current(session) || probe_round.try_get_untracked().is_none() { return }
+                    if crate::state::last_known(unit, id).is_none() && !crate::state::unsupported(unit, id) {
+                        let _ = crate::state::read(unit, id).await;
+                    }
+                }
+            }
+            let _ = probe_round.try_update(|round| *round += 1);
+        });
+    });
+    let inactive_points = move || {
+        probe_round.track();
+        let Some(Ok(discovery)) = units() else { return None; };
+        let rows = discovery.enabled().into_iter().flat_map(|unit| {
+            catalogue.datapoints_of(unit)
+                .filter(move |dp| {
+                    if let Some(at) = recorded.with(|entries| entries.get(&catalogue::graphs::Series::new(unit, dp.id).key()).copied())
+                        && crate::state::last_known(unit, dp.id).is_none_or(|(_, read_at)| read_at < at as f64) {
+                        return true;
+                    }
+                    crate::status::inactive_datapoint(unit, dp.id)
+                })
+                .map(move |dp| view! {
+                    <tr data-unit=unit.key() data-datapoint=dp.id>
+                        <th scope="row">{unit_name(unit)}</th>
+                        <td><a href=format!("{}#dp-{}", unit_href(unit), dp.id)>{ui_kit::text::abbreviated(&crate::format::datapoint_name(dp))}</a></td>
+                    </tr>
+                })
+        }).collect::<Vec<_>>();
+        (!rows.is_empty()).then(|| view! {
+            <div class="scroll">
+                <table class="inactive-datapoints">
+                    <thead><tr>
+                        <th scope="col">{t("table.unit")}</th>
+                        <th scope="col">{t("table.datapoint")}</th>
+                    </tr></thead>
+                    <tbody>{rows}</tbody>
+                </table>
+            </div>
+        })
+    };
     let unit_list = move || match units() {
         None => view! { <p class="message info" role="status">{t("system.units_loading")}</p> }.into_any(),
         Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
         Some(Ok(discovery)) => {
             let row = |state: &crate::state::UnitState| {
                 let unit = state.unit()?;
-                let (label, enabled_text, state_name) = match (&state.config, &state.error) {
-                    (Some(c), _) => (
-                        c.label.clone().unwrap_or_default(),
-                        t(if c.enabled { "unit.enabled" } else { "unit.disabled" }),
-                        if c.enabled { "success" } else { "warning" },
-                    ),
-                    (None, Some(e)) if crate::state::offline_target().is_some() && Failure::from(e.clone()).is_connection_loss() =>
-                        (String::new(), t("value.no_reading"), "unavailable"),
-                    (None, Some(e)) => (String::new(), crate::format::failure_text(&Failure::from(e.clone())), "error"),
-                    (None, None) => (String::new(), String::new(), "info"),
-                };
+                let label = state.config.as_ref().and_then(|c| c.label.clone()).unwrap_or_default();
                 // a row stacked on a phone names its cells with `data-label` (style.css); an empty label names none
                 let name = unit_name(unit);
                 let designation = crate::format::unit_designation(unit, &name);
@@ -433,7 +536,7 @@ pub fn SystemPage() -> impl IntoView {
                             {designation.map(|kind| view! { <small class="unit-designation">{kind}</small> })}</th>
                         <td data-label=t("table.address")>{unit.key()}</td>
                         <td data-label=label_name>{original.map(|label| ui_kit::text::abbreviated(&label))}</td>
-                        <td data-state=state_name>{enabled_text}</td>
+                        <td><DeviceStatus config=state.config.clone() failure=state.error.clone().map(Failure::from) /></td>
                     </tr>
                 })
             };
@@ -468,6 +571,8 @@ pub fn SystemPage() -> impl IntoView {
                 <div class="scroll"><table class="units enabled">{header()}<tbody>{enabled}</tbody></table></div>
                 <h3>{t("system.disabled_units")}</h3>
                 <div class="scroll"><table class="units disabled">{header()}<tbody>{disabled}</tbody></table></div>
+                {inactive_points}
+                {move || inventory_error.get().map(|failure| view! { <ErrorBox failure=failure /> })}
             }
             .into_any()
         }
@@ -498,18 +603,18 @@ pub fn SystemPage() -> impl IntoView {
                 <Document title="system.versions" url="/api/device/versions" />
                 <RecorderPanel info=recorder />
             </div>
-            <section>
+            <section class="system-units">
                 <h2>{move || t("system.units")}</h2>
                 <button type="button" class="refresh" disabled=crate::state::units_loading
-                    on:click=move |_| load_units(true)>{move || t("system.units_reload")}</button>
+                    on:click=move |_| { load_units(true); load_inactive(); }>{move || t("system.units_reload")}</button>
                 {move || read_time("/api/units")}
                 {unit_list}
             </section>
-            <section>
+            <section class="system-models">
                 <h2>{move || t("system.models")}</h2>
                 <ul class="models">{models}</ul>
             </section>
-            <section>
+            <section class="system-catalogue">
                 <h2>{move || t("system.catalogue")}</h2>
                 <p>{move || tf("system.catalogue_text", &[("count", catalogue.datapoints.len().to_string()), ("writable", catalogue.datapoints.iter().filter(|d| d.writable()).count().to_string())])}</p>
             </section>

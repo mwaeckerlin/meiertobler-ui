@@ -449,7 +449,7 @@ pub fn Header(
                     {icon(Icon::Account)}
                     <span class="label">{user_text}</span>
                 </button>
-                <Popover anchor=account_button open=account_open.into() on_dismiss=close_account label=account_label closable=Signal::derive(|| true) hide_close_button=true>
+                <Popover anchor=account_button open=account_open.into() on_dismiss=close_account label=account_label closable=Signal::derive(|| true)>
                     <div class="account-panel">
                         <p class="account-name">{icon(Icon::Account)}<span>{user_text}</span></p>
                         <LanguageChoice name="language-menu" compact=true />

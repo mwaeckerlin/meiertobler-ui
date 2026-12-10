@@ -218,7 +218,7 @@ test('F5 F10 a write interrupted by a server outage keeps its error until closed
   const alert = row.locator('.editor').getByRole('alert')
   await expect(alert).toContainText('Diese Oberfläche antwortet zurzeit nicht')
   await expect(row.getByRole('button', { name: 'Speichern' })).toBeDisabled()
-  await row.locator('.popover-close:visible').click()
+  await page.keyboard.press('Escape')
   await expect(alert).toHaveCount(0)
   expect(attempts).toBe(1)
   expect(await posts()).toHaveLength(0)
@@ -236,4 +236,20 @@ test('F5 a value the device refuses is reported and the old value stays', async 
   await expect(row.getByRole('alert')).toContainText('Der SmartGuard hat den Wert abgelehnt (Status 400)')
   await expect(row.locator('.reading')).toHaveText(before ?? '')
   expect(await deviceValue('1/1', 5202)).toBe(17.5)
+})
+
+test.describe('write feedback on a touch screen', () => {
+  test.use({ hasTouch: true, viewport: { width: 500, height: 900 } })
+
+  test('F5 tapping outside a write error dismisses it without another write', async ({ page }) => {
+    await open(page, '/unit/1/1')
+    await fake('faults', 'POST', { kind: 'refuse', path: '/5202', method: 'POST' })
+    const row = page.locator('tr[data-datapoint="5202"]')
+    await save(page, 5202, '22')
+    await expect(row.getByRole('alert')).toContainText('Der SmartGuard hat den Wert abgelehnt')
+    await page.getByRole('heading', { level: 1 }).tap()
+    await expect(row.getByRole('alert')).toHaveCount(0)
+    expect(await posts()).toHaveLength(1)
+    expect(await deviceValue('1/1', 5202)).toBe(17.5)
+  })
 })

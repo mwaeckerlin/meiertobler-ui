@@ -319,7 +319,9 @@ try {
     const build = byId.get('image:build')
     if (image.code !== 0 && !todo.includes(build)) todo.unshift(build)
   }
-  checkSelection(todo.filter((c) => c.browser), cases.filter((c) => c.browser))
+  const browsers = todo.filter((c) => c.browser)
+  checkSelection(browsers, cases.filter((c) => c.browser))
+  const identity = browsers.some((c) => c.file === 'oidc.spec.ts')
 
   const blockedBy = (c) => requirementsOf(c).find((r) => journal.results[r.id]?.outcome !== 'passed' || journal.results[r.id]?.source !== r.source)?.id
   let base = null
@@ -328,7 +330,7 @@ try {
     if (setupError) throw setupError
     if (!base) {
       try {
-        base = await upBase()
+        base = await upBase({ identity })
       } catch (e) {
         setupError = e
         throw e
@@ -354,7 +356,6 @@ try {
     }
   }
 
-  const browsers = todo.filter((c) => c.browser)
   const before = refresh([...browsers, byId.get('image:build')])
   const runnable = browsers.filter((c) => {
     const blocker = blockedBy(c)
@@ -366,7 +367,7 @@ try {
     let outcomes = new Map()
     let setup = null
     try {
-      await upApps(await stack())
+      await upApps(await stack(), { identity })
       const call = await browserRun(runnable)
       outcomes = call.outcomes
       callErrors.push(...call.problems)

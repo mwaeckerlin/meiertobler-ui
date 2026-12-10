@@ -164,6 +164,8 @@ pub struct CircuitPreference {
     pub name: String,
     #[serde(default)]
     pub role: CircuitRole,
+    #[serde(default, skip_serializing_if = "catalogue::circuit_label::PoolControl::is_auto")]
+    pub pool_control: catalogue::circuit_label::PoolControl,
 }
 
 pub const LAYOUT_VERSION: u32 = 3;
@@ -181,12 +183,14 @@ mod chart_layout_tests {
         assert_eq!(layout.card_display("custom:1"), CardDisplay::History);
         assert_eq!(layout.card_display("chart:circuit:1/2"), CardDisplay::History);
         assert!(layout.card_daily_extrema("outdoor"));
-        assert!(!layout.card_daily_extrema("custom:1"));
+        assert!(layout.card_daily_extrema("custom:1"));
+        assert!(layout.card_daily_extrema("hot_water"));
+        assert!(!layout.card_daily_extrema("cost"));
         assert!(!layout.changed());
         layout.set_card_display("custom:1", CardDisplay::Values);
         layout.set_card_display("outdoor", CardDisplay::History);
         layout.set_card_daily_extrema("outdoor", false);
-        layout.set_card_daily_extrema("custom:1", true);
+        layout.set_card_daily_extrema("custom:1", false);
         let saved = serde_json::to_value(&layout).unwrap();
         assert_eq!(saved["display"]["outdoor"], "history");
         assert_eq!(saved["display"]["custom:1"], "values");
@@ -198,7 +202,8 @@ mod chart_layout_tests {
         restored.set_card_display("custom:1", CardDisplay::History);
         restored.set_card_display("outdoor", CardDisplay::Values);
         restored.set_card_daily_extrema("outdoor", true);
-        restored.set_card_daily_extrema("custom:1", false);
+        assert!(!restored.card_daily_extrema("custom:1"));
+        restored.set_card_daily_extrema("custom:1", true);
         let defaults = serde_json::to_value(&restored).unwrap();
         assert!(defaults.get("display").is_none() && defaults.get("daily_extrema").is_none());
         assert_eq!(restored.custom["custom:1"], ["controller/1115"]);
@@ -211,7 +216,7 @@ mod chart_layout_tests {
         assert!(layout.chart_groups.is_empty() && layout.chart_series.is_empty() && layout.titles.is_empty());
         layout.chart_groups.insert("custom:1".into(), "power".into());
         layout.titles.insert("custom:1".into(), "Vorlauf".into());
-        layout.circuits.insert("1/1".into(), CircuitPreference { name: "Altbau".into(), role: CircuitRole::Building });
+        layout.circuits.insert("1/1".into(), CircuitPreference { name: "Altbau".into(), role: CircuitRole::Building, ..Default::default() });
         layout.unit_names.insert("3/1".into(), "Speicher West".into());
         layout.chart_series.insert("custom:1".into(), vec!["controller/1115".into(), "3/1/4191".into()]);
         let round_trip: Layout = serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
@@ -243,6 +248,20 @@ mod chart_layout_tests {
     }
 
     #[test]
+    fn a_default_card_hidden_before_the_first_move_keeps_its_rank_after_reload() {
+        let defaults = ["outdoor", "cost", "hot_water", "grid"].map(String::from);
+        let mut layout = Layout {
+            known: defaults.to_vec(),
+            hidden: vec!["cost".into()],
+            ..Default::default()
+        };
+        layout.set_dashboard_card_order(["hot_water", "outdoor", "grid"].map(String::from).to_vec());
+        let mut reloaded: Layout = serde_json::from_value(serde_json::to_value(&layout).unwrap()).unwrap();
+        reloaded.hidden.clear();
+        assert_eq!(reloaded.dashboard_card_order(&defaults, &[]), ["hot_water", "cost", "outdoor", "grid"]);
+    }
+
+    #[test]
     fn f36_profile_writes_finish_in_order_and_a_sign_out_discards_waiting_changes() {
         thread_local! {
             static WRITES: std::cell::RefCell<Vec<(Layout, Done)>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -252,7 +271,7 @@ mod chart_layout_tests {
         let mut edit = Layout::default();
         edit.titles.insert("chart:outdoor".into(), "Morgen".into());
         commit(edit, |_| {});
-        update_layout(|layout| { layout.circuits.insert("1/2".into(), CircuitPreference { name: "Hallenbad".into(), role: CircuitRole::Pool }); });
+        update_layout(|layout| { layout.circuits.insert("1/2".into(), CircuitPreference { name: "Hallenbad".into(), role: CircuitRole::Pool, ..Default::default() }); });
         assert_eq!(WRITES.with(|calls| calls.borrow().len()), 1);
         let (_, first) = WRITES.with(|calls| calls.borrow_mut().remove(0));
         first(Ok(()));
@@ -283,11 +302,11 @@ impl Layout {
     }
 
     pub fn card_daily_extrema(&self, key: &str) -> bool {
-        self.daily_extrema.get(key).copied().unwrap_or(key == "outdoor")
+        self.daily_extrema.get(key).copied().unwrap_or(key != "cost")
     }
 
     pub fn set_card_daily_extrema(&mut self, key: &str, enabled: bool) {
-        if enabled == (key == "outdoor") {
+        if enabled == (key != "cost") {
             self.daily_extrema.remove(key);
         } else {
             self.daily_extrema.insert(key.to_owned(), enabled);
@@ -332,7 +351,7 @@ impl Layout {
             for card in self.chart_groups.keys() {
                 if !keys.contains(card) { keys.push(card.clone()); }
             }
-            keys
+            if keys.is_empty() { self.known.clone() } else { keys }
         });
         let visible: std::collections::BTreeSet<_> = order.iter().collect();
         let mut next = order.iter();

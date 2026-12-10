@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 pub mod circuit_model;
+pub mod climate;
 pub mod energy;
 pub mod circuit_label;
 pub mod graphs;

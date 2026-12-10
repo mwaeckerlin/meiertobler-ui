@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { base, chooseLanguage, csrf, fake, loggedIn, reset, saveSettings } from './stack'
+import { base, chooseLanguage, csrf, fake, loggedIn, reset, waitForSettingsSave } from './stack'
 
 type Language = 'de' | 'en' | 'fr' | 'it'
 type Sheet = { city: string, utility: string, tariff_profile: string, products: Array<{ name: string }> }
@@ -84,7 +84,7 @@ test('F35 the selected current tariff supplies sourced guidance in four language
     await period.locator('[data-field$="/template/city"] select').selectOption(other!.city)
     await period.locator('[data-field$="/template/tariff"] select').selectOption({ index: 1 })
     const refreshed = page.waitForRequest((request) => saving && request.url() === `${root}/api/recorder` && request.method() === 'GET').then(async (request) => await request.response())
-    await saveSettings(page)
+    await waitForSettingsSave(page)
     expect((await (await refreshed)!.json()).network_operator).toBeNull()
     releaseOld()
     await expect.poll(() => releasedResponses).toBe(heldResponses)

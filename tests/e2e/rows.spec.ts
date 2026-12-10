@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
-import { base, chooseLevel, editButton, loggedIn, openEditor, posts, reset, settled, username, writeValue } from './stack'
+import { base, chooseLevel, detachedHelp, editButton, loggedIn, openEditor, posts, reset, settled, username, writeValue } from './stack'
 
 test.beforeEach(async () => { await reset() })
 
@@ -228,14 +228,12 @@ for (const width of [1280, 390]) {
     await page.goto(`${base('postgres')}/settings?all`)
     await expect(page.locator('.operating-field[data-setting]').first()).toBeVisible()
     await expect(page.locator('#energy [data-field="assignment/hot_water_rise"] input')).toBeVisible()
-    // the bar with «Speichern» and «Abbrechen» stays inside the window
-    const bar = await page.locator('form.settings-form .form-actions').boundingBox()
-    expect(bar !== null && bar.x >= 0 && bar.x + bar.width <= width + 0.5, `the action bar inside ${width} px`).toBe(true)
-    const cleanBar = page.locator('form.settings-form .form-actions[data-state="clean"]')
-    await expect(cleanBar).toHaveCSS('position', 'static')
-    const actionTops = await cleanBar.locator('button').evaluateAll(buttons => buttons.map(button => Math.round(button.getBoundingClientRect().top)))
-    expect(actionTops, 'save and cancel share one line').toHaveLength(2)
-    expect(new Set(actionTops).size).toBe(1)
+    const form = page.locator('form.settings-form')
+    await expect(form.getByRole('button', { name: 'Speichern', exact: true })).toHaveCount(0)
+    await expect(form.getByRole('button', { name: 'Abbrechen', exact: true })).toHaveCount(0)
+    for (const group of await page.locator('.view-settings > section, .circuit-preferences fieldset, .operating-group').all()) {
+      await expect(group).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    }
     const panels = await formColumns(page, '.operating-fields, #energy .energy-group, #energy fieldset[data-section]')
     expect(panels.length, 'the operating groups and the panels of the energy costs').toBeGreaterThanOrEqual(3)
     const fees = (await page.locator('#energy fieldset[data-section="fees"]').boundingBox())!
@@ -255,15 +253,16 @@ for (const width of [1280, 390]) {
       }
     }
     // a long name wraps within its label: the help button stands beside the name, never on a line of its own
-    const apart = await page.locator('.form-label:has(button.help)').evaluateAll((labels) => labels.filter((l) => l.getBoundingClientRect().width > 0).flatMap((l) => {
-      const name = l.querySelector('.name')!.getBoundingClientRect()
-      const help = l.querySelector('button.help')!.getBoundingClientRect()
-      return help.top < name.bottom && help.bottom > name.top ? [] : [(l.textContent ?? '').trim()]
-    }))
-    expect(apart, `the help stands beside its name at ${width} px`).toEqual([])
+    const captions = page.locator('.form-label:has(button.help)')
+    await expect.poll(() => detachedHelp(captions), { message: `help placement at ${width} px` }).toEqual([])
     // a unit stands beside its field, never in the label
     const rise = page.locator('#energy [data-field="assignment/hot_water_rise"]')
-    await expect(rise.locator('label .name')).toHaveText('Anstieg der Warmwassertemperatur')
+    await expect(rise.locator('.form-label .name')).toHaveText('Anstieg der Warmwassertemperatur')
+    const riseInput = rise.getByLabel('Anstieg der Warmwassertemperatur', { exact: true })
+    await expect(riseInput).toHaveAccessibleName('Anstieg der Warmwassertemperatur')
+    expect(await riseInput.evaluate(input => (input as HTMLInputElement).labels?.length)).toBe(1)
+    await rise.locator('.help-tail').click()
+    await expect(riseInput).toBeFocused()
     await expect(rise.locator('.form-value > .unit')).toHaveText('K/h')
     const [field, unit] = [await rise.locator('input').boundingBox(), await rise.locator('.form-value > .unit').boundingBox()]
     expect((unit?.x ?? 0) >= (field?.x ?? 0) + (field?.width ?? 0) - 0.5, 'the unit stands right of the field').toBe(true)
@@ -272,6 +271,10 @@ for (const width of [1280, 390]) {
     const borders = await page.locator('.form-row').evaluateAll((rows) => rows.filter((r) => ['Top', 'Right', 'Bottom', 'Left'].some((side) => parseFloat(getComputedStyle(r).getPropertyValue(`border-${side.toLowerCase()}-width`)) > 0)).length)
     expect(borders, 'a line of a form has no frame').toBe(0)
     await expectThreeSizes(page, `«Einstellungen» at ${width} px`)
+    if (width === 1280) {
+      await page.setViewportSize({ width: 1720, height: 900 })
+      await expect.poll(() => detachedHelp(captions), { message: 'help placement in the two-column tariff form at 1720 px' }).toEqual([])
+    }
   })
 
   test(`F3 F5 the open editors of a part page stand in the column of the values, in at most three text sizes at ${width} px`, async ({ page }) => {

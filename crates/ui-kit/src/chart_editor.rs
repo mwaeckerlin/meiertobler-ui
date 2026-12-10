@@ -39,12 +39,12 @@ pub fn selection_title(keys: &[String], options: &[SeriesOption]) -> String {
     let mut seen = BTreeSet::new();
     let mut parts = Vec::new();
     let selected: Vec<_> = keys.iter().filter_map(|key| options.iter().find(|o| &o.key == key)).collect();
-    if let [one] = selected.as_slice() { return format!("{} — {}", labels[part_key(&one.key)], one.name); }
+    if let [one] = selected.as_slice() { return format!("{} · {}", labels[part_key(&one.key)], one.name); }
     for option in selected {
         let id = part_key(&option.key);
         if seen.insert(id) { parts.push(labels[id].as_str()); }
     }
-    parts.join(" — ")
+    parts.join(" · ")
 }
 
 #[derive(Clone, PartialEq)]

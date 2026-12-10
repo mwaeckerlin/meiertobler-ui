@@ -9,6 +9,43 @@ use crate::view::{CardDisplay, Layout, Level, Size, layout, level, update_layout
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
+#[derive(Clone, Copy)]
+pub struct CardMenu {
+    pub anchor: NodeRef<leptos::html::Button>,
+    pub open: RwSignal<bool>,
+    pub toggle: Callback<()>,
+    pub label_key: &'static str,
+}
+
+/// Dashboard cards and standalone charts share the same heading and title element.
+#[component]
+pub(crate) fn CardHeading(
+    #[prop(into)] title: Signal<String>,
+    #[prop(optional)] symbol: Signal<Option<Icon>>,
+    #[prop(optional)] rename: Option<Callback<String>>,
+    #[prop(optional)] menu: Option<CardMenu>,
+    #[prop(optional)] grip: Option<(String, Callback<(String, String, bool)>)>,
+) -> impl IntoView {
+    let name = match rename {
+        Some(save) => view! { <EditableTitle value=title save=save
+            on_edit=Callback::new(move |()| { if let Some(menu) = menu { menu.open.set(false); } }) /> }.into_any(),
+        None => (move || crate::text::abbreviated(&title.get())).into_any(),
+    };
+    view! {
+        <header class="card-heading">
+            {move || symbol.get().map(|symbol| view! { <span class="metric-symbol" aria-hidden="true">{icon(symbol)}</span> })}
+            <h3 class="card-title">{name}</h3>
+            {menu.map(|action| view! {
+                <button type="button" class="chart-menu-button" data-chart-menu="" node_ref=action.anchor
+                    aria-label=move || format!("{} · {}", t(action.label_key), title.get()) title=move || t(action.label_key)
+                    aria-expanded=move || action.open.get().to_string() on:click=move |_| action.toggle.run(())>{icon(Icon::Menu)}</button>
+            })}
+            {grip.map(|(key, on_move)| view! { <ChartGrip key=key
+                label=Signal::derive(move || tf("ui.board.move_chart", &[("name", title.get())])) on_move=on_move /> })}
+        </header>
+    }
+}
+
 /// A row of the board: its key and its heading.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
@@ -27,7 +64,7 @@ pub struct Card {
     pub series: Vec<String>,
     pub size: Size,
     pub view: ViewFn,
-    pub heading: Option<ViewFn>,
+    pub symbol: Option<Icon>,
 }
 
 /// A recorded series an own chart can show: its key, its name, the part it belongs to and its unit.
@@ -55,7 +92,7 @@ fn available(mut cards: Vec<Card>, custom: &std::collections::BTreeMap<String, V
         if cards.iter().any(|card| card.key == *key) { continue; }
         cards.push(Card {
             key: key.clone(), row: CUSTOM_ROW, name: t("ui.board.custom"), detail: String::new(),
-            series: series.clone(), size: Size::Medium, heading: None,
+            series: series.clone(), size: Size::Medium, symbol: None,
             view: ViewFn::from(|| view! { <p class="context">{t("ui.board.custom_pending")}</p> }.into_any()),
         });
     }
@@ -77,10 +114,11 @@ fn arrange(rows: &[Row], cards: &[Card], defaults: &[String], layout: &Layout) -
 }
 
 fn forget_chart(layout: &mut Layout, key: &str) {
-    for order in layout.order.values_mut() { order.retain(|item| item != key); }
-    layout.order.retain(|_, order| !order.is_empty());
     layout.added.retain(|item| item != key);
-    if layout.custom.remove(key).is_none() && !layout.hidden.iter().any(|item| item == key) {
+    if layout.custom.remove(key).is_some() {
+        for order in layout.order.values_mut() { order.retain(|item| item != key); }
+        layout.order.retain(|_, order| !order.is_empty());
+    } else if !layout.hidden.iter().any(|item| item == key) {
         layout.hidden.push(key.into());
     }
     layout.titles.remove(key);
@@ -190,6 +228,7 @@ fn DashboardCard(
     on_configure: Callback<String>,
     on_remove: Callback<String>,
 ) -> impl IntoView {
+    let title_format = use_context::<Callback<String, String>>();
     let key = StoredValue::new(card_key.clone());
     let plot = Memo::new(move |_| layout().card_display(&key.get_value()) == CardDisplay::History);
     let anchor = NodeRef::<leptos::html::Button>::new();
@@ -199,11 +238,12 @@ fn DashboardCard(
     let title = Memo::new(move |_| {
         let prefs = layout();
         let key = key.get_value();
-        prefs.titles.get(&key).cloned().or_else(|| {
+        let title = prefs.titles.get(&key).cloned().or_else(|| {
             let selected = prefs.chart_series.get(&key).or_else(|| prefs.custom.get(&key))?;
             let title = choices.with(|options| selection_title(selected, options));
             (!title.is_empty()).then_some(title)
-        }).or_else(|| card.with(|c| c.as_ref().map(|c| c.name.clone()))).unwrap_or_default()
+        }).or_else(|| card.with(|c| c.as_ref().map(|c| c.name.clone()))).unwrap_or_default();
+        title_format.map_or_else(|| title.clone(), |format| format.run(title.clone()))
     });
     let save_title = Callback::new(move |value: String| {
         let key = key.get_value();
@@ -216,26 +256,24 @@ fn DashboardCard(
         }
     });
     let label = move || format!("{} · {}", t("ui.card.menu"), title.get());
+    let heading_menu = CardMenu {
+        anchor, open: menu_open, label_key: "ui.card.menu",
+        toggle: Callback::new(move |()| {
+            let open = !menu_open.get_untracked();
+            menu_open.set(open);
+            if open { menu.set_table(false); }
+        }),
+    };
     view! {
         <article class="slot dashboard-card" data-card=card_key.clone() data-card-id=card_key.clone()
             data-plot=move || plot.get().then_some("") data-size=move || if plot.get() { "m" } else { "s" }>
-            <header class="card-heading">
-                {move || card.with(|c| c.as_ref().and_then(|c| c.heading.clone())).map(|h| untrack(|| h.run()))}
-                <h3><EditableTitle value=title.into() save=save_title on_edit=Callback::new(move |()| menu_open.set(false)) /></h3>
-                <button type="button" class="chart-menu-button" data-chart-menu="" node_ref=anchor aria-label=label title=move || t("ui.card.menu")
-                    aria-expanded=move || menu_open.get().to_string()
-                    on:click=move |_| {
-                        let open = !menu_open.get_untracked();
-                        menu_open.set(open);
-                        if open { menu.set_table(false); }
-                    }>{icon(Icon::Menu)}</button>
-                <ChartGrip key=key.get_value() label=Signal::derive(move || tf("ui.board.move_chart", &[("name", title.get())])) on_move=on_move />
-            </header>
+            <CardHeading title=title rename=save_title symbol=Signal::derive(move || card.with(|c| c.as_ref().and_then(|c| c.symbol)))
+                menu=heading_menu grip=(key.get_value(), on_move) />
             <div class="card-body">{move || card.with(|c| c.as_ref().map(|c| c.view.clone())).map(|v| untrack(|| v.run()))}</div>
             <div class="chart-options" data-print-table=move || (menu_open.get() && menu.show_table.get()).then_some("true")>
                 <crate::popover::Popover anchor=anchor open=menu_open.into()
                     on_dismiss=Callback::new(move |()| menu_open.set(false)) label=Signal::derive(label)
-                    closable=Signal::derive(|| true) top_layer=true hide_close_button=true>
+                    closable=Signal::derive(|| true) top_layer=true>
                     <div class="chart-config" hidden=move || menu.show_table.get()>
                         <div node_ref=menu.options></div>
                         <button type="button" class="menu-item" data-chart-table="" on:click=move |_| menu.set_table(true)>{move || t("ui.chart.table")}</button>
@@ -247,7 +285,7 @@ fn DashboardCard(
                         }>{move || t("ui.card.remove")}</button>
                     </div>
                     <div class="table" hidden=move || !menu.show_table.get()>
-                        <button type="button" class="menu-item" data-chart-series="" on:click=move |_| menu.set_table(false)>{move || t("ui.card.menu")}</button>
+                        {crate::charts::chart_table_tools(move |_| menu_open.set(false))}
                         <div node_ref=menu.table></div>
                     </div>
                 </crate::popover::Popover>
@@ -267,15 +305,17 @@ pub fn Board(
     #[prop(optional, into)]
     series: Signal<Vec<SeriesOption>>,
     #[prop(optional, into)] value_series: Signal<Vec<SeriesOption>>,
+    #[prop(optional)] title_format: Option<Callback<String, String>>,
     #[prop(optional)] on_preview: Option<Callback<Vec<String>>>,
 ) -> impl IntoView {
+    if let Some(format) = title_format { provide_context(format); }
     let custom = Memo::new(move |_| layout().custom);
     let cards = Memo::new_owning(move |_| (custom.with(|custom| available(cards.get(), custom)), true));
     let edit_chart = RwSignal::new(None::<(Option<String>, ChartEdit)>);
     Effect::new(move |_| {
         if adding.get() {
             adding.set(false);
-            edit_chart.set(Some((None, ChartEdit::default())));
+            edit_chart.set(Some((None, ChartEdit { daily_extrema: true, ..ChartEdit::default() })));
         }
     });
     // the parts of the layout that arrange the board: a switch of a series or a counted visit
@@ -293,7 +333,8 @@ pub fn Board(
     let move_chart = Callback::new(move |(from, to, after): (String, String, bool)| {
         if from == to { return; }
         let mut next = read_layout();
-        let shown = arrange(&rows.get_untracked(), &cards.get_untracked(), &defaults.get_untracked(), &next);
+        let mut shown = arrange(&rows.get_untracked(), &cards.get_untracked(), &defaults.get_untracked(), &next);
+        shown.sort_by_key(|card| next.card_display(&card.key) == CardDisplay::History);
         let mut order: Vec<_> = shown.into_iter().map(|c| c.key).collect();
         if !order.contains(&from) { return; }
         order.retain(|key| key != &from);
@@ -305,7 +346,10 @@ pub fn Board(
     let on_configure = Callback::new(move |key: String| {
         let next = read_layout();
         let Some(card) = cards.get_untracked().into_iter().find(|c| c.key == key) else { return };
-        let title = next.titles.get(&key).cloned();
+        let title = next.titles.get(&key).cloned().map(|title| match title_format {
+            Some(format) => format.run(title),
+            None => title,
+        });
         let selected = next.chart_series.get(&key).or_else(|| next.custom.get(&key)).cloned().unwrap_or(card.series);
         let display = next.card_display(&key);
         let daily_extrema = next.card_daily_extrema(&key);
@@ -362,33 +406,44 @@ pub fn Board(
     let missing_values = missing(value_series);
     let show_card = move |card: &Card, prefs: &Layout| {
         let selected = prefs.chart_series.get(&card.key).or_else(|| prefs.custom.get(&card.key)).unwrap_or(&card.series);
-        let missing = if prefs.card_display(&card.key) == CardDisplay::History { missing_plots } else { missing_values };
-        level() == Level::Expert || selected.is_empty() || missing.with(|keys| selected.iter().any(|key| !keys.contains(key)))
+        let history = prefs.card_display(&card.key) == CardDisplay::History;
+        if prefs.custom.contains_key(&card.key) {
+            let choices = if history { series } else { value_series };
+            return choices.with(|rows| rows.iter().any(|row| !row.no_reading && selected.contains(&row.key)));
+        }
+        let missing = if history { missing_plots } else { missing_values };
+        selected.is_empty() || missing.with(|keys| selected.iter().any(|key| !keys.contains(key)))
     };
-    let order = Memo::new(move |_| {
+    let groups = Memo::new(move |_| {
         let prefs = current.get();
-        arrange(&rows.get(), &cards.get(), &defaults.get(), &prefs)
-            .into_iter().filter(|card| show_card(card, &prefs)).map(|c| c.key).collect::<Vec<_>>()
+        let (values, history): (Vec<_>, Vec<_>) = arrange(&rows.get(), &cards.get(), &defaults.get(), &prefs)
+            .into_iter().filter(|card| show_card(card, &prefs)).map(|card| card.key)
+            .partition(|key| prefs.card_display(key) == CardDisplay::Values);
+        [values, history]
     });
     let on_remove = Callback::new(move |key: String| {
-        let neighbor = order.with_untracked(|shown| {
-            let index = shown.iter().position(|item| item == &key)?;
-            shown.get(index + 1).or_else(|| shown[..index].last()).cloned()
+        let neighbor = groups.with_untracked(|groups| {
+            let shown: Vec<_> = groups.iter().flatten().collect();
+            let index = shown.iter().position(|item| *item == &key)?;
+            shown.get(index + 1).or_else(|| shown[..index].last()).copied().cloned()
         });
         let mut next = read_layout();
         forget_chart(&mut next, &key);
         apply(next, None);
         if let Some(key) = neighbor { focus_chart(key, "[data-chart-menu]"); } else { focus_add(); }
     });
-    view! {
-        <section class="board" aria-label=move || t("ui.board.label")>
-            <div class="board-cards plot-grid" data-row="dashboard">
-                <For each=move || order.get() key=Clone::clone children=move |key: String| {
+    let group = move |position: usize, kind: &'static str| view! {
+            <div class="board-group plot-grid" data-card-group=kind hidden=move || groups.with(|all| all[position].is_empty())>
+                <For each=move || groups.with(|all| all[position].clone()) key=Clone::clone children=move |key: String| {
                     let stored_key = StoredValue::new(key.clone());
                     let card = Signal::derive(move || index.with(|cards| cards.get(&stored_key.get_value()).cloned()));
                     view! { <DashboardCard card_key=key card=card choices=value_series on_move=move_chart on_configure=on_configure on_remove=on_remove /> }
                 } />
             </div>
+    };
+    view! {
+        <section class="board" aria-label=move || t("ui.board.label")>
+            <div class="board-cards" data-row="dashboard">{group(0, "values")}{group(1, "history")}</div>
         </section>
         {move || edit_chart.get().map(|(key, initial)| view! {
             <ChartEditor creating=key.is_none() initial=initial options=history_choices value_options=value_choices

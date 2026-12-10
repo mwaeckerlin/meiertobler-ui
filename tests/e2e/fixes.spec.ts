@@ -1,7 +1,7 @@
 import { test, expect, type Locator, type Page, type Route } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import {
-  accountMenu, base, browserView, card, cardMenu, closeAccountMenu, csrf, loggedIn, logout, navigation, openPage, overviewReady, password, reset, resetView, saveSettings, settled,
+  accountMenu, base, browserView, card, cardMenu, closeAccountMenu, csrf, loggedIn, logout, navigation, openPage, overviewReady, password, reset, resetView, waitForSettingsSave, settled,
   openChartMenu, openChartTable, username, type Level, type Variant
 } from './stack'
 import { helpBlocks, helpParts } from './help'
@@ -17,7 +17,7 @@ test.afterEach(async ({ page }) => {
 const german: Record<string, string> = JSON.parse(readFileSync('crates/i18n/de.json', 'utf8'))
 
 /** The navigation at «Einsteiger». */
-const BEGINNER_PAGES = ['Übersicht', 'Raumtemperatur', 'Energiekosten']
+const BEGINNER_PAGES = ['Übersicht', 'Temperaturanpassung', 'Energiekosten']
 
 /** The answer of a service whose database fails. */
 const FAILED = { status: 500, contentType: 'application/json', body: JSON.stringify({ code: 'internal', message: 'the database does not answer', params: {} }) }
@@ -126,12 +126,6 @@ async function craftHistory (page: Page, make: (key: string, times: number[]) =>
   })
 }
 
-/** The local midnight in Zurich before `seconds`, in seconds. */
-function zurichMidnight (seconds: number): number {
-  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Zurich', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(seconds * 1000))
-  const part = (type: string): number => Number(parts.find((p) => p.type === type)?.value ?? 0)
-  return seconds - (part('hour') * 3600 + part('minute') * 60 + part('second'))
-}
 
 /** The energy and cost of one consumer in a row of a report (`ConsumerCost` of `crates/catalogue/src/energy.rs`). */
 const consumerCost = (chf: number, kwh: number, projectedChf = 0, projectedKwh = 0): Record<string, number> =>
@@ -206,7 +200,7 @@ test('F27 a failed re-read of a fault input turns the status to «Störmeldungen
   await loggedIn(page, 'live')
   await overviewReady(page)
   const status = page.locator('header.top button.status')
-  await expect(status.locator('.text')).toHaveText('Keine Störung gemeldet')
+  await expect(status.locator('.text')).toHaveText('Keine Störung')
   // the fault input 1004 answered «no fault»; its next read fails
   failing = true
   await expect(status.locator('.text')).toHaveText('Störmeldungen nicht lesbar', { timeout: 30_000 })
@@ -222,11 +216,11 @@ test('F27 a failed re-read of a fault input turns the status to «Störmeldungen
   const faults = panel.locator('section').nth(0).locator('p.dot')
   await expect(faults).toHaveText(/^Die Störmeldungen konnten nicht gelesen werden: .+/)
   await expect(faults).toHaveAttribute('data-state', 'warning')
-  await expect(panel).not.toContainText('Keine Störung gemeldet.')
+  await expect(panel).not.toContainText('Keine Störung')
   await page.keyboard.press('Escape')
   // the input answers again
   failing = false
-  await expect(status.locator('.text')).toHaveText('Keine Störung gemeldet', { timeout: 30_000 })
+  await expect(status.locator('.text')).toHaveText('Keine Störung', { timeout: 30_000 })
   await expect(status).toHaveAttribute('data-state', 'ok')
 })
 
@@ -275,7 +269,7 @@ test('F27 F29 «Mehr dazu» by keyboard puts the focus on the revealed text, Tab
   await expect(help).toBeFocused()
 })
 
-test('F27 F29 a help opened at the lower edge of the window and expanded with «Mehr dazu» stays inside the window, and «Schliessen» closes it', async ({ page }) => {
+test('F27 F29 a help opened at the lower edge of the window and expanded with «Mehr dazu» stays inside the window, and Escape closes it', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 420 })
   await loggedIn(page, 'live')
   await pickLevel(page, 'beginner')
@@ -283,7 +277,7 @@ test('F27 F29 a help opened at the lower edge of the window and expanded with «
   await settled(page)
   const help = page.locator('tr[data-datapoint="5201"] button.help')
   // the page scrolls until the (i) button stands at the lower edge of the window
-  await help.evaluate((button) => { window.scrollBy(0, button.getBoundingClientRect().bottom - window.innerHeight + 8) })
+  await help.evaluate(button => button.closest('main')!.scrollBy(0, button.getBoundingClientRect().bottom - window.innerHeight + 8))
   expect(await help.evaluate((button) => button.getBoundingClientRect().bottom / window.innerHeight), 'the (i) button stands low in the window').toBeGreaterThan(0.8)
   await help.click()
   const popover = page.locator('.popover:not([hidden])')
@@ -295,26 +289,28 @@ test('F27 F29 a help opened at the lower edge of the window and expanded with «
     return r.top >= -0.5 && r.left >= -0.5 && r.bottom <= window.innerHeight + 0.5 && r.right <= document.documentElement.clientWidth + 0.5
   }), { timeout: 10_000 }).toBe(true)
   const close = popover.getByRole('button', { name: 'Schliessen' })
-  await expect(close).toBeVisible()
-  await close.click()
+  await expect(close).toHaveCount(0)
+  await page.keyboard.press('Escape')
   await expect(page.locator('.popover:not([hidden])')).toHaveCount(0)
 })
 
 test('F27 F29 at «Einsteiger» a link of a help text that leads to a setting shows that setting in the window', async ({ page }) => {
   await loggedIn(page, 'live')
   await pickLevel(page, 'beginner')
-  await boardDrawn(page)
-  await card(page, 'circuit:1/1').locator('a[href$="#dp-5003"]').click()
+  await page.goto(`${base('live')}/unit/1/1#dp-5003`)
   await page.locator('tr[data-datapoint="5003"] button.help').click()
   const popover = page.locator('.popover:not([hidden])')
   const link = popover.locator('a[data-datapoint="5004"]')
   await expect(link).toBeVisible()
+  await expect(link).toHaveAttribute('href', /\/unit\/1\/1#dp-5004$/)
   await link.click()
   await expect(page).toHaveURL(/\/unit\/1\/1#dp-5004$/)
   const row = page.locator('tr[data-datapoint="5004"]')
   await expect(row).toBeVisible()
   await expect(row).toBeInViewport()
   await expect(accountButton(page)).toHaveText('installer · Einsteiger')
+  await page.goBack()
+  await expect(page).toHaveURL(/\/unit\/1\/1#dp-5003$/)
 })
 
 // F28 the stored view
@@ -652,13 +648,12 @@ test('F20 F29 at «Einsteiger» the settings show language and level with «Alle
   await expect(systemLink).toHaveAttribute('href', '/settings?all')
   await systemLink.click()
   await allShown()
-  // the link of the page «Energiekosten» reaches the group at this level
+  // The energy settings address opens the group at this level.
   await openPage(page, 'Energiekosten')
   await expect(page.getByRole('heading', { level: 1, name: 'Energiekosten' })).toBeVisible()
   const tariffSettings = page.locator('.energy-page a[href="/settings#energy"]')
-  await expect(tariffSettings).toHaveCount(1)
-  await expect(tariffSettings).toHaveAccessibleName(/^(Tarif einrichten|Strompreise ergänzen|Mehrwertsteuer prüfen|Energieeinstellungen öffnen)$/)
-  await tariffSettings.click()
+  await expect(tariffSettings).toHaveCount(0)
+  await page.goto(`${base('postgres')}/settings#energy`)
   await expect(page).toHaveURL(/\/settings#energy$/)
   await expect(page.getByRole('heading', { level: 2, name: 'Energiekosten' })).toBeFocused()
   await expect(page.getByRole('heading', { level: 2, name: 'Energiekosten' })).toBeInViewport()
@@ -714,10 +709,10 @@ test('F20 F30 a changed «Temperaturfühler zusammenfassen bis» applies to the 
     await (await accountMenu(page)).getByRole('link', { name: 'Alle Einstellungen', exact: true }).click()
     const field = page.locator('.operating-field[data-setting="CHART_TOGETHER_THRESHOLD"]')
     // the unit of the label stands beside the field
-    await expect(field.locator('label .name')).toHaveText('Temperaturfühler zusammenfassen bis')
+    await expect(field.locator('.form-label .name')).toHaveText('Temperaturfühler zusammenfassen bis')
     await expect(field.locator('.form-value > .unit')).toHaveText('Kelvin')
     await field.locator('input').fill('1')
-    await saveSettings(page)
+    await waitForSettingsSave(page)
     await expect(field.locator('[data-field="source"]')).toHaveText('im Dialog gespeichert')
     await openPage(page, 'Übersicht')
     await boardDrawn(page)
@@ -735,64 +730,48 @@ test('F20 F30 a changed «Temperaturfühler zusammenfassen bis» applies to the 
 
 // F23 F30 the cost card and the charts per day
 
-test('F23 F30 the cost card sums today from midnight and yesterday up to the same time, leaves the forecast out, and names a partial price, an assumed tariff and a missing tariff', async ({ page }) => {
+test('F23 F30 the cost card uses the selected period and counts projections for past gaps', async ({ page }) => {
   let scenario: 'complete' | 'partial' | 'assumed' | 'untariffed' = 'complete'
-  await page.route((url) => url.pathname.endsWith('/api/energy/report') && url.searchParams.has('until'), async (route) => {
-    const until = Math.floor(Number(new URL(route.request().url()).searchParams.get('until')))
-    const midnight = zurichMidnight(until)
-    const today = until > Date.now() / 1000 - 43_200
-    const rows = today
-      ? [
-          // before midnight: left out
-          reportRow({ label: 'before', start: midnight - 3600, end: midnight, seconds: 3600, covered: 3600, chf: 100, kwh: 100 }),
-          // since midnight: 1 CHF recorded, and of the projected 2 CHF the share of the time up to now, 600 of 2400 s
-          reportRow({
-            label: 'today',
-            start: midnight,
-            end: until,
-            seconds: until - midnight,
-            covered: 1800,
-            chf: 1,
-            kwh: 2,
-            projected_chf: 2,
-            projected_kwh: 4,
-            projected_seconds: 600,
-            forecast_seconds: 1800,
-            partial: scenario === 'partial',
-            assumed: scenario === 'assumed',
-            consumers: { circuit_1_1: consumerCost(1, 2, 2, 4) }
-          }),
-          // after now: left out
-          reportRow({ label: 'later', start: until + 60, end: until + 3600, forecast_seconds: 3540, projected_chf: 50, projected_kwh: 50 })
-        ]
-      : [reportRow({ label: 'yesterday', start: midnight, end: until, seconds: until - midnight, covered: until - midnight, chf: 0.75, kwh: 1.5, consumers: { circuit_1_1: consumerCost(0.75, 1.5) } })]
-    await route.fulfill({ status: 200, contentType: 'application/json', body: reportAnswer('hour', rows, { tariffs: scenario !== 'untariffed', assumed_from: scenario === 'assumed' ? '2026-01-01' : null }) })
+  await page.route(url => url.pathname.endsWith('/api/energy/report') && url.searchParams.has('since'), async route => {
+    const params = new URL(route.request().url()).searchParams
+    const start = Number(params.get('since'))
+    const end = Number(params.get('until'))
+    const factor = Math.round((end - start) / 86_400)
+    const rows = [
+      reportRow({ start: start - 3600, end: start, seconds: 3600, covered: 3600, chf: 100, kwh: 100 }),
+      reportRow({
+        label: 'period', start, end, seconds: end - start, covered: 1800,
+        chf: factor, kwh: factor * 2,
+        projected_chf: factor * 2, projected_kwh: factor * 4, projected_seconds: 600, forecast_seconds: 1800,
+        partial: scenario === 'partial', assumed: scenario === 'assumed',
+        consumers: { circuit_1_1: consumerCost(factor, factor * 2, factor * 2, factor * 4) }
+      }),
+      reportRow({ start: end, end: end + 3600, forecast_seconds: 3600, projected_chf: 50, projected_kwh: 50 })
+    ]
+    await route.fulfill({ status: 200, contentType: 'application/json', body: reportAnswer('day', rows, {
+      tariffs: scenario !== 'untariffed', assumed_from: scenario === 'assumed' ? '2026-01-01' : null
+    }) })
   })
-  await loggedIn(page, 'live')
+  await loggedIn(page, 'postgres')
   const cost = card(page, 'cost')
   const value = cost.locator('p.value')
-  const yesterday = cost.locator('[data-comparison="yesterday"]')
-  const tariff = cost.getByRole('link', { name: 'Tarif einrichten' })
   const state = cost.locator('.card')
-  await expect(value).toHaveText('CHF 1.50', { timeout: 60_000 })
+  await expect(value).toHaveText('1.50 CHF')
   await expect(state).toHaveAttribute('data-state', 'ok')
-  await expect(yesterday.locator('dt')).toHaveText('Gestern')
-  await expect(yesterday.locator('dd')).toHaveText('CHF 0.75')
-  await expect(tariff).toHaveCount(0)
+  await page.getByRole('button', { name: '7 Tage', exact: true }).click()
+  await expect(value).toHaveText('10.50 CHF')
+  await expect(cost.locator('.metric-pair > dd')).toHaveText('10.50 CHF')
   scenario = 'partial'
   await page.reload()
-  await expect(value).toHaveText('CHF 1.50 unvollständig', { timeout: 60_000 })
+  await expect(value).toHaveText('1.50 CHF')
   await expect(state).toHaveAttribute('data-state', 'warning')
   scenario = 'assumed'
   await page.reload()
-  await expect(value).toHaveText('CHF 1.50')
+  await expect(value).toHaveText('1.50 CHF')
   await expect(state).toHaveAttribute('data-state', 'warning')
-  await expect(tariff).toHaveAttribute('href', /settings.*energy/)
   scenario = 'untariffed'
   await page.reload()
-  await expect(value).toHaveText('3.0 kWh', { timeout: 60_000 })
-  await expect(tariff).toHaveAttribute('href', /settings.*energy/)
-  await expect(yesterday.locator('dd')).toHaveText('1.5 kWh')
+  await expect(value).toHaveText('3.0 kWh')
   await expect(state).toHaveAttribute('data-state', 'warning')
 })
 
@@ -887,8 +866,9 @@ test('F23 F30 the charts per day of the overview draw the stacks of the page «E
   const kwh = await series(energy)
   expect(kwh.slice(1, -1)).toEqual([firstCircuit, secondCircuit, hotWater, projected(firstCircuit)])
   // The full name and total wrap below the plot; their text remains one complete label.
-  const labels = (): Promise<string[]> => costs.locator('.chart-ends .series-total').evaluateAll((groups) => groups.map(group => Array.from(group.querySelectorAll(':scope > span')).map(span => (span.textContent ?? '').replace(/\s+/g, ' ').trim()).join(' ')))
-  await expect.poll(async () => (await labels()).some((label) => label.startsWith(projected(firstCircuit))), `a label names «${projected(firstCircuit)}»`).toBe(true)
+  const projectedBars = costs.locator('svg g.bar rect.projected[data-value]')
+  const names = await projectedBars.evaluateAll(bars => bars.map(bar => bar.getAttribute('aria-label') ?? ''))
+  expect(names.some(label => label.includes(`: ${projected(firstCircuit)}: `))).toBe(true)
 })
 
 // F7 F30 the charts
@@ -957,13 +937,8 @@ test('F7 F30 the heating curve names the limits outside its scale until «Alle G
     })
     expect(temperatures).toEqual([52.5, 55, 55])
     const legend = curve.locator('.chart-ends li')
-    await expect(legend).toHaveCount(2 + limits.length)
-    for (const [axis, name] of [['x', 'Aussentemperatur'], ['y', 'Vorlauftemperatur']]) {
-      const value = curve.locator(`.chart-ends li[data-axis="${axis}"]`)
-      await expect(value).toContainText(name)
-      await expect(value.locator('.series-value')).toHaveText(/^[−-]?\d+\.\d\s°C$/)
-      await expect(value.locator('svg.axis-key path')).toBeVisible()
-    }
+    await expect(legend).toHaveCount(limits.length)
+    await expect(plot.locator('.axis-label')).toHaveText(['Vorlauftemperatur (°C)', 'Aussentemperatur (°C)'])
     for (const name of limits) {
       const [title, temperature] = name.split(/ (?=\d+\.\d+$)/)
       const row = legend.filter({ has: page.getByText(title, { exact: true }) })

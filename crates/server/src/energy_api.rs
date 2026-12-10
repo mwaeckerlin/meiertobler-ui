@@ -133,6 +133,13 @@ async fn change_settings(State(state): State<Shared>, headers: HeaderMap, Json(b
 
 #[derive(Deserialize)]
 struct ReportQuery {
+    simulation: Option<String>,
+    circuit: Option<String>,
+    pool_target: Option<f64>,
+    heat_target: Option<f64>,
+    cool_target: Option<f64>,
+    heat_limit: Option<f64>,
+    cool_limit: Option<f64>,
     #[serde(default)]
     from: String,
     #[serde(default)]
@@ -144,6 +151,41 @@ struct ReportQuery {
     since: Option<String>,
     #[serde(default)]
     until: Option<String>,
+}
+
+impl ReportQuery {
+    fn simulation(&self, defaults: catalogue::projection::CircuitInputs) -> Result<Vec<(Consumer, catalogue::projection::CircuitInputs)>, ApiError> {
+        use catalogue::projection::CircuitInputs;
+        let mut inputs: std::collections::BTreeMap<String, CircuitInputs> = match &self.simulation {
+            Some(value) => serde_json::from_str(value).map_err(|_| bad_range("invalid simulation".into(), ""))?,
+            None => Default::default(),
+        };
+        if let Some(code) = &self.circuit {
+            let input = CircuitInputs { pool_target: self.pool_target, heat_target: self.heat_target, cool_target: self.cool_target,
+                heat_limit: self.heat_limit.unwrap_or(defaults.heat_limit), cool_limit: self.cool_limit.unwrap_or(defaults.cool_limit),
+                ..defaults };
+            if inputs.insert(code.clone(), input).is_some() { return Err(bad_range("duplicate circuit".into(), code)); }
+        } else if [self.pool_target, self.heat_target, self.cool_target, self.heat_limit, self.cool_limit].iter().any(Option::is_some) {
+            return Err(bad_range("a simulation needs a circuit".into(), ""));
+        }
+        inputs.into_iter().map(|(code, input)| {
+            let consumer = Consumer::parse(&code).filter(|c| c.circuit().is_some() || *c == Consumer::HotWater).ok_or_else(|| bad_range("invalid consumer".into(), &code))?;
+            if consumer == Consumer::HotWater {
+                if let (Some(target), Some(cold)) = (input.hot_water_target, input.cold_water)
+                    && (10.0..=85.0).contains(&target) && (0.0..target).contains(&cold) {
+                    return Ok((consumer, input));
+                }
+                return Err(bad_range("invalid hot water simulation temperatures".into(), &code));
+            }
+            if input.pool_target.is_some_and(|v| !(3.0..=40.0).contains(&v))
+                || ![input.heat_target, input.cool_target].into_iter().flatten().all(|v| (5.0..=30.0).contains(&v))
+                || ![input.heat_shift, input.cool_shift].into_iter().flatten().all(|v| (-5.0..=5.0).contains(&v))
+                || ![input.heat_limit, input.cool_limit].into_iter().all(|v| (-50.0..=60.0).contains(&v)) || input.heat_limit >= input.cool_limit {
+                return Err(bad_range("invalid simulation temperatures".into(), &code));
+            }
+            Ok((consumer, input))
+        }).collect()
+    }
 }
 
 /// The length of the report that `until` ends: 24 hours.
@@ -180,7 +222,7 @@ fn bad_range(message: String, value: &str) -> ApiError {
 /// Energy and costs of the local days `from` to `to`, both included, per hour, day, month or year;
 /// alternatively, of the exact interval `[since, until)`.
 async fn report(State(state): State<Shared>, headers: HeaderMap, Query(query): Query<ReportQuery>) -> Result<Json<Value>, ApiError> {
-    session(&state, &headers)?;
+    let active = session(&state, &headers)?;
     let now = unix_now();
     let seconds = |text: &str| text.trim().parse::<i64>().ok().filter(|t| *t >= 0).ok_or_else(|| bad_range(format!("invalid Unix timestamp {text}"), text));
     let interval = match (&query.since, &query.until) {
@@ -226,9 +268,10 @@ async fn report(State(state): State<Shared>, headers: HeaderMap, Query(query): Q
     };
     let timing = state.operating().timing();
     let circuits = enabled_circuits(&state);
+    let simulation = query.simulation(store.energy_settings().assignment.forecast_inputs())?;
     let report = match interval {
-        Some(window) => store.energy_report_window(window, step, now, timing, &circuits).await,
-        None => store.energy_report(from, to, step, now, timing, &circuits).await,
+        Some(window) => store.energy_window_scenario(window, step, now, timing, &circuits, simulation, Some(&active.identity)).await,
+        None => store.energy_report_scenario(from, to, step, now, timing, &circuits, simulation, Some(&active.identity)).await,
     }.map_err(|e| ApiError::internal(e.to_string()))?;
     Ok(Json(json!({ "active": true, "report": report, "recalculating": recalculating(&state), "today": today })))
 }

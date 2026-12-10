@@ -1,32 +1,84 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { base, card, csrf, fake, loggedIn, reset, resetView } from './stack'
+import { base, card, csrf, fake, loggedIn, overviewReady, postgresSql, reset, resetView } from './stack'
 
-const order = (page: Page) => page.locator('.board-cards[data-row="dashboard"] > .slot').evaluateAll(slots =>
+const order = (page: Page) => page.locator('.board-cards[data-row="dashboard"] .board-group > .slot').evaluateAll(slots =>
   slots.map(slot => slot.getAttribute('data-card')!))
 const savedOrder = async (page: Page) => (await (await page.request.get(base('postgres') + '/api/view')).json()).layout?.order?.dashboard
 const actions = (slot: Locator) => slot.locator('.card-heading')
 test.beforeEach(async () => { await reset() })
 test.afterEach(async ({ page }) => { if (page.url().startsWith(base('postgres'))) await resetView(page, 'postgres') })
 
+test('F22 a building card shows the effective heating target and an external pool shows the flow target', async ({ page }) => {
+  await fake('config', 'POST', { unit: '1/2', config: { enabled: true, label: '60: Pool Anforderung extern' } })
+  await fake('values', 'POST', { unit: '1/1', id: 5201, value: 20 })
+  await fake('values', 'POST', { unit: '1/1', id: 5203, value: -1 })
+  await fake('values', 'POST', { unit: '1/2', id: 5803, value: 45 })
+  await loggedIn(page, 'postgres')
+  const target = card(page, 'circuit:1/1').locator('.metric-pair')
+    .filter({ has: page.getByText('Raumtemperatur SOLL Heizen', { exact: true }) })
+  await expect(target.locator('dd')).toHaveText(/19\.0\s*°C/)
+  const pool = card(page, 'circuit:1/2')
+  await expect(pool.getByText('Vorlauftemperatur (Vorgabe)', { exact: true })).toBeVisible()
+  await expect(pool.getByText('Raumtemperatur SOLL Heizen', { exact: true })).toHaveCount(0)
+  await expect(pool.getByText('Beckentemperatur (Soll)', { exact: true })).toHaveCount(0)
+})
+
+test('F28 dashboard readings, dashboard charts and standalone charts share title typography and insets', async ({ page }) => {
+  await loggedIn(page, 'postgres')
+  const titleStyle = (heading: Locator) => heading.evaluate(el => {
+    const box = getComputedStyle(el)
+    const text = getComputedStyle(el.querySelector('button') ?? el)
+    return [text.fontFamily, text.fontSize, text.fontWeight, text.lineHeight, text.color,
+      box.paddingBlockStart, box.paddingBlockEnd, box.paddingInlineStart, box.paddingInlineEnd]
+  })
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto(base('postgres'))
+    const reading = card(page, 'outdoor').locator('.card-heading h3')
+    const chart = card(page, 'chart:outdoor').locator('.card-heading h3')
+    await expect(reading).toBeVisible()
+    const expected = await titleStyle(reading)
+    expect(await titleStyle(chart)).toEqual(expected)
+    await page.goto(base('postgres') + '/energy')
+    const standalone = page.locator('.energy-page figure .card-heading h3').first()
+    await expect(standalone).toBeVisible()
+    expect(await titleStyle(standalone)).toEqual(expected)
+  }
+})
+
 test('F28 readings and charts have one card heading with the same menu and movement controls', async ({ page }) => {
+  await fake('values', 'POST', { unit: 'controller', id: 1115, value: 8.6 })
+  await fake('values', 'POST', { unit: '1/1', id: 1001, value: 35.7 })
   await loggedIn(page, 'postgres')
   await resetView(page, 'postgres')
   await page.reload()
-  const slots = page.locator('.board-cards[data-row="dashboard"] > .slot')
+  await overviewReady(page)
   await expect(card(page, 'chart:outdoor')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Übersicht anpassen', exact: true })).toHaveCount(0)
-  for (const slot of await slots.all()) {
-    await expect(slot).toHaveAttribute('data-card-id', (await slot.getAttribute('data-card'))!)
-    const heading = actions(slot)
-    await expect(heading).toHaveCount(1)
-    await expect(heading.getByRole('heading')).toHaveCount(1)
-    await expect(heading.locator('[data-chart-menu]')).toHaveAccessibleName(/\S/)
-    await expect(heading.locator('[data-chart-grip]')).toHaveAccessibleName(/\S/)
-    expect(await heading.evaluate(el => {
-      const menu = el.querySelector('[data-chart-menu]')!.getBoundingClientRect()
-      const grip = el.querySelector('[data-chart-grip]')!.getBoundingClientRect()
-      return menu.right <= grip.left + 1 && Math.abs((menu.top + menu.bottom - grip.top - grip.bottom) / 2) <= 2
-    })).toBe(true)
+  const slots = await page.locator('.board-cards[data-row="dashboard"]').evaluate(board =>
+    Array.from(board.querySelectorAll('.board-group > .slot'), slot => {
+      const headings = slot.querySelectorAll('.card-heading')
+      const heading = headings[0]
+      const menu = heading?.querySelector('[data-chart-menu]')
+      const grip = heading?.querySelector('[data-chart-grip]')
+      const menuRect = menu?.getBoundingClientRect()
+      const gripRect = grip?.getBoundingClientRect()
+      return {
+        key: slot.getAttribute('data-card'),
+        id: slot.getAttribute('data-card-id'),
+        headings: headings.length,
+        titles: heading?.querySelectorAll('h3').length,
+        menuName: menu?.getAttribute('aria-label'),
+        gripName: grip?.getAttribute('aria-label'),
+        aligned: menuRect && gripRect && menuRect.right <= gripRect.left + 1
+          && Math.abs((menuRect.top + menuRect.bottom - gripRect.top - gripRect.bottom) / 2) <= 2
+      }
+    }))
+  expect(slots.length).toBeGreaterThan(1)
+  for (const { key, ...slot } of slots) {
+    expect(slot, key ?? 'card').toMatchObject({
+      id: key, headings: 1, titles: 1, menuName: expect.stringMatching(/\S/), gripName: expect.stringMatching(/\S/), aligned: true
+    })
   }
   const commonActions: string[][] = []
   for (const [key, title] of [['outdoor', 'Aussen am Eingang'], ['chart:outdoor', 'Temperaturverlauf Eingang']] as const) {
@@ -52,8 +104,6 @@ test('F28 readings and charts have one card heading with the same menu and movem
       await expect(table.locator('tbody')).toContainText(/\d[.,]\d\s*°C/)
     }
     await panel.locator('[data-chart-series]').click()
-    await expect(panel.locator('[data-chart-table]')).toBeVisible()
-    await menu.click()
     await expect(menu).toHaveAttribute('aria-expanded', 'false')
     await menu.click()
     const remove = slot.locator('[data-board-action="remove"]')
@@ -86,17 +136,26 @@ test('F28 readings and charts have one card heading with the same menu and movem
   await page.reload()
   await expect(outdoor.locator('.card-body')).toContainText('Vorlauftemperatur')
   await expect(outdoor.locator('svg.plot')).toHaveCount(0)
-  const display = outdoor.locator('.card-body dl')
-  await expect(display.locator('dd').filter({ hasText: /°C/ })).toHaveCount(2)
-  const names = await display.locator('dt').allInnerTexts()
-  const values = await display.locator('dd').allInnerTexts()
+  const readings = outdoor.locator('.card-body .metric-pair[data-series]')
+  await expect(readings).toHaveCount(2)
+  const expected = [
+    { series: 'controller/1115', name: /Aussentemperatur/, value: /^8[.,]6\s*°C$/ },
+    { series: '1/1/1001', name: /Vorlauftemperatur/, value: /^35[.,]7\s*°C$/ },
+  ]
+  for (const [i, reading] of expected.entries()) {
+    const row = readings.nth(i)
+    await expect(row).toHaveAttribute('data-series', reading.series)
+    await expect(row.locator(':scope > dt')).toHaveText(reading.name)
+    await expect(row.locator(':scope > dd > .metric-quantity')).toHaveText(reading.value)
+    await expect(row.locator(':scope > dd a')).toHaveCount(0)
+  }
   await actions(outdoor).locator('[data-chart-menu]').click()
   await outdoor.locator('[data-chart-table]').click()
   const rows = outdoor.locator('.chart-options tbody tr')
-  await expect(rows).toHaveCount(names.length)
-  for (const [i, name] of names.entries()) {
-    await expect(rows.nth(i)).toContainText(name)
-    await expect(rows.nth(i)).toContainText(values[i])
+  await expect(rows).toHaveCount(expected.length)
+  for (const [i, reading] of expected.entries()) {
+    await expect(rows.nth(i).getByRole('rowheader')).toHaveText(await readings.nth(i).locator(':scope > dt').innerText())
+    await expect(rows.nth(i).getByRole('cell')).toHaveText(reading.value)
   }
   await page.keyboard.press('Escape')
   const circuit = card(page, 'circuit:1/1')
@@ -105,22 +164,25 @@ test('F28 readings and charts have one card heading with the same menu and movem
   await expect(panel.getByRole('button', { name: 'Bearbeiten', exact: true })).toBeVisible()
   await expect(panel.getByRole('link')).toHaveCount(0)
   await actions(circuit).locator('[data-chart-menu]').click()
-  const link = circuit.locator('.metric-pair[data-series="1/1/1001"] a')
-  await expect(link).toHaveAttribute('href', /\/unit\/1\/1#dp-1001$/)
-  await link.click()
-  await expect(page).toHaveURL(/\/unit\/1\/1#dp-1001$/)
+  const flow = circuit.locator('.metric-pair[data-series="1/1/1001"] > dd > .metric-quantity')
+  await expect(flow).toContainText('°C')
+  await expect(flow.getByRole('link')).toHaveCount(0)
 })
 
 test('F28 the pump table reads live values only while open and opens again with current readings', async ({ page }) => {
   await fake('values', 'POST', { unit: '1007/1', id: 1050, value: 31 })
+  await fake('values', 'POST', { unit: '1007/1', id: 1049, value: 10 })
   await loggedIn(page, 'live')
   const pump = card(page, 'pump:1007/1')
   const menu = actions(pump).locator('[data-chart-menu]')
   const table = pump.locator('.chart-options table')
   const heating = pump.locator('.metric-pair[data-series="1007/1/1050"] .metric-number')
-  const names = ['Heizleistung', 'Stromverbrauch', 'Wärmeleistung pro kW Strom']
+  const names = ['Heizleistung', 'Stromverbrauch', 'Effizienz']
   await expect(heating).toHaveText('31')
-  await expect(pump.locator('dt')).toHaveText(names)
+  await expect(pump.locator('.reading-rows > .metric-pair > dt')).toHaveText(names)
+  const efficiency = pump.locator('.metric-pair').filter({ has: page.locator('dt', { hasText: 'Effizienz' }) })
+  await expect(efficiency.locator('.metric-number')).toHaveText('3.1')
+  await expect(efficiency.locator('.metric-unit')).toHaveText('×')
   await expect(pump.locator('.metric-number')).toHaveCount(3)
   await menu.click()
   await expect(table).toHaveCount(0)
@@ -132,6 +194,7 @@ test('F28 the pump table reads live values only while open and opens again with 
   await expect(wattage).toHaveText('34', { timeout: 60_000 })
   await pump.locator('[data-chart-series]').click()
   await expect(table).toHaveCount(0)
+  await menu.click()
   await pump.locator('[data-chart-table]').click()
   await expect(wattage).toHaveText('34')
   await page.keyboard.press('Escape')
@@ -143,6 +206,9 @@ test('F28 the pump table reads live values only while open and opens again with 
   await menu.press('Enter')
   await pump.locator('[data-chart-table]').press('Enter')
   await expect(wattage).toHaveText('36')
+  await fake('values', 'POST', { unit: '1007/1', id: 1049, value: 0 })
+  await expect(table.getByRole('rowheader')).toHaveText(names.slice(0, 2), { timeout: 60_000 })
+  await expect(table.getByRole('row', { name: /Stromverbrauch/ })).toContainText('0 kW')
 })
 
 test('F28 keyboard focus follows card removal and the dashboard reset confirmation', async ({ page }) => {
@@ -203,12 +269,14 @@ test('F28 dropping in the free end of a board row inserts after its last card an
   await page.setViewportSize({ width: 1720, height: 1440 })
   await loggedIn(page, 'postgres')
   const first = ['outdoor', 'hot_water', 'cost', 'chart:outdoor']
+  await expect(card(page, 'chart:outdoor')).toBeVisible()
+  const hidden = (await order(page)).filter(key => !first.includes(key))
   expect((await page.request.post(base('postgres') + '/api/view', {
     headers: { 'x-csrf-token': await csrf(page, base('postgres')) },
-    data: { level: 'standard', layout: { chosen: true, order: { dashboard: first } } }
+    data: { level: 'standard', layout: { chosen: true, hidden, order: { dashboard: first } } }
   })).ok()).toBe(true)
   await page.reload()
-  const grid = page.locator('.board-cards[data-row="dashboard"]')
+  const grid = page.locator('.board-group[data-card-group="values"]')
   const source = card(page, 'outdoor')
   const last = card(page, 'cost')
   const grip = source.locator('[data-chart-grip]')
@@ -345,7 +413,7 @@ test('F28 a dragged circuit remains attached to the pointer through a heating un
   })
 })
 
-test('F28 F30 a held reading follows the pointer across a chart row through a live update, cancellation and reload', async ({ page, browserName }) => {
+test('F28 a held reading follows the pointer within its group through a live update, cancellation and reload', async ({ page, browserName }) => {
   const touch = browserName === 'chromium'
   await page.setViewportSize(touch ? { width: 430, height: 1000 } : { width: 1280, height: 1000 })
   await loggedIn(page, 'postgres')
@@ -385,17 +453,15 @@ test('F28 F30 a held reading follows the pointer across a chart row through a li
     await page.goto(base('postgres'))
     await received
     const source = card(page, 'outdoor')
-    const chart = card(page, 'chart:outdoor')
-    const neighbor = card(page, 'hot_water')
+    const targetCard = card(page, 'hot_water')
+    const neighbor = card(page, 'cost')
     const grip = source.locator('[data-chart-grip]')
     await expect(grip).toBeVisible()
     const original = await order(page)
-    expect(original.slice(0, 4)).toEqual(first)
+    expect(original.slice(0, 3)).toEqual(first.slice(0, 3))
     for (const cancel of [true, false]) {
-      // Keep the grip and the near edge of the chart in the viewport together.
       await grip.scrollIntoViewIfNeeded()
-      const s = await box(source), g = await box(grip), target = await box(chart), other = await box(neighbor)
-      expect(target.y).toBeGreaterThanOrEqual(s.y + s.height - 1)
+      const s = await box(source), g = await box(grip), target = await box(targetCard), other = await box(neighbor)
       const start = { x: Math.round(g.x + g.width / 2), y: Math.round(g.y + g.height / 2) }
       const finish = { x: Math.round(target.x + target.width / 4), y: Math.round(target.y + 18) }
       expect(finish.y).toBeLessThan(page.viewportSize()!.height - 65)
@@ -416,12 +482,12 @@ test('F28 F30 a held reading follows the pointer across a chart row through a li
       })
       const stationary = await box(neighbor)
       expect(Math.abs(stationary.y - other.y) + Math.abs(stationary.x - other.x)).toBeLessThan(2)
-      await expect(chart).toHaveAttribute('data-drop-target', 'before')
+      await expect(targetCard).toHaveAttribute('data-drop-target', 'after')
       if (cancel) {
         release()
         await expect(source).toContainText('8.6')
         await expect(source).toHaveAttribute('data-dragging', '')
-        await expect(chart).toHaveAttribute('data-drop-target', 'before')
+        await expect(targetCard).toHaveAttribute('data-drop-target', 'after')
       }
       await end(cancel)
       await expect(page.locator('[data-dragging], [data-drop-target]')).toHaveCount(0)
@@ -430,20 +496,95 @@ test('F28 F30 a held reading follows the pointer across a chart row through a li
         expect(await savedOrder(page)).toEqual(first)
       }
     }
-    const moved = [original[1], original[2], 'outdoor', ...original.slice(3)]
+    const moved = [original[1], 'outdoor', ...original.slice(2)]
     await expect.poll(() => savedOrder(page)).toEqual(moved)
     await page.reload()
     await expect.poll(() => order(page)).toEqual(moved)
-    await chart.locator('[data-chart-grip]').press('ArrowLeft')
-    const afterKey = [...moved]
-    ;[afterKey[2], afterKey[3]] = [afterKey[3], afterKey[2]]
-    await expect.poll(() => savedOrder(page)).toEqual(afterKey)
-    await expect(chart.locator('[data-chart-grip]')).toBeFocused()
+    await source.locator('[data-chart-grip]').press('ArrowLeft')
+    await expect.poll(() => savedOrder(page)).toEqual(original)
+    await expect(source.locator('[data-chart-grip]')).toBeFocused()
     await page.reload()
-    await expect.poll(() => order(page)).toEqual(afterKey)
+    await expect.poll(() => order(page)).toEqual(original)
   } finally {
     release()
     await page.unrouteAll({ behavior: 'wait' })
     await cdp?.detach()
+  }
+})
+
+test('current measurement rows align values and give status and numbers the same text size', async ({ page }) => {
+  await page.setViewportSize({ width: 1170, height: 900 })
+  await fake('values', 'POST', { unit: 'controller', id: 1115, value: -12.3 })
+  await postgresSql(`
+    INSERT INTO history_raw (series, t, v)
+    SELECT series, extract(epoch FROM now())::bigint - age, value
+      FROM (VALUES ('controller/1115', -17.2), ('1/1/1001', 29.3), ('1007/1/1049', 7.0)) AS reading(series, value)
+      CROSS JOIN (VALUES (1200), (900), (600)) AS sample(age)
+    ON CONFLICT DO NOTHING;
+  `)
+  await loggedIn(page, 'postgres')
+  const circuit = card(page, 'circuit:1/1')
+  const rows = circuit.locator('.reading-rows > .metric-pair')
+  await expect.poll(() => rows.locator('dd > .metric-quantity > .metric-number').count()).toBeGreaterThan(1)
+  await expect(rows.filter({ has: page.locator('dt', { hasText: 'Betriebsstatus' }) }).locator('dd')).toBeVisible()
+  await expect(rows.locator('[data-extrema-for="1/1/1001"]')).toContainText(/29[.,]3/)
+  await expect(rows.filter({ has: page.locator('dt', { hasText: /Raumtemperatur SOLL|Betriebsstatus/ }) }).locator('.temperature-range')).toHaveCount(0)
+  const metrics = await circuit.locator('.reading-rows').evaluate(list => Array.from(list.children, item => {
+    const value = item.querySelector('dd')!
+    const quantity = value.querySelector(':scope > .metric-quantity')
+    const number = quantity?.querySelector('.metric-number')
+    const unit = quantity?.querySelector('.metric-unit')
+    const style = getComputedStyle(number ?? value)
+    const pair = number && unit ? {
+      gap: unit.getBoundingClientRect().left - number.getBoundingClientRect().right,
+      baselineDifference: unit.getBoundingClientRect().bottom - number.getBoundingClientRect().bottom,
+    } : null
+    return { size: parseFloat(style.fontSize), weight: Number(style.fontWeight), labelSize: parseFloat(getComputedStyle(item.querySelector('dt')!).fontSize), edge: quantity?.getBoundingClientRect().right ?? null, pair }
+  }))
+  expect(new Set(metrics.map(row => row.size)).size).toBe(1)
+  for (const row of metrics) {
+    expect(row.size).toBeGreaterThan(row.labelSize)
+    expect(row.weight).toBeGreaterThanOrEqual(700)
+    if (row.pair) {
+      expect(row.pair.gap).toBeGreaterThanOrEqual(-1)
+      expect(row.pair.gap).toBeLessThanOrEqual(row.size * .35)
+      expect(Math.abs(row.pair.baselineDifference)).toBeLessThanOrEqual(1)
+    }
+  }
+  expect(metrics.filter(row => row.pair).length).toBeGreaterThan(1)
+  const edges = metrics.flatMap(row => row.edge === null ? [] : [row.edge])
+  expect(edges.length).toBeGreaterThan(1)
+  expect(Math.max(...edges) - Math.min(...edges)).toBeLessThanOrEqual(1)
+  const figures = ['outdoor', 'hot_water', 'cost'].map(key => card(page, key).locator('.reading-feature > .value'))
+  for (const figure of figures) await expect(figure.locator('.metric-number')).toBeVisible()
+  await expect(figures[2]).toHaveText(/^[\d.,’']+\s+(?:CHF|kWh)$/)
+  await expect(figures[0].locator('.metric-number')).toHaveText(/[-−]12[.,]3/)
+  await expect(card(page, 'outdoor').locator('.temperature-range')).toContainText(/[-−]17[.,]2/)
+  for (const width of [320, 1170]) {
+    await page.setViewportSize({ width, height: 900 })
+    const sizes = await Promise.all(figures.map(figure => figure.evaluate(el => {
+      const number = el.querySelector('.metric-number')!
+      const unit = el.querySelector('.metric-unit')!
+      return [parseFloat(getComputedStyle(number).fontSize), parseFloat(getComputedStyle(unit).fontSize)]
+    })))
+    expect(Math.max(...sizes.flat()) - Math.min(...sizes.flat())).toBeLessThan(.25)
+    for (const figure of figures) {
+      const offset = await figure.evaluate(el => {
+        const parent = el.parentElement!
+        const area = parent.getBoundingClientRect()
+        const current = el.getBoundingClientRect()
+        const range = parent.querySelector(':scope > .temperature-range')?.getBoundingClientRect()
+        const stacked = range && range.top >= current.bottom - 1
+        const right = range && !stacked ? range.left - parseFloat(getComputedStyle(parent).columnGap) : area.right
+        return {
+          x: Math.abs(current.left + current.right - area.left - right) / 2,
+          y: stacked ? 0 : Math.abs(current.top + current.bottom - area.top - area.bottom) / 2,
+          within: current.left >= area.left - 1 && current.right <= right + 1
+        }
+      })
+      expect(offset.x).toBeLessThanOrEqual(2)
+      expect(offset.y).toBeLessThanOrEqual(2)
+      expect(offset.within).toBe(true)
+    }
   }
 })

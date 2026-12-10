@@ -171,6 +171,7 @@ Provide these keys in every supported language. The library passes placeholder v
 | `ui.chart.show_references` | | Show all limits |
 | `ui.chart.show_single` | | Show separately |
 | `ui.chart.table` | | Table |
+| `ui.chart.csv` | | Download CSV |
 | `ui.chart.time` | | Time |
 | `ui.chart.together` | | Combined: |
 | `ui.chart.together_text` | `name`, `other`, `threshold` | At least 95% of paired readings from {name} and "{other}" differ by no more than {threshold}. |
@@ -243,7 +244,7 @@ Each chart exposes its options at the top right. The legend displays every selec
 
 - `board`: `Row { id, title }`; `Card { key, row, name, detail, series, size, view, heading }`; `SeriesOption { key, name, part, part_number, unit, current_value, numeric, search_aliases, no_reading }`; `CUSTOM_ROW` (`custom`); component `Board { rows, cards, defaults, adding, series?, value_series? }`.
 - `help`: `Block::{Paragraph, List}`; `blocks(text)`; `Inline::{Text, Link { kind, value }}`; `inlines(text)`; trait `HelpLinks { link(kind, value, close) -> Option<AnyView>, text(kind, value) -> Option<String> }`, where `text` returns `None` by default for a token the application does not know, which stays as written; component `Help { name, text, links?, brief?, facts? }`.
-- `popover`: component `Popover { anchor, open, on_dismiss, label, closable, top_layer?, hide_close_button?, children }`.
+- `popover`: component `Popover { anchor, open, on_dismiss, label, closable, top_layer?, children }`.
 - `editors`: components `NumberField { id, label, draft, unit, on_edit }`, `ChoiceField { id, label, draft, options, on_edit }` and `SwitchField { id, label, checked, text, on_edit }`; `split_unit(label)`, which turns «Preis (Rp./kWh)» into the name «Preis» and the unit «Rp./kWh» and leaves every other label whole; component `FormRow { label, unit?, control?, help?, after?, field?, children }`, one line of a form (see [Forms](#forms)).
 - `actions`: `Symbol::{Pencil, History}`; components `ActionButton { symbol, action, label, tip, expanded, on_click, anchor? }` and `ActionLink { symbol, action, href, label, tip }`, the small actions beside a value (see [Forms](#forms)).
 
@@ -251,18 +252,21 @@ A property marked `?` is optional.
 
 ## Forms
 
-`FormRow` gives forms a shared two-column layout. The first column holds the label (`<label for=control>` with `<span class="name">`) and its help; the second holds the control, its unit and `after`. The label column is limited to 40% of the row and `--form-label` (18rem). Each `.form-row` sets `container-type: inline-size`. The query `@container (width < 35rem)` stacks its children when the row itself is narrower than 35rem, in a page, panel or card. At 35rem, 60% of the row width minus the 1rem gap leaves 20rem for the control column. Labels and controls align across rows of the same container. Rows have no frame; a panel groups related rows where that distinction serves the form.
+`FormRow` gives forms a shared two-column layout. The first column holds the label and its help. The second holds the control, its unit and `after`. The label column is limited to 40% of the row and `--form-label` (18rem). Each `.form-row` sets `container-type: inline-size`. The query `@container (width < 35rem)` stacks its children when the row itself is narrower than 35rem, in a page, panel or card. At 35rem, 60% of the row width minus the 1rem gap leaves 20rem for the control column. Labels and controls align across rows of the same container. Rows have no frame. A panel groups related rows where that distinction serves the form.
 
 - `label` is the name in the current language. A name that ends in a unit in brackets shows the unit beside the control (`split_unit`), so the dictionaries keep one text per field for the label, the change log and the error messages. `unit` sets a unit where the name carries none.
 - `control` is the id of the control the label names. Without it the line holds several controls with labels of their own, and the second column is a group named by the label.
-- `help` is the help button, usually `Help` with the same name; `after` holds what follows the control: buttons stay on its line, a paragraph, a message, a list or a `div` take a line of their own in the second column, `p.note` in the small quiet type.
+- `help` receives the shared caption that keeps the superscript help button beside the last word. Pass the caption to `Help`. `after` holds what follows the control. Buttons stay on its line. A paragraph, message, list or `div` takes a line of its own in the second column. `p.note` uses the small quiet type.
 - `field` becomes `data-field` of the line.
 
 ```rust
 let name = Signal::derive(|| t("energy.field_price")); // «Preis (Rp./kWh)»
 let help_text = Signal::derive(|| t("help.energy.field_price"));
+let help = Callback::new(move |caption| view! {
+    <Help name=name text=help_text caption=Some(caption) />
+}.into_any());
 view! {
-    <FormRow label=name control="price".to_owned() field="period/1/price".to_owned() help=move || view! { <Help name=name text=help_text /> }>
+    <FormRow label=name control="price".to_owned() field="period/1/price".to_owned() help=Some(help)>
         <input id="price" class="amount" type="text" inputmode="decimal" />
     </FormRow>
 }

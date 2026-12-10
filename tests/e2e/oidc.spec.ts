@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { base, csrf, fake, logout, openPage, password, reset, saveSettings, settingField, settled, writeValue } from './stack'
+import { base, csrf, fake, logout, openPage, password, reset, settingField, settled, writeValue } from './stack'
 import { tableRows } from './archive'
 
 test.beforeEach(async () => { await reset() })
@@ -167,14 +167,17 @@ test('F16 F19 F20 F33 the change log names the OIDC user with the subject of the
   await expect(page.locator('[data-reason="forbidden"]')).toContainText('OIDC_ADMIN_GROUP')
   await expect(page.locator('.operating-field[data-setting="RECORDER_INTERVAL"] input')).toBeDisabled()
   // each help of a field holds a popover with its close button, hidden until the help opens
-  await expect(page.locator('.operating-field button:not(.help):not(.popover-close)')).toHaveCount(0)
-  await expect(page.locator('form.settings-form .form-actions').getByRole('button', { name: 'Speichern' })).toBeDisabled()
-  const answer = await page.request.post(`${app()}api/operating`, {
-    headers: { 'x-csrf-token': await csrf(page, app().replace(/\/$/, '')) },
-    data: { name: 'RECORDER_INTERVAL', value: '5s' }
-  })
-  expect(answer.status()).toBe(403)
-  expect((await answer.json()).code).toBe('settings_forbidden')
+  await expect(page.locator('.operating-field button:not(.help)')).toHaveCount(0)
+  await expect(page.locator('form.settings-form').getByRole('button', { name: /^(Speichern|Abbrechen)$/ })).toHaveCount(0)
+  const headers = { 'x-csrf-token': await csrf(page, app().replace(/\/$/, '')) }
+  for (const [path, data] of [
+    ['operating', { name: 'RECORDER_INTERVAL', value: '5s' }],
+    ['settings', { operating: { RECORDER_INTERVAL: '5s' } }]
+  ] as const) {
+    const answer = await page.request.post(`${app()}api/${path}`, { headers, data })
+    expect(answer.status(), path).toBe(403)
+    expect((await answer.json()).code, path).toBe('settings_forbidden')
+  }
 })
 
 test('F16 F20 F33 a member of OIDC_ADMIN_GROUP changes the settings, logged as a local setting with the subject', async ({ page }) => {
@@ -184,7 +187,7 @@ test('F16 F20 F33 a member of OIDC_ADMIN_GROUP changes the settings, logged as a
   await expect(page.locator('[data-reason="forbidden"]')).toHaveCount(0)
   const interval = settingField(page, 'RECORDER_INTERVAL')
   await interval.locator('input').fill('7s')
-  await saveSettings(page)
+  await expect(page.locator('form.settings-form > [role="status"]')).toHaveAttribute('data-state', 'saved')
   await expect(interval.locator('[data-field="source"]')).toHaveText('im Dialog gespeichert')
   await page.goto(`${app()}changes?scope=local`)
   const entry = page.locator('table.changes tbody tr').first()
@@ -194,7 +197,7 @@ test('F16 F20 F33 a member of OIDC_ADMIN_GROUP changes the settings, logged as a
   await expect(entry.locator('li[data-setting="RECORDER_INTERVAL"]')).toContainText('→ 7s')
   await page.goto(`${app()}settings`)
   await settingField(page, 'RECORDER_INTERVAL').getByRole('button', { name: 'Umgebungsvariable verwenden' }).click()
-  await saveSettings(page)
+  await expect(page.locator('form.settings-form > [role="status"]')).toHaveAttribute('data-state', 'saved')
   await expect(settingField(page, 'RECORDER_INTERVAL').locator('[data-field="source"]')).toHaveText('aus der Umgebungsvariable')
 })
 

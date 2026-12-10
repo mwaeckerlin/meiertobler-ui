@@ -71,7 +71,16 @@ fn Navigation() -> impl IntoView {
             }
         });
     };
-    let pathname = use_location().pathname;
+    let location = use_location();
+    let pathname = location.pathname;
+    Effect::new(move |_| {
+        pathname.track();
+        if location.hash.get_untracked().is_empty()
+            && let Some(main) = document().get_element_by_id("main")
+        {
+            main.set_scroll_top(0);
+        }
+    });
     // a link is the current page when its path, below the base path, is the path of the address
     let is_current = Callback::new(move |href: String| {
         let prefix = base().trim_end_matches('/').to_owned();
@@ -88,7 +97,7 @@ fn Navigation() -> impl IntoView {
         let page = |key: &str, path: &str, symbol: Icon| NavEntry::Link(NavLink { label: t(key), href: url(path), icon: Some(symbol) });
         let level = level();
         let mut entries = vec![page("nav.overview", "", Icon::Overview)];
-        let room_controls = units().and_then(Result::ok).is_none_or(|discovery| discovery.enabled().into_iter().any(|u| u.kind() == catalogue::UnitKind::Circuit && !circuit_preferences::pool_view(u)));
+        let room_controls = units().and_then(Result::ok).is_none_or(|discovery| discovery.enabled().into_iter().any(circuit_preferences::temperature_control));
         if room_controls { entries.push(page("shift.title", "temperature", Icon::Temperature)); }
         if level >= Level::Standard {
             let parts: Vec<NavLink> = match units() {
@@ -232,8 +241,9 @@ fn App() -> impl IntoView {
                     return view! { <pages::Login /> }.into_any();
                 }
                 view! {
+                    <div class="app-layout">
                     <Navigation />
-                    <main id="main">
+                    <main id="main" class="app-main">
                         <Routes fallback=|| view! { <pages::NotFound /> }>
                             <Route path=path!("/") view=overview::Overview />
                             <Route path=path!("/temperature") view=shift::ShiftPage />
@@ -247,6 +257,7 @@ fn App() -> impl IntoView {
                             <Route path=path!("/settings") view=operating::OperatingPage />
                         </Routes>
                     </main>
+                    </div>
                 }
                 .into_any()
             }}

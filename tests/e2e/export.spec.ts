@@ -130,18 +130,7 @@ async function clickWhileLoading (page: Page, scenario: 'healthy' | 'fault' | 'c
     const button = section(page).getByRole('button', { name: de['system.export.download'] })
     await expect(button).toBeDisabled()
     if (!enlarged) await expect(button).toBeInViewport({ ratio: 1 })
-    const privacy = section(page).locator('[data-export="details"] summary')
-    await expect(privacy).toBeAttached()
-    const placement = await button.evaluate(control => {
-      const notice = control.closest('section.export')!.querySelector('[data-export="details"] summary')!
-      return {
-        noticeFollows: Boolean(control.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING),
-        controlBottom: control.getBoundingClientRect().bottom,
-        noticeTop: notice.getBoundingClientRect().top
-      }
-    })
-    expect(placement.noticeTop, 'the account privacy notice follows the download on a phone').toBeGreaterThanOrEqual(placement.controlBottom)
-    expect(placement.noticeFollows, 'assistive technology reads the form before the privacy notice').toBe(true)
+    await expect(section(page).locator('[data-export="details"]')).toHaveCount(0)
     await choose(page, 'log')
     await expect(button).toBeEnabled()
     await expect(page.locator('.system .document [role="status"]')).toHaveCount(2)
@@ -239,13 +228,7 @@ test('F34 System spaces its export and equipment panels by the same gutter as th
 test('F34 the choices of the page System: nothing chosen gives an instruction and no download, CSV belongs to the time series, the button follows the selection', async ({ page }) => {
   await systemPage(page, 'mariadb')
   const panel = section(page)
-  const details = panel.locator('[data-export="details"] summary')
-  await expect(panel.locator('[data-export="who"]')).toBeHidden()
-  await details.click()
-  await expect(panel.locator('[data-export="who"]')).toBeVisible()
-  await expect(panel.locator('[data-export="who"]')).toHaveText(de['system.export.who'])
-  await expect(panel.locator('p').filter({ hasText: de['system.export.intro'] })).toBeVisible()
-  await details.click()
+  await expect(panel.locator('[data-export="details"]')).toHaveCount(0)
   for (const key of ['current', 'series', 'log', 'config', 'csv'] as const) {
     await expect(panel.locator(`label:has([data-export-choice="${key}"])`)).toContainText(de[`system.export.${key}`])
     await expect(choice(page, key)).not.toBeChecked()

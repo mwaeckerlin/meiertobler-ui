@@ -3,6 +3,34 @@ import { expect, type Locator, type Page } from '@playwright/test'
 // @ts-expect-error the stack module is plain JavaScript
 import { compose, stackState } from '../stack.mjs'
 
+/** Captions whose help button does not sit directly above and beside their final character. */
+export function detachedHelp (captions: Locator): Promise<string[]> {
+  return captions.evaluateAll(elements => elements.flatMap(caption => {
+    const bounds = caption.getBoundingClientRect()
+    if (bounds.width === 0) return []
+    const name = caption.querySelector('.name') ?? caption
+    const help = caption.querySelector('button.help')?.getBoundingClientRect()
+    const text = document.createTreeWalker(name, NodeFilter.SHOW_TEXT, {
+      acceptNode: node => node.textContent?.trim() && !node.parentElement?.closest('button, .abbr-definitions, .popover')
+        ? NodeFilter.FILTER_ACCEPT
+        : NodeFilter.FILTER_REJECT
+    })
+    let last: Node | null = null
+    for (let node = text.nextNode(); node; node = text.nextNode()) last = node
+    const end = last?.textContent?.trimEnd().length ?? 0
+    const label = (name.textContent ?? '').trim()
+    if (!last || !help || end === 0) return [label]
+    const range = document.createRange()
+    range.setStart(last, end - 1)
+    range.setEnd(last, end)
+    const letter = range.getBoundingClientRect()
+    const gap = help.left - letter.right
+    const aligned = gap >= -1 && gap < 6 && help.bottom >= letter.top - 1
+      && help.bottom <= letter.bottom + 1 && help.right <= bounds.right + 1
+    return aligned ? [] : [label]
+  }))
+}
+
 export async function postgresSql (statement: string): Promise<string> {
   const result = await compose(stackState(), ['exec', '-T', 'postgres', 'psql', '-qAt', '-v', 'ON_ERROR_STOP=1', '-U', 'recorder', '-d', 'history'], { input: statement, quiet: true })
   if (result.code !== 0) throw new Error(result.output)
@@ -19,7 +47,10 @@ export async function openChartMenu (chart: Locator): Promise<void> {
   const trigger = scope.locator('button[data-chart-menu]')
   if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click()
   const back = scope.locator('[data-chart-series]')
-  if (await back.isVisible()) await back.click()
+  if (await back.isVisible()) {
+    await back.click()
+    await trigger.click()
+  }
   await expect(scope.locator('.chart-config')).toBeVisible()
 }
 
@@ -34,10 +65,12 @@ export async function cardMenu (tile: Locator): Promise<Locator> {
 
 export async function openChartTable (chart: Locator): Promise<void> {
   const scope = await chartScope(chart)
-  if (await scope.locator('.chart-options .table table').isVisible()) return
-  await openChartMenu(scope)
-  await scope.locator('button[data-chart-table]').click()
-  await expect(scope.locator('.chart-options .table table')).toBeVisible()
+  const panel = scope.locator('.chart-options .table')
+  if (!(await panel.isVisible())) {
+    await openChartMenu(scope)
+    await scope.locator('button[data-chart-table]').click()
+  }
+  await expect(panel.getByRole('table')).not.toHaveCount(0)
 }
 
 type Stack = { ports: Record<string, number>, username: string, password: string, pin: string, metricsToken: string }
@@ -151,13 +184,14 @@ export async function overviewReady (page: Page): Promise<void> {
 /** The card of the overview with this key (`outdoor`, `grid`, `circuit:1/1`, `value:1/1/1002` …). */
 export const card = (page: Page, key: string): Locator => page.locator(`section.board .slot[data-card="${key}"]`)
 
-/** Name, value and plain line of every row of a card of rows: the value is the text of `dd` without its `small`. */
+/** The primary name, value and note from each reading row. */
 export async function cardRows (cardLocator: Locator): Promise<Array<{ name: string, value: string, small: string }>> {
-  return cardLocator.locator('dl').evaluate((dl) => Array.from(dl.querySelectorAll('dt')).map((dt) => {
+  return cardLocator.locator('.reading-rows').evaluate((dl) => Array.from(dl.querySelectorAll(':scope > .metric-pair > dt')).map((dt) => {
     const dd = dt.nextElementSibling as HTMLElement
     // whitespace as the matchers of Playwright read it: a protected space between number and unit is a space
     const plain = (text: string | null | undefined): string => (text ?? '').replace(/\s+/g, ' ').trim()
-    const own = Array.from(dd.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE || (n instanceof HTMLElement && n.tagName !== 'SMALL')).map((n) => n.textContent ?? '').join('')
+    const own = Array.from(dd.childNodes).filter(n => n.nodeType === Node.TEXT_NODE ||
+      (n instanceof HTMLElement && !n.matches('small, .temperature-range'))).map(n => n.textContent ?? '').join('')
     return { name: plain(dt.textContent), value: plain(own), small: plain(dd.querySelector('small')?.textContent) }
   }))
 }
@@ -198,19 +232,21 @@ async function serviceRoot (page: Page): Promise<string> {
 }
 
 /**
- * Chooses the display level in the account menu, as a user does, and closes the menu. Where the
- * service keeps the view in its database, it waits until the service has stored the level.
+ * Waits for a change of level to reach the profile or browser storage. A fresh profile
+ * already displays Standard before the user has saved a preference.
  */
 export async function chooseLevel (page: Page, level: Level): Promise<void> {
   const panel = await accountMenu(page)
   const radio = panel.locator(`input[name="level-menu"][value="${level}"]`)
+  const wasSelected = await radio.isChecked()
   await radio.check()
   await expect(radio).toBeChecked()
   await closeAccountMenu(page)
   const root = await serviceRoot(page)
   await expect.poll(async () => {
     const view = await (await page.request.get(`${root}/api/view`)).json()
-    return view.stored ? view.level : level
+    const saved = view.stored ? view.level : (await browserView(page))?.level
+    return wasSelected && saved == null ? 'standard' : saved
   }).toBe(level)
 }
 
@@ -288,15 +324,9 @@ export async function writeValue (page: Page, unitPath: string, datapoint: numbe
 /** A field of the operating settings on the settings page, by its variable. */
 export const settingField = (page: Page, name: string): Locator => page.locator(`.operating-field[data-setting="${name}"]`)
 
-/** The bar with the one «Speichern» and «Abbrechen» of the settings page. */
-export const settingsActions = (page: Page): Locator => page.locator('form.settings-form .form-actions')
-
-/** Saves the draft of the settings page and waits until the service stored all of it. */
-export async function saveSettings (page: Page): Promise<void> {
-  const actions = settingsActions(page)
-  await expect(actions).toHaveAttribute('data-state', 'unsaved')
-  await actions.getByRole('button', { name: 'Speichern' }).click()
-  await expect(actions).toHaveAttribute('data-state', 'saved')
+/** Waits for the settings page to store its edited values. */
+export async function waitForSettingsSave (page: Page): Promise<void> {
+  await expect(page.locator('form.settings-form .form-state')).toHaveAttribute('data-state', 'saved')
 }
 
 /** The CSRF token of the session the page holds at the service below `service`. */

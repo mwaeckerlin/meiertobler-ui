@@ -62,6 +62,7 @@ pub const KEYS: &[&str] = &[
     "ui.chart.show_references",
     "ui.chart.show_single",
     "ui.chart.table",
+    "ui.chart.csv",
     "ui.chart.time",
     "ui.chart.together",
     "ui.chart.together_text",

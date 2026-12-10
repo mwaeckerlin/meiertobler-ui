@@ -19,6 +19,8 @@ pub enum Icon {
     Refresh,
     /// «Menü» while the navigation is open: Lucide «x».
     Close,
+    /// Download the chart table.
+    Download,
     /// The account: Lucide «circle-user-round».
     Account,
     /// Language selection: Lucide «languages».
@@ -64,6 +66,7 @@ pub fn icon(symbol: Icon) -> AnyView {
         }
         .into_any(),
         Icon::Plus => view! { <path d="M12 5v14M5 12h14" /> }.into_any(),
+        Icon::Download => view! { <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" /> }.into_any(),
         Icon::Refresh => view! {
             <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
             <path d="M21 3v5h-5" />

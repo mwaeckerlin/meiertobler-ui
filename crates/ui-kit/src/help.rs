@@ -7,6 +7,36 @@ use crate::text::{abbreviated, t, tf};
 use leptos::prelude::*;
 use std::sync::Arc;
 
+/// Places the help trigger inside the caption while keeping the popover outside it.
+pub type HelpCaption = Callback<AnyView, AnyView>;
+
+/// The last word and the help button share one inline box. The rest of the caption can wrap.
+pub fn attach_help(
+    label: Signal<String>,
+    trigger: AnyView,
+    piece: impl Fn(&str) -> AnyView + Clone + Send + Sync + 'static,
+) -> AnyView {
+    let parts = Memo::new(move |_| {
+        let label = label.get();
+        let label = label.trim_end();
+        let split = label.char_indices().rev().find(|(_, ch)| ch.is_whitespace())
+            .map_or(0, |(index, ch)| index + ch.len_utf8());
+        (label[..split].to_owned(), label[split..].to_owned())
+    });
+    let leading = piece.clone();
+    view! {
+        {move || parts.with(|(head, _)| (!head.is_empty()).then(|| leading(head)))}
+        <span class="help-attachment">
+            <span class="help-tail">{move || parts.with(|(_, tail)| piece(tail))}</span>
+            {trigger}
+        </span>
+    }.into_any()
+}
+
+pub fn label_with_help(label: Signal<String>, trigger: AnyView) -> AnyView {
+    attach_help(label, trigger, |text| text.to_owned().into_any())
+}
+
 /// A block of a help text: a paragraph, or the items of a list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Block {
@@ -184,6 +214,7 @@ pub fn Help(
     #[prop(optional)] links: Option<Arc<dyn HelpLinks>>,
     #[prop(optional, into)] brief: Signal<bool>,
     #[prop(optional, into)] facts: Signal<Vec<String>>,
+    #[prop(optional_no_strip)] caption: Option<HelpCaption>,
 ) -> impl IntoView {
     let button = NodeRef::<leptos::html::Button>::new();
     let open = RwSignal::new(false);
@@ -191,7 +222,7 @@ pub fn Help(
     let close = Callback::new(move |_: ()| open.set(false));
     let title = Signal::derive(move || tf("ui.popover.help_for", &[("name", name.get())]));
     let links = StoredValue::new(links);
-    view! {
+    let trigger = view! {
         <button
             type="button"
             class="help"
@@ -202,9 +233,14 @@ pub fn Help(
                 more.set(false);
                 open.update(|o| *o = !*o)
             }
-        >
-            "i"
-        </button>
+        ></button>
+    }.into_any();
+    let trigger = match caption {
+        Some(caption) => caption.run(trigger),
+        None => trigger,
+    };
+    view! {
+        {trigger}
         <Popover anchor=button open=open.into() on_dismiss=close label=title closable=Signal::derive(|| true)>
             {move || {
                 // drawn anew at each opening: a link that no longer leads anywhere becomes text

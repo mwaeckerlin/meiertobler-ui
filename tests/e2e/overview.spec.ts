@@ -40,7 +40,7 @@ async function changeStates (page: Page): Promise<void> {
 
 const fontSize = (locator: ReturnType<Page['locator']>): Promise<string> => locator.evaluate((e) => getComputedStyle(e).fontSize)
 
-test('the overview arrows request the previous history window and clicking its end date restores today', async ({ page }) => {
+test('the overview arrows request the previous history window and the date menu restores today', async ({ page }) => {
   await loggedIn(page, 'postgres')
   const controls = page.locator('.overview .page-head .period-control')
   const endDate = controls.locator('.period-date')
@@ -67,6 +67,7 @@ test('the overview arrows request the previous history window and clicking its e
   await expect(endDate).toHaveText(day(-7))
   const current = requested(0)
   await endDate.click()
+  await controls.getByRole('button', { name: 'Zu heute springen' }).click()
   await current
   await expect(endDate).toHaveText(day(0))
   await expect(controls.getByRole('button', { name: '7 Tage' })).toHaveAttribute('aria-pressed', 'true')
@@ -193,7 +194,7 @@ test('F6 a datapoint the device refuses is not available: no card row, plain wor
   await loggedIn(page, 'live')
   await overviewReady(page)
   // the device refuses 1106 with 416: the card «Stromnetz» has no row for it, and the overview shows no error as a value
-  expect((await gridRows(page)).map((r) => r.name)).toEqual(['EVU-Sperre Status', 'Smart Grid Status'])
+  await expect(card(page, 'grid')).toHaveCount(0)
   await expect(page.locator('section.board .slot').filter({ hasText: 'Betriebsart von SmartGuard' })).toHaveCount(0)
   await expect(page.locator('.slot .card[data-state="error"]')).toHaveCount(0)
   await expect(page.locator('.slot .card').filter({ hasText: 'abgelehnt' })).toHaveCount(0)
@@ -224,8 +225,6 @@ test('F6 a datapoint the device refuses is not available: no card row, plain wor
   await page.goto(base('live'))
   await overviewReady(page)
   await expect.poll(async () => (await gridRows(page)).map((r) => [r.name, r.value])).toEqual([
-    ['EVU-Sperre Status', 'Deaktiviert'],
-    ['Smart Grid Status', 'Kein Signal'],
     ['Betriebsart von SmartGuard', 'Automatikbetrieb']
   ])
 })
@@ -233,8 +232,7 @@ test('F6 a datapoint the device refuses is not available: no card row, plain wor
 test('F6 F3 a state the device names in English reads in the words of the user: the Smart Grid status is «Kein Signal»', async ({ page }) => {
   await loggedIn(page, 'live')
   await overviewReady(page)
-  const signal = (await gridRows(page)).find((r) => r.name === 'Smart Grid Status')
-  expect(signal?.value).toBe('Kein Signal')
+  await expect(card(page, 'grid')).toHaveCount(0)
   const values = [
     ...await page.locator('.slot .card p.value').allTextContents(),
     ...await page.locator('.slot .card dd').evaluateAll((dds) => dds.map((dd) => Array.from(dd.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent ?? '').join('').trim()))
@@ -245,7 +243,7 @@ test('F6 F3 a state the device names in English reads in the words of the user: 
   await chooseLevel(page, 'expert')
   await page.goto(`${base('live')}/controller`)
   await settled(page)
-  await expect(page.locator('tr[data-datapoint="2703"] .reading')).toHaveText('Kein Signal')
+  await expect(page.locator('tr[data-datapoint="2703"]')).toHaveCount(0)
   await openEditor(page.locator('tr[data-datapoint="2702"]'))
   const options = await page.locator('tr[data-datapoint="2702"] select option').allTextContents()
   expect(options).toContain('Kein Signal')
@@ -258,13 +256,14 @@ test('F6 F3 a state the device names in English reads in the words of the user: 
   await expect(page.locator('tr[data-datapoint="1024"] .reading')).toHaveText('Aus')
 })
 
-test('F6 F3 F27 the lock signal reads Deaktiviert in the form the device sends it, with its plain line and no warning', async ({ page }) => {
+test('F6 F3 F27 an idle lock is listed under System and an active lock reappears on the controller', async ({ page }) => {
+  // Keep the grid card available through its supported operating mode.
+  await fake('status', 'POST', { unit: 'controller', id: 1106 })
   await loggedIn(page, 'live')
   await overviewReady(page)
   const grid = card(page, 'grid').locator('.card.grid')
   await expect(card(page, 'grid').getByRole('heading')).toHaveText('Stromnetz')
-  const lock = (await gridRows(page)).find((r) => r.name === 'EVU-Sperre Status')
-  expect(lock, 'the row of 2053 in the card «Stromnetz»').toEqual({ name: 'EVU-Sperre Status', value: 'Deaktiviert', small: '' })
+  await expect(grid.locator('dt').filter({ hasText: 'EVU-Sperre Status' })).toHaveCount(0)
   // no note of the type the device sent, and the card is in order
   await expect(grid.locator('.note')).toHaveCount(0)
   await expect(grid).toHaveAttribute('data-state', 'ok')
@@ -280,8 +279,13 @@ test('F6 F3 F27 the lock signal reads Deaktiviert in the form the device sends i
   expect(colours.marker).toBe(colours.success)
   await page.goto(`${base('live')}/controller`)
   await settled(page)
-  await expect(page.locator('tr[data-datapoint="2053"] .reading')).toHaveText('Deaktiviert')
-  await expect(page.locator('tr[data-datapoint="2053"] .reading')).toHaveAttribute('data-state', 'ok')
+  await expect(page.locator('tr[data-datapoint="2053"]')).toHaveCount(0)
+  await page.goto(`${base('live')}/system`)
+  await expect(page.locator('.inactive-datapoints tr[data-unit="controller"][data-datapoint="2053"]')).toContainText('EVU-Sperre Status')
+  await fake('values', 'POST', STATE_CHANGES[0])
+  await page.goto(`${base('live')}/controller`)
+  await settled(page)
+  await expect(page.locator('tr[data-datapoint="2053"] .reading')).toHaveText('Aktiviert')
 })
 
 for (const width of [1280, 400]) {

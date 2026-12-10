@@ -313,6 +313,13 @@ impl Device {
     }
 
     pub(crate) async fn read(&self, credentials: &Credentials, path: &str, allow_cache: bool) -> Result<Observed, DeviceError> {
+        self.read_and_observe(credentials, path, allow_cache, |_| ()).await
+    }
+
+    /// Observe a fresh read before another request can read the same device path.
+    pub(crate) async fn read_and_observe(
+        &self, credentials: &Credentials, path: &str, allow_cache: bool, observe: impl FnOnce(&Value),
+    ) -> Result<Observed, DeviceError> {
         let requested = Instant::now();
         let mut connection = self.connection.lock().await;
         let scope = credentials.scope();
@@ -365,6 +372,7 @@ impl Device {
         }
         let observation = Observed { value, at: crate::recorder::unix_now(), failure: None };
         connection.remember(path.to_owned(), scope, observation.clone());
+        observe(&observation.value);
         Ok(observation)
     }
 

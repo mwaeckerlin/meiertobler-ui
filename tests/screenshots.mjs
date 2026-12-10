@@ -5,16 +5,21 @@
 //   npm run screenshots:review   (the pages of the review in both browsers, themes and widths, into
 //                                 build/screenshots, with REVISION.txt; tests/review/screenshots.spec.ts)
 import { chromium, expect } from '@playwright/test'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { run, compose, upBase, waitFor, session, buildImages, browserEnvironment, failure, stopStatus } from './stack.mjs'
 import { captureCompressorCharts } from './compressor-screenshot.mjs'
+import { withExpandedApp } from './screenshot-layout.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const review = process.argv.includes('--review')
-const out = path.join(root, 'doc', 'screenshots')
+const components = process.argv.includes('--components')
+const readmeOut = path.join(root, 'doc', 'screenshots')
+const previewOut = path.join(root, 'build', 'screenshots')
+let out = readmeOut
+let staging
 const captured = new Set()
 const DAYS = 3
 const STEP = 300
@@ -105,6 +110,7 @@ function checkReadmeCaptures () {
   if (linked.length === 0) throw new Error('the README contains no screenshots')
   const missing = linked.filter(name => !captured.has(name))
   if (missing.length) throw new Error(`README screenshots missing from this capture: ${missing.join(', ')}`)
+  return [...new Set(linked)]
 }
 
 async function shoot (page, name, target) {
@@ -152,7 +158,7 @@ async function componentScreenshot (page, app) {
   await page.locator('tr[data-datapoint="5201"] .reading').waitFor()
   await waitFor('unit page', async () => (await page.locator('tr[data-datapoint] [data-state="loading"]').count()) === 0, 60)
   await expect(page.locator('header.top button.status')).toHaveAttribute('data-state', 'ok', { timeout: 30_000 })
-  await expect(page.locator('section.unit > .unit-designation')).toBeInViewport()
+  await expect(page.locator('section.unit .device-heading h1')).toBeInViewport()
   await shoot(page, 'unit')
 }
 
@@ -168,8 +174,8 @@ async function offlineScreenshot (page, app) {
     await expect(page.locator('header.top button.status')).toContainText('Server offline', { timeout: 30_000 })
     await expect(outdoor.locator('.reading[data-state="stale"]')).toBeVisible()
     await expect(outdoor.locator('time[datetime]')).toBeVisible()
-    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }))
-    await expect(page.locator('section.unit > .unit-designation')).toBeInViewport()
+    await page.locator('main').evaluate(main => main.scrollTo({ top: 0, behavior: 'instant' }))
+    await expect(page.locator('section.unit .device-heading h1')).toBeInViewport()
     await shoot(page, 'offline')
   } finally {
     await context.setOffline(false)
@@ -188,16 +194,22 @@ async function overviewReady (page) {
   await page.evaluate(() => document.fonts.ready)
 }
 
-/** Verify the outer surfaces, including each tile's heading and controls. */
+const dashboardGroup = (page, group) => page.locator(`.board-cards[data-row="dashboard"] > .board-group[data-card-group="${group}"]`)
+
+/** Verify the size and outer surfaces of both card groups, including each tile's heading and controls. */
 async function dashboardGeometry (page) {
-  const geometry = await page.locator('.plot-grid[data-row="dashboard"]').evaluate(board => {
-    const slots = Array.from(board.querySelectorAll(':scope > .slot')).map(slot => {
-      const rect = slot.getBoundingClientRect()
-      const content = slot.querySelector(':scope > .card-body')
-      const heading = slot.querySelector(':scope > .card-heading')
-      const bottom = Math.max(rect.bottom, content.getBoundingClientRect().bottom, heading.getBoundingClientRect().bottom)
-      return { key: slot.dataset.card, x: rect.left, y: rect.top, w: rect.width, h: rect.height, bottom }
-    })
+  const geometry = await page.locator('.board-cards[data-row="dashboard"]').evaluate(board => {
+    const groups = Array.from(board.querySelectorAll(':scope > .board-group:not([hidden])'), group => ({
+      key: group.dataset.cardGroup,
+      slots: Array.from(group.querySelectorAll(':scope > .slot'), slot => {
+        const rect = slot.getBoundingClientRect()
+        const content = slot.querySelector(':scope > .card-body')
+        const heading = slot.querySelector(':scope > .card-heading')
+        const bottom = Math.max(rect.bottom, content.getBoundingClientRect().bottom, heading.getBoundingClientRect().bottom)
+        return { key: slot.dataset.card, x: rect.left, y: rect.top, w: rect.width, h: rect.height, bottom }
+      })
+    }))
+    const slots = groups.flatMap(group => group.slots)
     const overlaps = []
     for (const [i, a] of slots.entries()) for (const b of slots.slice(i + 1)) {
       if (Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.y, b.y) > 1) {
@@ -206,15 +218,21 @@ async function dashboardGeometry (page) {
     }
     const examples = slots.filter(s => ['outdoor', 'circuit:1/1', 'chart:circuit:1/1'].includes(s.key))
       .map(s => `${s.key}=${Math.round(s.w)}×${Math.round(s.h)}`)
-    const readingWidth = Math.min(...slots.filter(s => !s.key.startsWith('chart:') && !s.key.startsWith('custom:')).map(s => s.w))
-    const chartWidth = Math.min(...slots.filter(s => s.key.startsWith('chart:') || s.key.startsWith('custom:')).map(s => s.w))
-    return { width: window.innerWidth, examples, overlaps, readingWidth, chartWidth }
+    return { width: window.innerWidth, examples, overlaps, groups }
   })
   console.log(`Dashboard ${geometry.width}px: ${geometry.examples.join(', ')}`)
   expect(geometry.overlaps, 'adjacent tile surfaces and their controls do not overlap').toEqual([])
+  expect(geometry.groups.map(group => group.key)).toEqual(['values', 'history'])
+  for (const { key, slots } of geometry.groups) {
+    const widths = slots.map(slot => slot.w)
+    const heights = slots.map(slot => slot.h)
+    expect(Math.max(...widths) - Math.min(...widths), `${key} cards have the same width`).toBeLessThanOrEqual(1)
+    expect(Math.max(...heights) - Math.min(...heights), `${key} cards have the same height`).toBeLessThanOrEqual(1)
+  }
   if (geometry.width === 1720) {
-    expect(geometry.readingWidth, 'every reading on the large dashboard has room for its name and value').toBeGreaterThanOrEqual(309)
-    expect(geometry.chartWidth, 'every large dashboard chart has the requested plot width').toBeGreaterThanOrEqual(650)
+    const [readings, charts] = geometry.groups
+    expect(Math.min(...readings.slots.map(slot => slot.w)), 'every reading on the large dashboard has room for its name and value').toBeGreaterThanOrEqual(309)
+    expect(Math.min(...charts.slots.map(slot => slot.w)), 'every large dashboard chart has the requested plot width').toBeGreaterThanOrEqual(650)
   }
 }
 
@@ -258,26 +276,25 @@ async function largeDashboard (browser, app, state) {
       await expect(building.locator('.card')).toHaveAttribute('data-state', 'loading')
       await expect(building.getByRole('img', { name: /wird gelesen/i }).first()).toHaveText('…')
       await page.locator('[data-card="chart:outdoor"] svg path.series[d*="L"]').first().waitFor({ timeout: 60_000 })
-      const out = path.join(root, 'build', 'screenshots')
-      mkdirSync(out, { recursive: true })
+      mkdirSync(previewOut, { recursive: true })
       await dashboardGeometry(page)
-      await page.screenshot({ path: path.join(out, 'dashboard-1720-loading.png'), animations: 'disabled' })
+      await page.screenshot({ path: path.join(previewOut, 'dashboard-1720-loading.png'), animations: 'disabled' })
       resume()
       await expect(page.locator('.board .card[data-state="loading"]')).toHaveCount(0, { timeout: 60_000 })
       await expect(page.locator('.board').getByRole('img', { name: /wird gelesen/i })).toHaveCount(0, { timeout: 60_000 })
       await dashboardGeometry(page)
       const extremes = page.locator('[data-card="outdoor"] .temperature-range dl > div')
       await expect(extremes).toHaveCount(2)
-      const gap = await extremes.evaluateAll(([low, high]) => high.getBoundingClientRect().left - low.getBoundingClientRect().right)
-      expect(gap, 'minimum and maximum outdoor temperatures have visible space between them').toBeGreaterThan(0)
-      console.log(`Dashboard 1720px: distance between minimum and maximum = ${gap}px`)
-      await page.screenshot({ path: path.join(out, 'dashboard-1720.png'), animations: 'disabled' })
+      const [low, high] = await extremes.evaluateAll(rows => rows.map(row => row.getBoundingClientRect().toJSON()))
+      expect(high.top, 'maximum outdoor temperature is below the minimum').toBeGreaterThanOrEqual(low.bottom)
+      expect(Math.abs(high.right - low.right), 'outdoor extremes share one right edge').toBeLessThanOrEqual(1)
+      await page.screenshot({ path: path.join(previewOut, 'dashboard-1720.png'), animations: 'disabled' })
       const menu = pool.locator('.card-heading [data-chart-menu]')
       await menu.click()
       const panel = pool.locator('.chart-options .popover:not([hidden])')
       await expect(panel.getByRole('button', { name: 'Bearbeiten', exact: true })).toBeVisible()
       await expect(panel.getByRole('link')).toHaveCount(0)
-      await page.screenshot({ path: path.join(out, 'dashboard-pool-menu-1720.png'), animations: 'disabled' })
+      await page.screenshot({ path: path.join(previewOut, 'dashboard-pool-menu-1720.png'), animations: 'disabled' })
       await menu.click()
       await expect(panel).toHaveCount(0)
       await page.setViewportSize({ width: 1280, height: 900 })
@@ -290,7 +307,7 @@ async function largeDashboard (browser, app, state) {
         })
         expect(lines, 'a long circuit name fits in two lines beside or below the card tools').toBeLessThanOrEqual(2)
       }
-      await page.screenshot({ path: path.join(out, 'dashboard-1280.png'), animations: 'disabled' })
+      await page.screenshot({ path: path.join(previewOut, 'dashboard-1280.png'), animations: 'disabled' })
     } finally {
       resume()
       expect((await save({ level: original.level ?? 'standard', layout: original.layout ?? {} })).ok()).toBe(true)
@@ -332,8 +349,8 @@ async function energyScreenshots (page, app) {
   ])
   await expect(page.getByRole('heading', { level: 1, name: 'Energiekosten', exact: true })).toBeVisible()
   await expect(page.locator('.energy-page .period-control .period-date time')).toHaveAttribute('datetime', /^\d{4}-\d{2}-\d{2}$/)
-  await expect(page.getByRole('button', { name: 'Monat', exact: true })).toHaveAttribute('aria-pressed', 'true')
-  expect(report.status(), 'the monthly capture report succeeds').toBe(200)
+  await expect(page.getByRole('button', { name: '30 Tage', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  expect(report.status(), 'the 30-day capture report succeeds').toBe(200)
   expect((await report.json()).report.total.kwh, 'the seeded history supplies recorded energy').toBeGreaterThan(0)
   const charts = page.locator('section.energy-page figure[data-chart]')
   await expect(charts).toHaveCount(2)
@@ -353,7 +370,7 @@ async function energyScreenshots (page, app) {
     expect(boxes).toHaveLength(2)
     expect(boxes.every(([actual, wanted]) => Math.abs(actual - wanted) <= 1), 'both energy plots fit their cards').toBe(true)
   }).toPass({ timeout: 30_000 })
-  await capture(page, 'energy', { fullPage: true })
+  await withExpandedApp(page, () => capture(page, 'energy', { fullPage: true }))
   await page.goto(`${app}/settings#energy`)
   const heading = page.getByRole('heading', { level: 2, name: 'Energiekosten', exact: true })
   await expect(heading).toBeFocused()
@@ -365,11 +382,12 @@ async function energyScreenshots (page, app) {
   await expect(price).toBeVisible()
   await expect(price).toHaveValue('14.25')
   await price.focus()
-  await expect(page.locator('form.settings-form .form-actions').getByRole('button', { name: 'Speichern', exact: true })).toBeVisible()
+  await expect(page.locator('form.settings-form .form-state')).toHaveAttribute('data-state', 'saved')
   await page.evaluate(() => document.fonts.ready)
   await heading.evaluate(el => {
     const margin = parseFloat(getComputedStyle(document.documentElement).fontSize)
-    window.scrollTo({ top: window.scrollY + el.getBoundingClientRect().top - margin, behavior: 'instant' })
+    const main = el.closest('main')
+    main.scrollTo({ top: main.scrollTop + el.getBoundingClientRect().top - main.getBoundingClientRect().top - margin, behavior: 'instant' })
   })
   await expect(price).toBeInViewport()
   await shoot(page, 'energy-settings')
@@ -378,7 +396,13 @@ async function energyScreenshots (page, app) {
 const { cleanup } = session(review ? 'screenshots:review' : 'screenshots')
 let failed = null
 let state
+let readmeCaptures
 try {
+  if (!review && !components) {
+    mkdirSync(previewOut, { recursive: true })
+    staging = mkdtempSync(path.join(previewOut, 'readme-'))
+    out = staging
+  }
   mkdirSync(out, { recursive: true })
   // the seeded history ends at the counters of the fake; with one hour per hour its counters stay there during the capture
   process.env.TEST_FAKE_COUNTER_RATE = 'real'
@@ -402,11 +426,11 @@ try {
     const live = await compose(state, ['up', '-d', 'app-live'])
     if (live.code !== 0) throw new Error(`app-live does not start: ${failure(live)}`)
     await waitFor('app-live', async () => (await fetch(`http://127.0.0.1:${state.ports.live}/healthz`)).ok, 120)
-    mkdirSync(path.join(root, 'build', 'screenshots'), { recursive: true })
+    mkdirSync(previewOut, { recursive: true })
     const result = await run('npx', ['playwright', 'test', '--config', 'tests/review/playwright.config.ts'], { env: browserEnvironment() })
     if (result.code !== 0) throw new Error(`the review screenshots failed: ${failure(result)}`)
     writeRevision()
-  } else if (process.argv.includes('--components')) {
+  } else if (components) {
     const browser = await chromium.launch()
     try {
       const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, locale: 'de-CH', colorScheme: 'light' })
@@ -426,14 +450,13 @@ try {
     await overviewReady(page)
     await dashboardGeometry(page)
     await shoot(page, 'overview')
-    const chart = (title) => page.locator('.slot[data-plot]').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
     const circuit = page.locator('.slot[data-card="chart:circuit:1/1"]')
     const legend = circuit.locator('.live-legend')
     await expect(legend.locator('[data-series]').first()).toBeVisible()
     const inspector = circuit.locator('[data-inspector]')
     await inspector.focus()
     await inspector.press('Home')
-    await expect(legend.locator('time')).toBeVisible()
+    await expect(circuit.locator('[data-chart-readout] p')).toHaveText(/\d{2}\.\d{2}\.\d{4},?\s+\d{2}:\d{2}/)
     await capture(circuit, 'chart-legend')
     await inspector.press('Escape')
     await circuit.locator('[data-chart-menu]').click()
@@ -454,17 +477,17 @@ try {
     await circuit.locator('[data-chart-menu]').click()
     for (const { key, checked } of changed) await control(key).setChecked(checked)
     await page.keyboard.press('Escape')
-    const slots = page.locator('.board-cards[data-row="dashboard"] > .slot')
+    const slots = dashboardGroup(page, 'history').locator(':scope > .slot')
     const key = 'chart:circuit:1/1'
     const grip = circuit.locator('.card-heading [data-chart-grip]')
     const original = await slots.evaluateAll(items => items.map(item => item.dataset.card))
     const position = original.indexOf(key)
-    expect(position).toBeGreaterThan(1)
-    for (let i = position; i > 1; --i) {
+    expect(position).toBeGreaterThan(0)
+    for (let i = position; i > 0; --i) {
       await grip.press('ArrowLeft')
       await expect(slots.nth(i - 1)).toHaveAttribute('data-card', key)
     }
-    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.locator('main').evaluate(main => main.scrollTo(0, 0))
     await dashboardGeometry(page)
     await circuit.locator('.card-heading [data-chart-menu]').click()
     await popup.locator('[data-board-action="configure"]').click()
@@ -474,15 +497,17 @@ try {
     if (await groupButton.count()) await groupButton.click()
     const supply = circuitGroup.locator('label[data-option]').filter({ has: page.locator('input[value="1/1/1001"]') })
     await expect(supply.locator('.chart-editor-value')).toHaveText(/[\d.,]+\s*°C/)
-    await expect(tileEditor.locator('[data-chosen-series="1/1/1001"] .chart-editor-value')).toHaveText(/[\d.,]+\s*°C/)
+    for (const id of [1001, 1002, 5202]) {
+      await expect(tileEditor.locator(`[data-chosen-series="1/1/${id}"] .chart-editor-value`)).toHaveText(/[\d.,]+\s*°C/)
+    }
     await expect(tileEditor.locator('input[value="history"]')).toBeChecked()
     await shoot(page, 'overview-customize', tileEditor)
     await page.keyboard.press('Escape')
-    for (let i = 1; i < position; ++i) {
+    for (let i = 0; i < position; ++i) {
       await grip.press('ArrowRight')
       await expect(slots.nth(i + 1)).toHaveAttribute('data-card', key)
     }
-    await page.goto(`${app}/system#export`)
+    await page.goto(`${app}/system`)
     const exportSection = page.locator('section.export')
     await exportSection.locator('[data-export-choice="current"]').check()
     await exportSection.locator('[data-export-choice="series"]').check()
@@ -511,7 +536,7 @@ try {
     await shoot(page, 'heating-curve', page.locator('.slot[data-card="chart:curve:1/1"]'))
     await page.getByRole('button', { name: '7 Tage' }).click()
     await page.locator('.source').filter({ hasText: 'Mittelwerte' }).waitFor()
-    await chart('Laufstunden pro Tag').locator('path.fill').nth(1).waitFor()
+    await page.locator('[data-card^="chart:hours:"] path.fill').nth(1).waitFor()
     await captureCompressorCharts(page, targets => shootArea(page, 'compressor', targets))
 
     await componentScreenshot(page, app)
@@ -556,6 +581,7 @@ try {
     const night = await dark.newPage()
     await signIn(night, app, state.username, state.password)
     await overviewReady(night)
+    await expect(night.locator('.slot[data-card="grid"]')).toHaveCount(0)
     await shoot(night, 'overview-dark')
     await dark.close()
 
@@ -581,22 +607,22 @@ try {
       await editor.getByRole('alertdialog').getByRole('button', { name: 'Ersetzen' }).click()
     } else { await small.keyboard.press('Escape') }
     await expect(editor).not.toBeVisible()
-    const readings = small.locator('.board-cards[data-row="dashboard"] > .slot')
+    const readings = dashboardGroup(small, 'values').locator(':scope > .slot')
     for (const [index, key] of ['outdoor', 'circuit:1/1', 'circuit:1/2', 'hot_water'].entries()) {
       await expect(readings.nth(index)).toHaveAttribute('data-card', key)
     }
-    await expect(small.locator('[data-card="circuit:1/1"] .metric-pair').first().locator('dd')).toContainText('°C')
+    await expect(small.locator('[data-card="circuit:1/1"] .metric-pair').first().locator(':scope > dd .metric-quantity')).toHaveText(/\d+[.,]\d+\s*°C/)
     await expect(small.locator('[data-card="chart:circuit:1/2"] li[data-series="1/2/1001"]')).toBeVisible()
     await dashboardGeometry(small)
     await shoot(small, 'phone')
     await readings.first().locator('.card-heading [data-chart-menu]').click()
     await expect(readings.first().locator('[data-board-action="configure"]')).toBeVisible()
     await dashboardGeometry(small)
-    await small.screenshot({ path: path.join(root, 'build', 'screenshots', 'dashboard-reading-menu-390.png'), animations: 'disabled' })
+    await small.screenshot({ path: path.join(previewOut, 'dashboard-reading-menu-390.png'), animations: 'disabled' })
     await small.keyboard.press('Escape')
     await chooseLevel('standard')
     await small.goto(`${app}/system`)
-    const phoneDownload = small.locator('section.system > h1 + section.export [data-export="download"]')
+    const phoneDownload = small.locator('section.system > section.export [data-export="download"]')
     await expect(phoneDownload).toBeDisabled()
     await expect(small.locator('section.system .document dl')).toHaveCount(2)
     await small.locator('header.top .status[data-state="ok"]').waitFor({ timeout: 60_000 })
@@ -611,7 +637,7 @@ try {
       await signIn(page, app, state.username, state.password)
       await energyScreenshots(page, app)
     } finally { await energy.close() }
-    checkReadmeCaptures()
+    readmeCaptures = checkReadmeCaptures()
   } finally {
     await browser.close()
   }
@@ -621,4 +647,20 @@ try {
   console.error(e.stack ?? e.message)
 }
 const errors = await cleanup()
-process.exit(stopStatus() ?? (failed || errors.length ? 1 : 0))
+let status = stopStatus() ?? (failed || errors.length ? 1 : 0)
+try {
+  if (status === 0 && staging && readmeCaptures) {
+    mkdirSync(readmeOut, { recursive: true })
+    for (const name of readmeCaptures) {
+      const destination = path.join(readmeOut, name)
+      copyFileSync(path.join(staging, name), destination)
+      console.log('wrote', path.relative(root, destination))
+    }
+  }
+} catch (e) {
+  status = 1
+  console.error(e.stack ?? e.message)
+} finally {
+  if (staging) rmSync(staging, { recursive: true, force: true })
+}
+process.exit(status)

@@ -24,11 +24,37 @@ pub const BUCKET: i64 = 900;
 /// Longest range served from raw samples; longer ranges come from the aggregates.
 pub const RAW_RANGE: i64 = 2 * 86400;
 
+/// Limit the work done in one exact-state request before reducing it to the response point budget.
+const CIRCUIT_PAGE_SECONDS: i64 = catalogue::energy::zurich::DAY;
+
 /// Version 2 added the settings history and change log; version 3 preserves aggregate coverage.
 pub const SCHEMA_VERSION: i64 = 3;
 
 /// Entries of the change log per page.
 pub const CHANGES_PAGE: i64 = 50;
+
+/// State codes are categorical. Keep the start of each observed state and every uncovered interval.
+fn circuit_state_changes(samples: &[(i64, Option<f64>)], timings: &Timings, from: i64, to: i64, now: i64) -> Vec<Point> {
+    let mut points: Vec<Point> = Vec::new();
+    let mut push = |t, v| {
+        if points.last().is_none_or(|last| last.v != v) {
+            points.push(Point { t, v, min: None, max: None });
+        }
+    };
+    let mut covered = from;
+    for (index, &(at, value)) in samples.iter().enumerate().take_while(|(_, sample)| sample.0 < to) {
+        let Some(value) = value else { continue };
+        let until = timings.held_until(at, samples.get(index + 1).map(|sample| sample.0), now)
+            .min(now.saturating_add(1)).min(to);
+        let begin = at.max(from);
+        if until <= begin { continue }
+        if covered < begin { push(covered, None); }
+        push(begin, Some(value));
+        covered = until;
+    }
+    if covered < to { push(covered, None); }
+    points
+}
 
 /// How often the aggregation and the retentions run.
 const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(3600);
@@ -42,6 +68,10 @@ pub fn unix_now() -> i64 {
 
 fn seconds(duration: Duration) -> i64 {
     i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
+}
+
+fn raw_history(from: i64, to: i64, now: i64, retention: Option<Duration>) -> bool {
+    to.saturating_sub(from) <= RAW_RANGE && retention.is_none_or(|duration| from >= now.saturating_sub(seconds(duration)))
 }
 
 /// A failure of the history database, with the statement's purpose and the driver's message.
@@ -560,7 +590,7 @@ pub struct History {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum QuarterData { Energy, Chart, WholeIntervals }
+pub(crate) enum QuarterData { Energy, Chart, WholeIntervals, CircuitStateIntervals }
 
 fn average(group: &[Point]) -> Point {
     let n = group.len() as f64;
@@ -957,6 +987,24 @@ impl Store {
         Ok(rows.iter().map(|r| Ok((r.try_get(0)?, r.try_get(1)?))).collect::<Result<Vec<_>, sqlx::Error>>()?)
     }
 
+    async fn circuit_samples(&self, key: &str, from: i64, to: i64, limit: usize) -> Result<(Vec<(i64, Option<f64>)>, i64), StoreError> {
+        let mut connection = self.pool.acquire().await?;
+        let before = statement!(self, "SELECT t, v FROM history_raw WHERE series = ? AND t < ? ORDER BY t DESC LIMIT 1")
+            .bind(key.to_owned()).bind(from).fetch_optional(&mut *connection).await?;
+        let rows = statement!(self, "SELECT t, v FROM history_raw WHERE series = ? AND t >= ? AND t < ? ORDER BY t LIMIT ?")
+            .bind(key.to_owned()).bind(from).bind(to)
+            .bind(i64::try_from(limit).unwrap_or(i64::MAX).saturating_add(1))
+            .fetch_all(&mut *connection).await?;
+        let end = rows.get(limit).map(|row| row.try_get::<i64, _>(0)).transpose()?;
+        let after = if end.is_none() {
+            statement!(self, "SELECT t, v FROM history_raw WHERE series = ? AND t >= ? ORDER BY t LIMIT 1")
+                .bind(key.to_owned()).bind(to).fetch_optional(&mut *connection).await?
+        } else { None };
+        let samples = before.into_iter().chain(rows).chain(after)
+            .map(|row| Ok((row.try_get(0)?, row.try_get(1)?))).collect::<Result<_, sqlx::Error>>()?;
+        Ok((samples, end.unwrap_or(to)))
+    }
+
     /// The history of the series between `from` and `to`, at most `max_points` per series. Raw
     /// points and the buckets since the last aggregation show the stored values as they hold;
     /// `timing` applies to samples stored before any recorded timing.
@@ -981,8 +1029,59 @@ impl Store {
         &self, series: &[String], from: i64, to: i64, now: i64, raw_retention: Option<Duration>,
         max_points: usize, timing: &Timing, whole_intervals: bool,
     ) -> Result<History, StoreError> {
-        let span = to.saturating_sub(from);
-        let raw = span <= RAW_RANGE && raw_retention.is_none_or(|r| from >= now.saturating_sub(seconds(r)));
+        let raw = raw_history(from, to, now, raw_retention);
+        self.read_history(series, from, to, now, max_points, timing, raw, whole_intervals, false).await
+    }
+
+    /// Return an unaveraged page of one circuit's states and the next timestamp to request.
+    /// Use raw readings where they survive and split complete aggregate quarters between pages.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn circuit_history_page(
+        &self, key: &str, cursor: i64, to: i64, now: i64, max_points: usize, timing: &Timing,
+    ) -> Result<(History, Option<i64>), StoreError> {
+        let raw_from = {
+            let mut connection = self.pool.acquire().await?;
+            statement!(self, "SELECT t FROM history_raw WHERE series = ? ORDER BY t LIMIT 1")
+                .bind(key.to_owned()).fetch_optional(&mut *connection).await?
+                .map(|row| row.try_get::<i64, _>(0)).transpose()?
+                .map(|at| at - at.rem_euclid(BUCKET))
+        };
+        let raw = raw_from.is_some_and(|first| first <= cursor);
+        let boundary = cursor.saturating_add(CIRCUIT_PAGE_SECONDS);
+        let bound = to.min(boundary - boundary.rem_euclid(BUCKET))
+            .min(raw_from.filter(|&first| first > cursor).unwrap_or(to));
+        let (mut history, end) = if raw {
+            let (samples, end) = self.circuit_samples(key, cursor, bound, max_points).await?;
+            let points = circuit_state_changes(&samples, &self.timings(*timing), cursor, end, now);
+            let incomplete = points.iter().any(|point| point.v.is_none()).then(|| key.to_owned()).into_iter().collect();
+            (History { resolution: Resolution::Raw, series: [(key.to_owned(), points)].into(), incomplete }, end)
+        } else {
+            (self.read_history(&[key.to_owned()], cursor, bound, now, max_points, timing, false, true, true).await?, bound)
+        };
+        let points = history.series.get_mut(key).expect("requested circuit state series");
+        let mut next = points.get(max_points).map(|point| point.t).or_else(|| (end < to).then_some(end));
+        points.truncate(max_points);
+        if next == Some(end) && end == bound && points.iter().all(|point| point.v.is_none()) {
+            // Skip empty periods by using the first recorded sample or aggregate beyond this page.
+            let mut connection = self.pool.acquire().await?;
+            let sample = statement!(self, "SELECT t FROM history_raw WHERE series = ? AND t >= ? AND t < ? ORDER BY t LIMIT 1")
+                .bind(key.to_owned()).bind(end).bind(to).fetch_optional(&mut *connection).await?
+                .map(|row| row.try_get::<i64, _>(0)).transpose()?;
+            let aggregate = if raw { None } else {
+                statement!(self, "SELECT bucket FROM history_aggregate WHERE series = ? AND bucket >= ? AND bucket < ? ORDER BY bucket LIMIT 1")
+                    .bind(key.to_owned()).bind(end).bind(to).fetch_optional(&mut *connection).await?
+                    .map(|row| row.try_get::<i64, _>(0)).transpose()?
+            };
+            next = sample.into_iter().chain(aggregate).min().map(|at| at - at.rem_euclid(BUCKET));
+        }
+        Ok((history, next))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn read_history(
+        &self, series: &[String], from: i64, to: i64, now: i64, max_points: usize, timing: &Timing,
+        raw: bool, whole_intervals: bool, circuit_states: bool,
+    ) -> Result<History, StoreError> {
         let timings = self.timings(*timing);
         let hold = timings.longest_hold();
         let mut connection = self.pool.acquire().await?;
@@ -990,7 +1089,7 @@ impl Store {
         let mut result = BTreeMap::new();
         let mut incomplete = std::collections::BTreeSet::new();
         for key in series {
-            let points = if raw {
+            let mut points = if raw {
                 let samples = self.series_samples(&mut *connection, key, from.saturating_sub(hold), to.saturating_add(hold + 1)).await?;
                 let end = if whole_intervals { to.saturating_sub(1) } else { to };
                 if whole_intervals && from < to {
@@ -1007,11 +1106,15 @@ impl Store {
                 }
                 held_points(&samples, &timings, from, end, now).into_iter().map(|(t, v)| Point { t, v, min: None, max: None }).collect()
             } else {
-                let mode = if whole_intervals { QuarterData::WholeIntervals } else { QuarterData::Chart };
+                let mode = if circuit_states { QuarterData::CircuitStateIntervals }
+                    else if whole_intervals { QuarterData::WholeIntervals } else { QuarterData::Chart };
                 self.quarter_points(&mut *connection, key, from, to, now, aggregated_until, &timings, mode).await?
             };
             if whole_intervals && points.iter().any(|p| p.v.is_none()) { incomplete.insert(key.clone()); }
-            result.insert(key.clone(), thin(points, max_points));
+            if circuit_states && !raw {
+                points.dedup_by(|next, previous| next.v == previous.v && next.min == previous.min && next.max == previous.max);
+            }
+            result.insert(key.clone(), if circuit_states { points } else { thin(points, max_points) });
         }
         Ok(History { resolution: if raw { Resolution::Raw } else { Resolution::Aggregate }, series: result, incomplete })
     }
@@ -1040,14 +1143,16 @@ impl Store {
             .await?;
         let mut points = Vec::new();
         let chart = mode != QuarterData::Energy;
-        let whole = mode == QuarterData::WholeIntervals;
+        let whole = matches!(mode, QuarterData::WholeIntervals | QuarterData::CircuitStateIntervals);
         let mut last_end = whole.then_some(from);
         let mut add = |start: i64, end: i64, value: Option<f64>, min, max| {
             if whole && (start < from || end > to) { return }
-            if chart && value.is_some() && let Some(t) = last_end.filter(|previous| *previous < start) {
+            if chart && (value.is_some() || mode == QuarterData::CircuitStateIntervals)
+                && let Some(t) = last_end.filter(|previous| *previous < start) {
                 points.push(Point { t, v: None, min: None, max: None });
             }
-            points.push(Point { t: start + (end - start) / 2, v: value, min, max });
+            let t = if mode == QuarterData::CircuitStateIntervals { start } else { start + (end - start) / 2 };
+            points.push(Point { t, v: value, min, max });
             last_end = value.map(|_| end);
         };
         let mut bucket = |start, value, min, max, runs: &[CoveredRun]| {
@@ -1066,12 +1171,14 @@ impl Store {
             } else { Vec::new() };
             bucket(row.try_get::<i64, _>(0)?, row.try_get(1)?, row.try_get(2)?, row.try_get(3)?, &runs);
         }
-        let hold = timings.longest_hold();
-        let recent_from = aggregated_until.max(if whole { from } else { from.saturating_sub(BUCKET) });
-        let recent_to = if whole { to } else { to.saturating_add(1) };
-        let samples = self.series_samples(&mut *connection, key, recent_from.saturating_sub(hold), to.saturating_add(hold + 1)).await?;
-        for b in buckets(&samples, timings, BUCKET, recent_from, recent_to, now) {
-            bucket(b.bucket, b.avg, b.min, b.max, &b.runs);
+        if mode != QuarterData::CircuitStateIntervals {
+            let hold = timings.longest_hold();
+            let recent_from = aggregated_until.max(if whole { from } else { from.saturating_sub(BUCKET) });
+            let recent_to = if whole { to } else { to.saturating_add(1) };
+            let samples = self.series_samples(&mut *connection, key, recent_from.saturating_sub(hold), to.saturating_add(hold + 1)).await?;
+            for b in buckets(&samples, timings, BUCKET, recent_from, recent_to, now) {
+                bucket(b.bucket, b.avg, b.min, b.max, &b.runs);
+            }
         }
         if whole && let Some(t) = last_end.filter(|last| *last < to) {
             points.push(Point { t, v: None, min: None, max: None });
@@ -1494,7 +1601,7 @@ pub async fn sample(state: &AppState, credentials: &Credentials, serial: u64, se
             }
             Err(error) => {
                 state.monitor.read_failed(&error);
-                Observation::Failed
+                if error == DeviceError::NotAvailable { Observation::Unavailable } else { Observation::Failed }
             }
         };
         samples.push((s.key(), observation.value()));
@@ -1762,6 +1869,15 @@ pub async fn run(state: Arc<AppState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn circuit_history_preserves_returns_to_a_state_and_expired_readings() {
+        let samples = [(10, Some(1.)), (11, Some(2.)), (12, Some(1.)), (13, Some(1.)), (20, Some(2.))];
+        let timings = Timings::single(Timing { interval: 1, keepalive: 2 });
+        let points = circuit_state_changes(&samples, &timings, 9, 25, 30);
+        assert_eq!(points.iter().map(|point| (point.t, point.v)).collect::<Vec<_>>(),
+            [(9, None), (10, Some(1.)), (11, Some(2.)), (12, Some(1.)), (14, None), (20, Some(2.)), (21, None)]);
+    }
 
     #[test]
     fn placeholders_per_dialect() {

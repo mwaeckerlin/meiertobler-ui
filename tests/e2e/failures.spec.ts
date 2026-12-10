@@ -154,7 +154,7 @@ test('F10 F27 a server outage preserves the system identity and locks a pending 
   await expect(serial).toHaveText('42424242')
   const status = page.locator('header.top button.status')
   await expect(status).toHaveAttribute('data-state', 'ok', { timeout: 30_000 })
-  await openPage(page, 'Raumtemperatur')
+  await openPage(page, 'Temperaturanpassung')
   const heating = page.locator('section.shift[data-unit="1/1"][data-datapoint="5203"]')
   await heating.getByRole('button', { name: '+0.5 K', exact: true }).click()
   const apply = heating.getByRole('button', { name: 'Übernehmen' })
@@ -173,7 +173,7 @@ test('F10 F27 a server outage preserves the system identity and locks a pending 
   }
   await expect(status).toHaveAttribute('data-state', 'ok', { timeout: 30_000 })
   await expect(serial).toHaveText('42424242')
-  await openPage(page, 'Raumtemperatur')
+  await openPage(page, 'Temperaturanpassung')
   await heating.getByRole('button', { name: '+0.5 K', exact: true }).click()
   await expect(apply).toBeEnabled()
   expect(await posts()).toHaveLength(0)

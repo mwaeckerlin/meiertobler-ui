@@ -5,6 +5,7 @@
 //! The menu contains series switches, reference settings and the data table.
 
 use crate::format::{date_time, number, tick};
+use crate::board::{CardHeading, CardMenu};
 use crate::icons::{Icon, icon};
 use crate::text::{abbr_title, abbreviated, t, table_label, tf};
 use crate::view::{Level, layout, level, update_layout};
@@ -21,7 +22,7 @@ const MT: f64 = 42.0;
 const UNIT_BASELINE: f64 = 20.0;
 const MB: f64 = 30.0;
 /// The heating curve names its axes in wrapping HTML above and below the drawing.
-const MB_SCATTER: f64 = MB;
+const MB_SCATTER: f64 = MB + 20.;
 /// The width of a character of the labels at the size of their text (`--size-tick`, 0.875rem,
 /// 14 viewBox units), in viewBox units: the estimate where no browser measures the text.
 const CHAR: f64 = 7.6;
@@ -490,6 +491,33 @@ fn pointer_x(ev: &web_sys::PointerEvent, w: f64) -> Option<f64> {
     (rect.width() > 0.0).then(|| (ev.client_x() as f64 - rect.left()) / rect.width() * w)
 }
 
+/// Show the selected readings over the drawing, on the side away from the selection.
+fn chart_readout(
+    heading: String,
+    entries: impl IntoIterator<Item = (String, String)>,
+    selection: f64,
+) -> AnyView {
+    let entries = entries.into_iter().map(|(name, value)| view! {
+        <div><dt>{abbreviated(&name)}</dt><dd>{abbreviated(&value)}</dd></div>
+    }).collect_view();
+    view! {
+        <div class="chart-readout" data-chart-readout="" data-start={if selection > 0.5 { Some("") } else { None }} aria-hidden="true">
+            <p>{heading}</p>
+            <dl>{entries}</dl>
+        </div>
+    }.into_any()
+}
+
+fn inspection_step(key: &str, index: usize, last: usize) -> Option<usize> {
+    match key {
+        "ArrowLeft" | "ArrowDown" => Some(index.saturating_sub(1)),
+        "ArrowRight" | "ArrowUp" => Some((index + 1).min(last)),
+        "Home" => Some(0),
+        "End" => Some(last),
+        _ => None,
+    }
+}
+
 /// A number with the unit of its chart, in one piece.
 pub(crate) fn with_unit(value: f64, unit: &str) -> String {
     let decimals = if value.fract() == 0.0 && unit != "°C" && unit != "K" { 0 } else { 1 };
@@ -574,6 +602,45 @@ pub(crate) fn focus_menu(anchor: NodeRef<leptos::html::Button>, table: bool) {
     });
 }
 
+/// Download the same rows that are displayed in the chart's table.
+pub(crate) fn download_table(event: leptos::ev::MouseEvent) {
+    use wasm_bindgen::JsCast;
+    let Some(button) = event.current_target().and_then(|target| target.dyn_into::<web_sys::Element>().ok()) else { return };
+    let Some(table) = button.closest(".table").ok().flatten() else { return };
+    let Ok(rows) = table.query_selector_all("tr") else { return };
+    let mut csv = String::new();
+    for i in 0..rows.length() {
+        let Some(row) = rows.item(i).and_then(|node| node.dyn_into::<web_sys::Element>().ok()) else { continue };
+        let Ok(cells) = row.query_selector_all("th, td") else { continue };
+        for j in 0..cells.length() {
+            if j > 0 { csv.push(','); }
+            let text = cells.item(j).and_then(|cell| cell.text_content()).unwrap_or_default();
+            let value = text.trim();
+            csv.push('"');
+            if value.starts_with(['=', '+', '-', '@']) && value.parse::<f64>().is_err() { csv.push('\''); }
+            csv.push_str(&value.replace('"', "\"\""));
+            csv.push('"');
+        }
+        csv.push_str("\r\n");
+    }
+    if csv.is_empty() { return; }
+    let Ok(link) = document().create_element("a") else { return };
+    let Ok(link) = link.dyn_into::<web_sys::HtmlElement>() else { return };
+    let uri = format!("data:text/csv;charset=utf-8,{}", String::from(js_sys::encode_uri_component(&csv)));
+    let _ = link.set_attribute("href", &uri);
+    let _ = link.set_attribute("download", "chart.csv");
+    link.click();
+}
+
+pub(crate) fn chart_table_tools(close: impl Fn(leptos::ev::MouseEvent) + 'static) -> AnyView {
+    view! {
+        <div class="chart-table-tools">
+            <button type="button" data-chart-download="" aria-label=t("ui.chart.csv") title=t("ui.chart.csv") on:click=download_table>{icon(Icon::Download)}</button>
+            <button type="button" data-chart-series="" aria-label=t("ui.popover.close") title=t("ui.popover.close") on:click=close>{icon(Icon::Close)}</button>
+        </div>
+    }.into_any()
+}
+
 /// Keep the card controls mounted while its plot updates with newly received measurements.
 fn in_card_menu(target: NodeRef<leptos::html::Div>, content: AnyView) -> AnyView {
     let content = StoredValue::new_local(Some(content));
@@ -639,24 +706,19 @@ impl ChartMenu {
         let menu = self.clone();
         let open = self.open;
         if self.board.is_some() { return ().into_any(); }
-        let name = abbreviated(title);
-
+        let heading_menu = CardMenu {
+            anchor: self.anchor, open, label_key: "ui.chart.options",
+            toggle: Callback::new(move |()| menu.set(!open.get_untracked(), false)),
+        };
         view! {
-            <figcaption class="chart-heading">
-                <h3>{name}</h3>
-                <button type="button" class="chart-menu-button" data-chart-menu="" node_ref=self.anchor
-                    aria-label=format!("{} · {}", t("ui.chart.options"), title) title=t("ui.chart.options")
-                    aria-expanded=move || open.get().to_string() on:click=move |_| menu.set(!open.get_untracked(), false)>
-                    {icon(Icon::Menu)}
-                </button>
-            </figcaption>
+            <figcaption><CardHeading title=title.to_owned() menu=heading_menu /></figcaption>
         }.into_any()
     }
 
     fn empty_heading(&self, title: &str) -> AnyView {
         if self.band { return self.heading(title); }
         if self.board.is_some() { return card_table(view! { <p class="empty">{t("ui.chart.no_data")}</p> }.into_any()); }
-        view! { <figcaption class="chart-heading"><h3>{abbreviated(title)}</h3></figcaption> }.into_any()
+        view! { <figcaption><CardHeading title=title.to_owned() /></figcaption> }.into_any()
     }
 
     pub(crate) fn panel(&self, options: AnyView, table: Option<AnyView>) -> AnyView {
@@ -673,13 +735,13 @@ impl ChartMenu {
         view! {
             <div class="chart-options" data-print-table=move || (open.get() && mode.get()).then_some("true")>
                 <crate::popover::Popover anchor=self.anchor open=open.into() on_dismiss=Callback::new(move |()| dismiss.set(false, false))
-                    label=Signal::derive(|| t("ui.chart.options")) closable=Signal::derive(|| true) hide_close_button=true top_layer=true>
+                    label=Signal::derive(|| t("ui.chart.options")) closable=Signal::derive(|| true) top_layer=true>
                     <div class="chart-config" hidden=move || mode.get()>
                         {options}
                         {has_table.then(|| view! { <button type="button" class="menu-item" data-chart-table="" on:click=move |_| switch.set(true, true)>{t("ui.chart.table")}</button> })}
                     </div>
                     <div class="table" hidden=move || !mode.get()>
-                        <button type="button" class="menu-item" data-chart-series="" on:click=move |_| back.set(true, false)>{t("ui.chart.options")}</button>
+                        {chart_table_tools(move |_| back.set(false, false))}
                         {table}
                     </div>
                 </crate::popover::Popover>
@@ -981,16 +1043,10 @@ pub fn LineChart(
             hover.get().and_then(|time| times.binary_search_by(|v| v.total_cmp(&time)).ok()).unwrap_or(times.len() - 1)
         });
         let inspect = move |event: leptos::ev::KeyboardEvent| {
+            let key = event.key();
+            if key == "Escape" { hover.set(None); return; }
             let last = times.with_value(|times| times.len() - 1);
-            let index = selected();
-            let next = match event.key().as_str() {
-                "ArrowLeft" | "ArrowDown" => index.saturating_sub(1),
-                "ArrowRight" | "ArrowUp" => (index + 1).min(last),
-                "Home" => 0,
-                "End" => last,
-                "Escape" => { hover.set(None); return; }
-                _ => return,
-            };
+            let Some(next) = inspection_step(&key, selected(), last) else { return; };
             event.prevent_default();
             hover.set(Some(times.with_value(|times| times[next])));
         };
@@ -1003,7 +1059,7 @@ pub fn LineChart(
                 hover.set(times.with_value(|times| hover_scale.nearest_time(times, x)));
             }
         };
-        let leave_pointer = move |_| {
+        let clear_pointer = move || {
             POINTERS.with(|p| p.borrow_mut().remove(&leave_key));
             hover.set(None);
         };
@@ -1052,7 +1108,6 @@ pub fn LineChart(
         let plot_right = scale.plot_right();
         let names_below = view! {
             <div class="live-legend" aria-label=t("ui.chart.legend")>
-                {move || hover.get().map(|time| view! { <time class="legend-time">{date_time(time)}</time> })}
                 <ul class="chart-ends">
                     {shown.iter().map(|line| {
                         let line = (*line).clone();
@@ -1061,12 +1116,11 @@ pub fn LineChart(
                         let constant = is_constant(&line);
                         let slot = line.slot;
                         let label = abbreviated(&line.label);
-                        let readout_unit = unit.clone();
+                        let reading = line.last().map(|value| with_unit(value, &unit)).unwrap_or_else(|| t("ui.chart.no_reading"));
                         view! {
                             <li data-series=row_key on:pointerenter=move |_| focused.set(Some(highlight.clone())) on:pointerleave=move |_| focused.set(None)>
                                 <SeriesKey colour=slot dashed=constant /><span>{label}</span>
-                                <span class="series-value">{move || hover.get().map(|time| inspected_reading(&line, time, &readout_unit))
-                                    .unwrap_or_else(|| line.last().map(|v| with_unit(v, &readout_unit)).unwrap_or_else(|| t("ui.chart.no_reading")))}</span>
+                                <span class="series-value">{reading}</span>
                             </li>
                         }
                     }).collect_view()}
@@ -1074,6 +1128,12 @@ pub fn LineChart(
             </div>
         };
         let spoken_unit = unit.clone();
+        let readout_unit = unit.clone();
+        let readout = move || hover.get().map(|time| {
+            let entries = selected_lines.with_value(|lines| lines.iter()
+                .map(|(line, _)| (line.label.clone(), inspected_reading(line, time, &readout_unit))).collect::<Vec<_>>());
+            chart_readout(date_time(time), entries, scale.x(time) / w)
+        });
         let spoken_value = move || {
             let index = selected();
             let time = times.with_value(|times| times[index]);
@@ -1095,7 +1155,10 @@ pub fn LineChart(
                 aria-label=drawing_title.clone()
                 on:pointerdown=move_pointer.clone()
                 on:pointermove=move_pointer
-                on:pointerleave=leave_pointer
+                on:pointerleave={let clear = clear_pointer.clone(); move |event: web_sys::PointerEvent| {
+                    if event.pointer_type() != "touch" { clear(); }
+                }}
+                on:pointercancel=move |_| clear_pointer()
             >
                 <rect class="plot-ground" x={at(ML)} y={at(MT)} width={at(plot_right - ML)} height={at(h - MB - MT)} />
                 <g class="gridlines">
@@ -1144,6 +1207,7 @@ pub fn LineChart(
                     .collect_view()}
                 {crosshair}
             </svg>
+            {readout}
             </div>
             {names_below}
             {panel(view! { {facts_above}{folded_facts} }.into_any())}
@@ -1166,7 +1230,7 @@ fn bar_path(x: f64, y: f64, w: f64, base: f64) -> String {
     format!("M{x:.1},{base:.1} V{:.1} Q{x:.1},{y:.1} {:.1},{y:.1} H{:.1} Q{:.1},{y:.1} {:.1},{:.1} V{base:.1} Z", y + r, x + r, x + w - r, x + w, x + w, y + r)
 }
 
-/// Columns per category, with the selected value in the legend and all values in the table.
+/// Columns per category, with a readout for the selected column and all values in the table.
 #[component]
 pub fn BarChart(title: String, unit: String, bars: Vec<(String, f64)>, series: usize) -> impl IntoView {
     responsive_chart(move |w| bar_drawing(title.clone(), unit.clone(), bars.clone(), series, w))
@@ -1198,10 +1262,22 @@ fn bar_drawing(title: String, unit: String, bars: Vec<(String, f64)>, series: us
     let hovered = RwSignal::new(None::<usize>);
     let table = bars.clone();
     let table_unit = unit.clone();
+    let readout_bars = StoredValue::new(bars.clone());
+    let readout_title = title.clone();
+    let readout_unit = unit.clone();
+    let readout = move || hovered.get().map(|index| readout_bars.with_value(|bars| {
+        let (label, value) = &bars[index];
+        let point = ML + band * (index as f64 + 0.5);
+        chart_readout(label.clone(), [(readout_title.clone(), with_unit(*value, &readout_unit))], point / w)
+    }));
+    let (last_label, last_value) = &bars[bars.len() - 1];
     view! {
         <figure class="chart" data-chart=id>
             {menu.heading(&title)}
-            <svg class="plot" on:pointerleave=move |_| hovered.set(None) font-size="14" viewBox=format!("0 0 {w} {H}") data-drawing=drawing_kind(w) role="img" aria-label=title.clone()>
+            <div class="chart-drawing">
+            <svg class="plot" on:pointerleave=move |event: web_sys::PointerEvent| {
+                if event.pointer_type() != "touch" { hovered.set(None); }
+            } on:pointercancel=move |_| hovered.set(None) font-size="14" viewBox=format!("0 0 {w} {H}") data-drawing=drawing_kind(w) role="img" aria-label=title.clone()>
                 <rect class="plot-ground" x={at(ML)} y={at(MT)} width={at(w - ML - MR)} height={at(H - MT - MB)} />
                 <g class="gridlines">
                     {ticks
@@ -1223,8 +1299,13 @@ fn bar_drawing(title: String, unit: String, bars: Vec<(String, f64)>, series: us
                         let x = ML + band * i as f64 + (band - width) / 2.0;
                         let y = scale.y(*value);
                         view! {
-                            <g class="bar" tabindex="0" on:pointerenter=move |_| hovered.set(Some(i)) on:focus=move |_| hovered.set(Some(i)) on:blur=move |_| hovered.set(None)>
-                                <path class=format!("fill s{series}") d=bar_path(x, y, width, H - MB) aria-label=format!("{label}: {} {unit}", number(*value, 1)) />
+                            <g class="bar" tabindex="0" aria-label=format!("{label}: {} {unit}", number(*value, 1))
+                                on:pointerenter=move |_| hovered.set(Some(i)) on:pointerdown=move |_| hovered.set(Some(i))
+                                on:focus=move |_| hovered.set(Some(i)) on:blur=move |_| hovered.set(None)
+                                on:keydown=move |event: leptos::ev::KeyboardEvent| {
+                                    if event.key() == "Escape" { hovered.set(None); }
+                                }>
+                                <path class=format!("fill s{series}") d=bar_path(x, y, width, H - MB) />
                                 {(i % every == 0).then(|| {
                                     let (at_x, anchor) = x_label_place(x + width / 2.0, label, w - MR);
                                     svg_text("tick", at_x, H - 10.0, Some(anchor), label.clone())
@@ -1235,11 +1316,9 @@ fn bar_drawing(title: String, unit: String, bars: Vec<(String, f64)>, series: us
                     .collect_view()}
                 <line class="axis" x1={at(ML)} x2={at(w - MR)} y1={at(H - MB)} y2={at(H - MB)} />
             </svg>
-            <ul class="chart-ends">{move || {
-                let index = hovered.get().unwrap_or(bars.len() - 1);
-                let (label, value) = &bars[index];
-                view! { <li><SeriesKey colour=series dashed=false filled=true /><span>{abbreviated(label)}</span><span class="series-value">{with_unit(*value, &unit)}</span></li> }
-            }}</ul>
+            {readout}
+            </div>
+            <ul class="chart-ends"><li><SeriesKey colour=series dashed=false filled=true /><span>{abbreviated(last_label)}</span><span class="series-value">{with_unit(*last_value, &unit)}</span></li></ul>
             {menu.panel(().into_any(), Some(view! { <div class="scroll">
                     <table>
                         <thead><tr><th scope="col">{t("ui.chart.day")}</th><th scope="col">{abbreviated(&table_unit)}</th></tr></thead>
@@ -1345,14 +1424,9 @@ fn scatter_drawing(title: String, x_unit: String, y_unit: String, points: Vec<(f
     let selected = move || selected_time.get().and_then(|time| samples.with_value(|p| p.binary_search_by(|s| s.0.total_cmp(&time)).ok())).unwrap_or(last);
     let sample = move || samples.with_value(|p| p[selected()]);
     let inspect = move |event: leptos::ev::KeyboardEvent| {
-        let index = match event.key().as_str() {
-            "Home" => 0,
-            "End" => last,
-            "ArrowLeft" | "ArrowDown" => selected().saturating_sub(1),
-            "ArrowRight" | "ArrowUp" => (selected() + 1).min(last),
-            "Escape" => { selected_time.set(None); return; }
-            _ => return,
-        };
+        let key = event.key();
+        if key == "Escape" { selected_time.set(None); return; }
+        let Some(index) = inspection_step(&key, selected(), last) else { return; };
         event.prevent_default();
         selected_time.set(Some(samples.with_value(|p| p[index].0)));
     };
@@ -1365,16 +1439,18 @@ fn scatter_drawing(title: String, x_unit: String, y_unit: String, points: Vec<(f
         let unit = unit.clone();
         move || { let (_, a, b) = sample(); format!("{x} {}, {y} {}", with_unit(a, &unit), with_unit(b, &unit)) }
     };
+    let readout_x = x_unit.clone();
+    let readout_y = y_unit.clone();
+    let readout_unit = unit.clone();
+    let readout = move || selected_time.get().map(|_| {
+        let (time, x, y) = sample();
+        chart_readout(date_time(time), [
+            (readout_x.clone(), with_unit(x, &readout_unit)),
+            (readout_y.clone(), with_unit(y, &readout_unit)),
+        ], scale.x(x) / w)
+    });
     let legend = view! {
         <ul class="chart-ends">
-            {[(x_unit.clone(), x_axis, true), (y_unit.clone(), y_axis, false)].into_iter().map(|(label, axis, x)| {
-                let unit = unit.clone();
-                let shaft = if x { "M2 8h13m-5-5 5 5-5 5" } else { "M8 15V2M3 7l5-5 5 5" };
-                view! { <li data-axis={if x {"x"} else {"y"}}>
-                    <svg class="key axis-key" viewBox="0 0 17 17" aria-hidden="true"><path d=shaft /></svg>
-                    <span><span class="axis-direction">{axis}" · "</span>{abbreviated(&label)}</span>
-                    <span class="series-value">{move || { let (_,a,b) = sample(); with_unit(if x { a } else { b }, &unit) }}</span></li> }
-            }).collect_view()}
             {inside.iter().map(|(name, value)| view! { <li><SeriesKey colour=0 dashed=true /><span>{abbreviated(name)}</span><span class="series-value">{with_unit(*value, &unit)}</span></li> }).collect_view()}
         </ul>
     };
@@ -1404,10 +1480,12 @@ fn scatter_drawing(title: String, x_unit: String, y_unit: String, points: Vec<(f
             <div class="chart-drawing" role="slider" tabindex="0" data-inspector=inspector_key data-inspected-time=move || selected_time.get().map(|time| time.to_string())
                 aria-label=title.clone() aria-valuemin="1" aria-valuemax=(last + 1).to_string() aria-valuenow=move || (selected() + 1).to_string() aria-valuetext=spoken
                 on:keydown=inspect on:blur=move |_| selected_time.set(None)>
-            <svg class="plot" on:pointerleave=move |event: web_sys::PointerEvent| {
+            <svg class="plot scatter-plot" on:pointerleave=move |event: web_sys::PointerEvent| {
                 // Touch leaves the element as soon as the finger lifts. Keep the tapped pair.
                 if event.pointer_type() == "mouse" { selected_time.set(None); }
-            } font-size="14" viewBox=format!("0 0 {w} {H}") data-drawing=drawing_kind(w) role="img" aria-label=title.clone()>
+            } on:pointercancel=move |_| selected_time.set(None) font-size="14" viewBox=format!("0 0 {w} {H}") data-drawing=drawing_kind(w) role="img" aria-label=title.clone()>
+                {svg_text("tick axis-label", ML, MT - 13., Some("start"), column_heading(&y_unit))}
+                {svg_text("tick axis-label", (ML + w - MR) / 2., H - 4., Some("middle"), column_heading(&x_unit))}
                 <rect class="plot-ground" x={at(ML)} y={at(MT)} width={at(w - MR - ML)} height={at(H - MB_SCATTER - MT)} />
                 <g class="gridlines">
                     {y_ticks
@@ -1422,7 +1500,7 @@ fn scatter_drawing(title: String, x_unit: String, y_unit: String, points: Vec<(f
                         .collect_view()}
                     {x_labels.into_iter()
                         .map(|(label,x,_)| {
-                            view! { <text class="tick" x={at(*x)} y={at(H - MB_SCATTER + 24.0)} text-anchor="middle">{label.clone()}</text> }
+                            view! { <text class="tick" x={at(*x)} y={at(H - MB_SCATTER + 17.0)} text-anchor="middle">{label.clone()}</text> }
                         })
                         .collect_view()}
                     <line class="axis" x1={at(ML)} x2={at(w - MR)} y1={at(H - MB_SCATTER)} y2={at(H - MB_SCATTER)} />
@@ -1441,6 +1519,7 @@ fn scatter_drawing(title: String, x_unit: String, y_unit: String, points: Vec<(f
                     <circle class="scatter-selection" cx={at(scale.x(x))} cy={at(scale.y(y))} r="7" />
                 } })}
             </svg>
+            {readout}
             </div>
             {legend}
             {menu.panel(outside.into_any(), Some(view! { <div class="scroll">
@@ -1519,18 +1598,21 @@ pub fn Timeline(title: String, rows: Vec<TimelineRow>, from: f64, to: f64, #[pro
     let (unchanged, changed): (Vec<&TimelineRow>, Vec<&TimelineRow>) = rows.iter().partition(|r| r.unchanged(from, to));
     let span = (to - from).max(1.0);
     let percent = move |t: f64| ((t - from) / span * 100.0).clamp(0.0, 100.0);
+    let (axis_track, axis_width) = drawing_size();
     let (ticks, step) = time_ticks(from, to, 6.0);
-    let axis = ticks
-        .into_iter()
-        .map(|t| {
-            let edge = match percent(t) {
-                p if p < 10.0 => "start",
-                p if p > 90.0 => "end",
-                _ => "",
-            };
-            view! { <span class=format!("timeline-tick {edge}") node_ref=properties(vec![("--at", format!("{:.3}", percent(t)))])>{tick(t, step, span)}</span> }
-        })
-        .collect_view();
+    let labels: Vec<_> = ticks.into_iter().map(|time| (percent(time) / 100.0, tick(time, step, span))).collect();
+    let axis = move || {
+        let width = axis_width.get();
+        let mut previous_right = f64::NEG_INFINITY;
+        labels.iter().filter_map(|(position, label)| {
+            let label_width = text_width(label, false);
+            let left = (position * width - label_width / 2.0).clamp(0.0, (width - label_width).max(0.0));
+            if left < previous_right + 4.0 { return None; }
+            previous_right = left + label_width;
+            let at = 100.0 * left / width;
+            Some(view! { <span class="timeline-tick" node_ref=properties(vec![("--at", format!("{at:.3}"))])>{label.clone()}</span> })
+        }).collect_view()
+    };
     let bars = changed
         .iter()
         .map(|row| {
@@ -1590,7 +1672,7 @@ pub fn Timeline(title: String, rows: Vec<TimelineRow>, from: f64, to: f64, #[pro
                     {bars}
                     <div class="timeline-row timeline-axis" aria-hidden="true">
                         <span class="timeline-label"></span>
-                        <div class="timeline-track">{axis}</div>
+                        <div class="timeline-track" node_ref=axis_track>{axis}</div>
                     </div>
                 </div>
             })}
@@ -1649,7 +1731,7 @@ fn stack_class(slot: usize, projected: bool) -> String {
     if projected { format!("fill s{slot} projected") } else { format!("fill s{slot}") }
 }
 
-/// A column per period with the series stacked in it, a legend for the inspected column and a table whose
+/// A column per period with the series stacked in it, a readout with the selected total and a table whose
 /// last column, `total`, sums each row. A column without any value stays empty, so a gap in the
 /// data shows as a gap; `empty` is the sentence when no column has a value.
 #[component]
@@ -1692,10 +1774,40 @@ fn stacked_drawing(title: String, unit: String, labels: Vec<String>, stacks: Vec
     let zero = scale.y(0.0);
     let band = (plot_right - ML) / labels.len() as f64;
     let width = (band * 0.7).min(28.0);
+    let readings = StoredValue::new(labels.iter().zip(&totals).map(|(label, amount)| amount.map(|amount|
+        (label.clone(), format!("{} {unit}", number(amount, decimals)).trim_end().to_owned()))).collect::<Vec<_>>());
+    let occupied: Vec<_> = totals.iter().enumerate().filter_map(|(index, value)| value.map(|_| index)).collect();
+    let count = occupied.len();
+    let occupied = StoredValue::new(occupied);
+    let selected_column = RwSignal::new(None::<usize>);
+    let selected = move || occupied.with_value(|columns| selected_column.get()
+        .and_then(|column| columns.binary_search(&column).ok()).unwrap_or(count - 1));
+    let move_pointer = move |event: web_sys::PointerEvent| {
+        let column = pointer_x(&event, w).filter(|x| (ML..plot_right).contains(x)).map(|x| ((x - ML) / band).floor() as usize)
+            .filter(|&column| readings.with_value(|items| items.get(column).is_some_and(Option::is_some)));
+        selected_column.set(column);
+    };
+    let inspect = move |event: leptos::ev::KeyboardEvent| {
+        let key = event.key();
+        if key == "Escape" { selected_column.set(None); return; }
+        let Some(index) = inspection_step(&key, selected(), count - 1) else { return; };
+        event.prevent_default();
+        selected_column.set(Some(occupied.with_value(|columns| columns[index])));
+    };
+    let readout_total = total.clone();
+    let readout = move || selected_column.get().and_then(|column| readings.with_value(|items| {
+        let (label, value) = items.get(column)?.as_ref()?;
+        Some(chart_readout(label.clone(), [(readout_total.clone(), value.clone())], (ML + band * (column as f64 + 0.5)) / w))
+    }));
+    let spoken_total = total.clone();
+    let spoken = move || {
+        let index = selected();
+        let column = occupied.with_value(|columns| columns[index]);
+        readings.with_value(|items| items[column].as_ref().map(|(label, value)| format!("{label}, {spoken_total} {value}")))
+    };
     let label_width = labels.iter().map(|name| text_width(name, false)).fold(0.0, f64::max) + 12.0;
     let fitted = ((plot_right - ML) / label_width).floor().max(1.0) as usize;
     let every = labels.len().div_ceil(fitted).max(1);
-    let hovered = RwSignal::new(None::<usize>);
     let columns = (0..labels.len())
         .map(|i| {
             let x = ML + band * i as f64 + (band - width) / 2.0;
@@ -1721,7 +1833,7 @@ fn stacked_drawing(title: String, unit: String, labels: Vec<String>, stacks: Vec
                 let (at_x, anchor) = x_label_place(x + width / 2.0, &labels[i], plot_right);
                 svg_text("tick", at_x, h - 10.0, Some(anchor), labels[i].clone())
             });
-            view! { <g class="bar" data-column=i.to_string() tabindex="0" on:pointerenter=move |_| hovered.set(Some(i)) on:focus=move |_| hovered.set(Some(i)) on:blur=move |_| hovered.set(None)>{parts}{label}</g> }
+            view! { <g class="bar" data-column=i.to_string()>{parts}{label}</g> }
         })
         .collect_view();
     let rows = (0..labels.len())
@@ -1736,19 +1848,16 @@ fn stacked_drawing(title: String, unit: String, labels: Vec<String>, stacks: Vec
             }
         })
         .collect_view();
-    let names_below = view! {
-        <ul class="chart-ends">
-            {stacks.iter().filter(|stack| stack.values.iter().flatten().any(|value| *value != 0.0)).map(|stack| {
-                let values = stack.values.clone();
-                let unit = unit.clone();
-                view! { <li class="series-total"><SeriesKey colour=stack.slot dashed=false filled=true projected=stack.projected /><span>{abbreviated(&stack.label)}</span><span class="series-value">{move || { let reading = match hovered.get() { Some(i) => values.get(i).copied().flatten(), None => Some(values.iter().flatten().sum()) }; reading.map(|v| abbreviated(&format!("{}\u{a0}{unit}", number(v, decimals)))) }}</span></li> }
-            }).collect_view()}
-        </ul>
-    };
     view! {
         <figure class="chart" data-chart=id>
             {menu.heading(&title)}
-            <svg class="plot" on:pointerleave=move |_| hovered.set(None) font-size="14" viewBox=format!("0 0 {w} {h}") data-drawing=drawing_kind(w) role="img" aria-label=title.clone()>
+            <div class="chart-drawing" role="slider" tabindex="0" aria-label=title.clone()
+                aria-valuemin="1" aria-valuemax=count.to_string() aria-valuenow=move || (selected() + 1).to_string()
+                aria-valuetext=spoken on:keydown=inspect on:blur=move |_| selected_column.set(None)>
+            <svg class="plot" font-size="14" viewBox=format!("0 0 {w} {h}") data-drawing=drawing_kind(w) role="img" aria-label=title.clone()
+                on:pointerdown=move_pointer on:pointermove=move_pointer on:pointerleave=move |event: web_sys::PointerEvent| {
+                    if event.pointer_type() != "touch" { selected_column.set(None); }
+                } on:pointercancel=move |_| selected_column.set(None)>
                 <rect class="plot-ground" x={at(ML)} y={at(MT)} width={at(plot_right - ML)} height={at(h - MB - MT)} />
                 <g class="gridlines">
                     {ticks
@@ -1766,7 +1875,8 @@ fn stacked_drawing(title: String, unit: String, labels: Vec<String>, stacks: Vec
                 {columns}
                 <line class="axis" data-zero="true" x1={at(ML)} x2={at(plot_right)} y1={at(zero)} y2={at(zero)} />
             </svg>
-            {names_below}
+            {readout}
+            </div>
             {menu.panel(view! { <p class="period-totals">{t("ui.chart.period_totals")}</p> }.into_any(), Some(view! { <div class="scroll">
                     <table>
                         <thead>

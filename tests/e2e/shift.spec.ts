@@ -4,12 +4,12 @@ import { clippedFindings, contrastFindings } from './audit'
 
 test.beforeEach(async () => { await reset() })
 
-/** The page «Raumtemperatur», opened from the navigation. */
+/** The page «Temperaturanpassung», opened from the navigation. */
 async function shiftPage (page: Page, variant: Variant): Promise<void> {
   await loggedIn(page, variant)
   await openMenu(page)
-  await page.getByRole('navigation').getByRole('link', { name: 'Raumtemperatur', exact: true }).click()
-  await expect(page.getByRole('heading', { level: 1, name: 'Raumtemperatur' })).toBeVisible()
+  await page.getByRole('navigation').getByRole('link', { name: 'Temperaturanpassung', exact: true }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Temperaturanpassung' })).toBeVisible()
   await expect(page.locator('section.shift .shift-value').first()).toBeVisible()
   await expect(page.locator('section.shift [data-state="loading"]')).toHaveCount(0)
 }
@@ -142,7 +142,7 @@ test('F21 a shift the device refuses is reported, and the value of the device st
     return selection.toString()
   })
   expect(copied).toContain('Status 400')
-  await shift.locator('.popover-close:visible').click()
+  await page.keyboard.press('Escape')
   await expect(alert).toHaveCount(0)
   await expect(shift.locator('.reported')).toHaveText('Der SmartGuard meldet: 0.0 K')
   await expect(shift.locator('.shift-value'), 'the step stays for another attempt').toHaveText('+0.5 K')
@@ -205,7 +205,7 @@ test('F21 the page works at 400 px and in both themes', async ({ page }) => {
 const circuitCard = (page: Page, unit: string): Locator => card(page, `circuit:${unit}`).locator('.card.circuit')
 
 const CIRCUIT_ROWS = ['Vorlauftemperatur', 'Raumtemperatur SOLL Heizen', 'Betriebsstatus']
-const EXPERT_ROWS = [...CIRCUIT_ROWS, 'Raumtemperatur SOLL Heizen Verschiebung', 'Betriebsmodusstatus']
+const EXPERT_ROWS = ['Vorlauftemperatur', 'Raumtemperatur SOLL Heizen', 'Raumtemperatur SOLL Heizen Verschiebung', 'Betriebsstatus', 'Betriebsmodusstatus']
 
 /** The values of the rows of a circuit card, each without its plain line. */
 const circuitValues = async (page: Page, unit: string): Promise<string[]> => (await cardRows(card(page, `circuit:${unit}`))).map((r) => r.value)
@@ -215,22 +215,22 @@ test('F22 F28 the overview shows the state of every circuit in use, and links to
   await expect(page.locator('section.board .slot[data-card^="circuit:"]')).toHaveCount(2)
   const circuit = circuitCard(page, '1/1')
   await expect(card(page, 'circuit:1/1').getByRole('heading')).toHaveText('50 FBH Haus')
-  await expect(circuit.locator('dt')).toHaveText(CIRCUIT_ROWS)
+  await expect(circuit.locator('.reading-rows > .metric-pair > dt')).toHaveText(CIRCUIT_ROWS)
   const flow = expect.stringMatching(/^\d+\.\d °C$/)
   await expect.poll(() => circuitValues(page, '1/1'), { timeout: 30_000 }).toEqual([flow, '17.5 °C', 'Bereitschaft'])
   await expect(circuit).toHaveAttribute('data-state', 'ok')
   await expect(card(page, 'circuit:1/2').getByRole('heading')).toHaveText('60 Radiatoren')
   await expect(card(page, 'circuit:1/3')).toHaveCount(0)
   await chooseLevel(page, 'expert')
-  await expect(circuit.locator('dt')).toHaveText(EXPERT_ROWS)
+  await expect(circuit.locator('.reading-rows > .metric-pair > dt')).toHaveText(EXPERT_ROWS)
   await expect.poll(() => circuitValues(page, '1/1'), { timeout: 30_000 })
-    .toEqual([flow, '17.5 °C', 'Bereitschaft', '0.0 K', 'Normalbetrieb'])
+    .toEqual([flow, '17.5 °C', '0.0 K', 'Bereitschaft', 'Normalbetrieb'])
 
   // the card follows the device at the next round
   await fake('values', 'POST', { unit: '1/1', id: 5003, value: 1 })
   await fake('values', 'POST', { unit: '1/1', id: 5005, value: 2 })
   await fake('panel', 'POST', { unit: '1/1', id: 5203, value: 1.5 })
-  await expect.poll(async () => (await circuitValues(page, '1/1')).slice(2), { timeout: 30_000 }).toEqual(['Heizen', '+1.5 K', 'Abwesend'])
+  await expect.poll(async () => (await circuitValues(page, '1/1')).slice(2), { timeout: 30_000 }).toEqual(['+1.5 K', 'Heizen', 'Abwesend'])
 
   await expect(page.locator('.board .card-heading button.help')).toHaveCount(0)
   await fake('values', 'POST', { unit: '1/1', id: 5005, value: 3 })
@@ -239,7 +239,7 @@ test('F22 F28 the overview shows the state of every circuit in use, and links to
   // a datapoint the device refuses has no row; a failed read names its reason
   const radiators = circuitCard(page, '1/2')
   await fake('status', 'POST', { unit: '1/2', id: 5005, status: 416 })
-  await expect(radiators.locator('dt')).toHaveText(EXPERT_ROWS.filter((name) => name !== 'Betriebsmodusstatus'), { timeout: 30_000 })
+  await expect(radiators.locator('.reading-rows > .metric-pair > dt')).toHaveText(EXPERT_ROWS.filter((name) => name !== 'Betriebsmodusstatus'), { timeout: 30_000 })
   const circuitStatus = async () => (await cardRows(card(page, 'circuit:1/2'))).find(row => row.name === 'Betriebsstatus')
   await expect.poll(circuitStatus).toMatchObject({ value: 'Bereitschaft' })
   await fake('faults', 'POST', { kind: 'slow', path: '/1/2/datapoints/5003', method: 'GET' })
@@ -252,13 +252,11 @@ test('F22 F28 the overview shows the state of every circuit in use, and links to
   await expect.poll(circuitStatus, { timeout: 30_000 }).toEqual({ name: 'Betriebsstatus', value: 'Heizen', small: '' })
   await expect(radiators).toHaveAttribute('data-state', 'ok')
 
-  await circuit.getByRole('link', { name: 'Raumtemperatur anpassen' }).click()
-  await expect(page).toHaveURL(/\/temperature#shift-1-1$/)
-  await expect(page.getByRole('heading', { level: 1, name: 'Raumtemperatur' })).toBeVisible()
-  await expect(page.locator('#shift-1-1')).toHaveAttribute('data-revealed', 'true')
-  await page.goto(base('live'))
-  await card(page, 'circuit:1/1').locator('.metric-pair[data-series="1/1/1001"] a').click()
-  await expect(page).toHaveURL(/\/unit\/1\/1#dp-1001$/)
+  await page.locator('header').getByRole('link', { name: 'Temperaturanpassung', exact: true }).click()
+  await expect(page).toHaveURL(/\/temperature$/)
+  await expect(page.getByRole('heading', { level: 1, name: 'Temperaturanpassung' })).toBeVisible()
+  await expect(page.locator('#shift-1-1')).toBeVisible()
+  await page.goto(`${base('live')}/unit/1/1`)
   // the operating mode is changed there: «Bearbeiten» opens its choice
   await openEditor(page.locator('tr[data-datapoint="5004"]'))
   await expect(page.locator('tr[data-datapoint="5004"] select')).toBeVisible()

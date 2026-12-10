@@ -760,6 +760,20 @@ async fn energy_costs_per_consumer_from_the_history_through_the_api() {
     let consumers = &again["report"]["total"]["consumers"];
     assert!(near(&consumers["circuit_1_1"]["kwh"], 12.0) && consumers.get("pool").is_none(), "{again}");
 
+    let mut settings = tariff(None);
+    settings["assignment"]["heat_limit"] = json!(13.0);
+    settings["assignment"]["cool_limit"] = json!(21.5);
+    let (status, view) = call(&state, &cookie, &csrf, "POST", "/api/energy/settings", Some(settings)).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    let (status, configured) = report("/api/energy/report?from=2026-01-07&to=2026-01-07&step=day").await;
+    assert_eq!(status, StatusCode::OK, "{configured}");
+    for code in ["circuit_1_1", "circuit_1_2"] {
+        let baseline = &configured["report"]["projection"]["circuit_inputs"][code];
+        assert_eq!((baseline["heat_limit"].as_f64(), baseline["cool_limit"].as_f64()), (Some(13.0), Some(21.5)));
+    }
+    let (status, scenario) = report("/api/energy/report?from=2026-01-07&to=2026-01-07&step=day&circuit=circuit_1_1&cool_limit=14").await;
+    assert_eq!(status, StatusCode::OK, "a single override uses the saved heating limit of 13°C: {scenario}");
+
     // the settings survive a new start of the service
     let reopened = Store::connect(&url()).await.unwrap();
     assert_eq!(reopened.energy_settings(), store.energy_settings());
@@ -2793,6 +2807,23 @@ fn round() -> std::collections::BTreeMap<Series, meiertobler_ui::metrics::Observ
     ]
     .into_iter()
     .collect()
+}
+
+#[tokio::test]
+async fn system_lists_recorded_missing_and_unsupported_points_without_reading_the_device() {
+    use meiertobler_ui::metrics::Observation;
+    let (fake, state, cookie, csrf) = logged_in(&[]).await;
+    let requests = format!("http://{}/_fake/requests", fake.control_address);
+    let client = reqwest::Client::new();
+    client.delete(&requests).send().await.unwrap().error_for_status().unwrap();
+    let mut values = round();
+    values.insert(Series::new(Unit::sub(1, 1), 5804), Observation::Unavailable);
+    state.monitor.round_read(100, values);
+    let (status, inactive) = call(&state, &cookie, &csrf, "GET", "/api/units/inactive", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(inactive, json!({"1/1/1002": 100, "1/1/5804": 100}));
+    let called: Vec<Value> = client.get(requests).send().await.unwrap().json().await.unwrap();
+    assert!(called.is_empty());
 }
 
 #[tokio::test]

@@ -3,6 +3,7 @@
 //! saving belong to the application. `FormRow` is one line of a form with its label, its control
 //! and the unit of the value in aligned columns.
 
+use crate::help::{HelpCaption, attach_help};
 use leptos::prelude::*;
 
 /// A label that ends in a unit in brackets, «Preis (Rp./kWh)», as its name and its unit; any
@@ -22,7 +23,7 @@ pub fn split_unit(label: &str) -> (String, Option<String>) {
 /// - `control`: the id of the control the label names. Without one the row holds several
 ///   controls with labels of their own, such as the days of a week, and the label names them as
 ///   a group.
-/// - `help`: the help button of the label.
+/// - `help`: the help of the label, which receives the caption that lays out its button.
 /// - `after`: what follows the control and its unit: buttons on the same line, a paragraph, a
 ///   message or a list on a line of its own.
 /// - `field`: the `data-field` of the line, by which the application finds it.
@@ -31,7 +32,7 @@ pub fn FormRow(
     label: Signal<String>,
     #[prop(optional)] unit: Option<String>,
     #[prop(optional)] control: Option<String>,
-    #[prop(optional, into)] help: ViewFn,
+    #[prop(optional_no_strip)] help: Option<Callback<HelpCaption, AnyView>>,
     #[prop(optional, into)] after: ViewFn,
     #[prop(optional)] field: Option<String>,
     children: Children,
@@ -40,16 +41,43 @@ pub fn FormRow(
         let (name, named) = split_unit(&label.get());
         (name, unit.clone().or(named))
     });
-    let name = move || parts.get().0;
+    let name = Signal::derive(move || parts.get().0);
     let group = control.is_none();
-    let caption = match control {
-        Some(id) => view! { <label for=id><span class="name">{name}</span></label> }.into_any(),
-        None => view! { <span class="label"><span class="name">{name}</span></span> }.into_any(),
+    let caption = match help {
+        Some(help) => {
+            let control = StoredValue::new(control);
+            let label = NodeRef::<leptos::html::Label>::new();
+            help.run(Callback::new(move |trigger| view! {
+                {control.get_value().map(|id| view! {
+                    <label class="control-name" for=id node_ref=label>{move || name.get()}</label>
+                })}
+                <span class="name">{attach_help(name, trigger, move |part| {
+                    let part = part.to_owned();
+                    if control.with_value(Option::is_some) {
+                        view! {
+                            <span aria-hidden="true" on:click=move |event| {
+                                event.stop_propagation();
+                                if let Some(label) = label.get_untracked() {
+                                    if let Some(field) = label.control() { let _ = field.focus(); }
+                                    label.click();
+                                }
+                            }>{part}</span>
+                        }.into_any()
+                    } else {
+                        part.into_any()
+                    }
+                })}</span>
+            }.into_any()))
+        }
+        None => match control {
+            Some(id) => view! { <label for=id><span class="name">{move || name.get()}</span></label> }.into_any(),
+            None => view! { <span class="label"><span class="name">{move || name.get()}</span></span> }.into_any(),
+        }
     };
     view! {
         <div class="form-row" data-field=field>
-            <div class="form-label">{caption}{help.run()}</div>
-            <div class="form-value" role=group.then_some("group") aria-label=move || group.then(name)>
+            <div class="form-label">{caption}</div>
+            <div class="form-value" role=group.then_some("group") aria-label=move || group.then(|| name.get())>
                 {children()}
                 {move || parts.get().1.map(|unit| view! { <span class="unit">{unit}</span> })}
                 {after.run()}

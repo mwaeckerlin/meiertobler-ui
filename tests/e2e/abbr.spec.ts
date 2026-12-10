@@ -1,6 +1,6 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { base, chooseLanguage, loggedIn, reset, settled } from './stack'
+import { base, chooseLanguage, detachedHelp, fake, loggedIn, reset, settled } from './stack'
 
 test.beforeEach(async () => { await reset() })
 
@@ -8,22 +8,15 @@ const dictionary = (code: string): Record<string, string> => JSON.parse(readFile
 const german = dictionary('de')
 const english = dictionary('en')
 
-test('F11 the help button stays beside the first line of a long datapoint name', async ({ page }) => {
+test('F11 the help button stays superscript at the end of a long datapoint name', async ({ page }) => {
   await loggedIn(page, 'live')
   await page.goto(`${base('live')}/unit/1/1`)
   await settled(page)
-  const heading = page.locator('tr[data-datapoint="5256"] th')
+  const heading = page.locator('tr[data-datapoint="5203"] th')
   await expect(heading.locator('button.help')).toBeVisible()
-  for (const width of [1280, 768, 390]) {
+  for (const width of [3440, 1280, 768, 390]) {
     await page.setViewportSize({ width, height: 850 })
-    const aligned = await heading.evaluate(cell => {
-      const text = cell.querySelector('.name')!
-      const firstLine = text.getClientRects()[0]
-      const help = cell.querySelector('button.help')!.getBoundingClientRect()
-      return firstLine.top < help.bottom && help.top < firstLine.bottom &&
-        help.right <= cell.getBoundingClientRect().right + 1
-    })
-    expect(aligned, `help placement at ${width}`).toBe(true)
+    await expect.poll(() => detachedHelp(heading), { message: `help placement at ${width}` }).toEqual([])
   }
 })
 
@@ -39,6 +32,7 @@ test('F11 an abbreviation on the controller page carries its expansion in the la
   expect(german['abbr.EVU'], 'the German expansion of EVU').toBeTruthy()
   expect(english['abbr.EVU'], 'the English expansion of EVU').toBeTruthy()
   expect(english['abbr.EVU']).not.toBe(german['abbr.EVU'])
+  await fake('values', 'POST', { unit: 'controller', id: 2053, value: true })
   await loggedIn(page, 'live')
   await page.goto(`${base('live')}/controller`)
   await settled(page)
@@ -55,9 +49,7 @@ test('F11 an abbreviation on the controller page carries its expansion in the la
   await expect(definition).toBeHidden()
   await expect(priority).toHaveText('Prio = Priorität')
   await expect(priority).toBeHidden()
-  const labelBox = await name.boundingBox()
-  const helpBox = await page.locator('tr[data-datapoint="2053"] button.help').boundingBox()
-  expect(labelBox && helpBox && helpBox.x >= labelBox.x + labelBox.width && helpBox.y < labelBox.y + labelBox.height).toBe(true)
+  await expect.poll(() => detachedHelp(page.locator('tr[data-datapoint="2053"] th'))).toEqual([])
   await name.focus()
   await expect(definition).toBeVisible()
   await page.keyboard.press('Tab')

@@ -3,8 +3,9 @@
 use crate::format::{default_unit_name, unit_designation};
 use crate::state::{configured_unit_label, t, units};
 use catalogue::{Unit, UnitKind};
+use catalogue::circuit_label::{PoolControl, pool_control_label};
 use leptos::prelude::*;
-use ui_kit::view::{CircuitPreference, CircuitRole, Level, layout, level, update_layout};
+use ui_kit::view::{CircuitPreference, CircuitRole, layout, update_layout};
 
 fn preference(unit: Unit) -> CircuitPreference {
     PREFERENCES.with(|prefs| prefs.with(|map| map.get(&unit.key()).cloned().unwrap_or_default()))
@@ -61,14 +62,25 @@ pub fn is_pool(unit: Unit) -> bool {
 }
 
 pub fn pool_view(unit: Unit) -> bool {
-    level() != Level::Expert && is_pool(unit)
+    is_pool(unit)
+}
+
+pub fn pool_control(unit: Unit) -> PoolControl {
+    let chosen = preference(unit).pool_control;
+    if chosen != PoolControl::Auto { return chosen; }
+    pool_control_label(&configured_unit_label(unit).unwrap_or_default())
+}
+
+pub fn temperature_control(unit: Unit) -> bool {
+    unit.kind() == UnitKind::Circuit && (!is_pool(unit) || pool_control(unit) == PoolControl::Internal)
 }
 
 /// SmartGuard Netzwerk und Datenzugangspunkte, p. 20. Flow, return and circuit state are shared.
 pub fn visible(unit: Unit, id: u32) -> bool {
-    if unit.kind() != UnitKind::Circuit || level() == Level::Expert { return true; }
+    if unit.kind() != UnitKind::Circuit { return true; }
     match role(unit) {
-        CircuitRole::Pool => !matches!(id, 5071 | 5072 | 5201..=5211 | 5222..=5225 | 5252 | 5256..=5258),
+        CircuitRole::Pool => !matches!(id, 5071 | 5072 | 5201..=5211 | 5222..=5225 | 5252 | 5256..=5258)
+            && (id != 5801 || pool_control(unit) != PoolControl::External),
         CircuitRole::Building => !matches!(id, 5801..=5804),
         CircuitRole::Auto => true,
     }
@@ -139,7 +151,7 @@ fn preferences_for(unit: Unit) -> impl IntoView {
     view! {
         <fieldset data-circuit-preference=(unit.kind() == UnitKind::Circuit).then(|| unit.key())>
             <legend>{move || {
-                let device = default_unit_name(unit);
+                let device = crate::format::unit_name(unit);
                 match unit_designation(unit, &device) {
                     Some(kind) => format!("{device} · {kind}"),
                     None => device,
@@ -147,7 +159,7 @@ fn preferences_for(unit: Unit) -> impl IntoView {
             }}</legend>
             <label>{t("circuit.name")}<UnitName unit=unit /></label>
             {(unit.kind() == UnitKind::Circuit).then(|| view! {
-                <label>{t("circuit.use")}<select prop:value=move || match preference(unit).role { CircuitRole::Auto => "auto", CircuitRole::Building => "building", CircuitRole::Pool => "pool" }
+                <label>{t("circuit.use")}<select name="circuit-role" prop:value=move || match preference(unit).role { CircuitRole::Auto => "auto", CircuitRole::Building => "building", CircuitRole::Pool => "pool" }
                     on:change=move |ev| {
                         let role = match event_target_value(&ev).as_str() {
                             "building" => CircuitRole::Building, "pool" => CircuitRole::Pool, _ => CircuitRole::Auto,
@@ -158,6 +170,20 @@ fn preferences_for(unit: Unit) -> impl IntoView {
                     <option value="building">{t("circuit.building")}</option>
                     <option value="pool">{t("circuit.pool")}</option>
                 </select></label>
+                <Show when=move || is_pool(unit)>
+                    <label>{move || t("circuit.pool_control")}<select name="pool-control"
+                        prop:value=move || match preference(unit).pool_control { PoolControl::Auto => "auto", PoolControl::External => "external", PoolControl::Internal => "internal" }
+                        on:change=move |ev| {
+                            let mode = match event_target_value(&ev).as_str() {
+                                "external" => PoolControl::External, "internal" => PoolControl::Internal, _ => PoolControl::Auto,
+                            };
+                            change(unit, |p| p.pool_control = mode);
+                        }>
+                        <option value="auto">{move || t("circuit.auto")}</option>
+                        <option value="external">{move || t("circuit.external")}</option>
+                        <option value="internal">{move || t("circuit.internal")}</option>
+                    </select></label>
+                </Show>
             })}
         </fieldset>
     }
@@ -171,16 +197,21 @@ pub fn CircuitPreferences() -> impl IntoView {
         let disabled = discovery.units.iter().filter(|s| s.config.is_some() && !s.enabled()).filter_map(|s| s.unit()).collect();
         (enabled, disabled)
     });
+    let title = Signal::derive(|| t("nav.parts"));
     move || {
         let (enabled, disabled) = devices.get();
         (!enabled.is_empty() || !disabled.is_empty()).then(|| view! {
             <section class="circuit-preferences" aria-labelledby="circuit-preferences-title"
                 on:change=|ev| ev.stop_propagation() on:input=|ev| ev.stop_propagation()>
                 <header class="with-help">
-                    <h2 id="circuit-preferences-title">{t("nav.parts")}</h2>
-                    <crate::widgets::Help text_key="unit.name_hint".to_owned() name=Signal::derive(|| t("nav.parts")) />
+                    <crate::widgets::Help text_key="unit.name_hint".to_owned() name=title
+                        caption=Some(Callback::new(move |trigger| view! {
+                            <h2 id="circuit-preferences-title" aria-label=move || title.get()>
+                                {ui_kit::help::label_with_help(title, trigger)}
+                            </h2>
+                        }.into_any())) />
                 </header>
-                {enabled.into_iter().map(preferences_for).collect_view()}
+                <div class="enabled-preferences">{enabled.into_iter().map(preferences_for).collect_view()}</div>
                 {(!disabled.is_empty()).then(|| view! {
                     <details class="inactive-preferences">
                         <summary>{t("system.disabled_units")}</summary>

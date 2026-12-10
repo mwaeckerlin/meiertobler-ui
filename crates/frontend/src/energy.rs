@@ -1,13 +1,13 @@
 //! The energy costs: energy and costs per consumer for a day, a month, a year or a range, and the
 //! settings of the tariffs and of the assignment of the energy to the consumers.
 
-use crate::format::{date_text, day_label, failure_text, now_seconds, number, number_plain, unit_name};
+use crate::format::{date_text, day_label, failure_text, now_seconds, number_plain, unit_name};
 use ui_kit::charts::{Stack, StackedBarChart};
-use crate::state::{Failure, get, lang, t, tf, url};
+use crate::state::{Failure, get, lang, t, tf};
 use crate::widgets::{ErrorBox, Help};
 use ui_kit::editors::FormRow;
 use catalogue::energy::{
-    self, Component, Consumer, ConsumerCost, EnergySettings, Fee, FeeAllocation, Interval, MergeConflict, Part, Report, ReportRow, Step, TariffPeriod, Window, zurich,
+    self, Component, Consumer, ConsumerCost, EnergySettings, Fee, FeeAllocation, Interval, MergeConflict, Report, ReportRow, Step, TariffPeriod, Window, zurich,
 };
 use catalogue::tariffs::{self, TemplateChoice};
 use catalogue::Unit;
@@ -20,20 +20,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use wasm_bindgen::JsCast;
 
-/// The place of the tariff and allocation settings: the group «Energiekosten» of the settings page.
-pub(crate) fn settings_href() -> String {
-    url("settings#energy")
-}
-
 const HEATER_SETTINGS_ID: &str = "energy-heaters";
-
-pub(super) fn heater_settings_href() -> String {
-    url(&format!("settings#{HEATER_SETTINGS_ID}"))
-}
-
-pub(crate) fn heater_settings_link() -> AnyView {
-    view! { <a href=heater_settings_href()>{t("energy.heater_settings")}</a> }.into_any()
-}
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 struct ReportAnswer {
@@ -63,50 +50,36 @@ struct SettingsAnswer {
     consumers: Vec<String>,
 }
 
-/// What the page shows: one day, one month, one year, or a range of days.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Span {
-    Day,
-    Month,
-    Year,
-    Range,
-}
-
-const SPANS: [(Span, &str); 4] =
-    [(Span::Day, "energy.span_day"), (Span::Month, "energy.span_month"), (Span::Year, "energy.span_year"), (Span::Range, "energy.span_range")];
+use crate::period::Span;
 
 /// The first and the last local day of a selection.
 fn bounds(span: Span, anchor: i64, range: (i64, i64)) -> (i64, i64) {
-    let (year, month, _) = zurich::civil_from_days(anchor);
-    let first_of_month = zurich::days_from_civil(year, month, 1);
     match span {
-        Span::Day => (anchor, anchor),
-        Span::Month => (first_of_month, first_of_month + zurich::days_in_month(year, month) - 1),
-        Span::Year => (zurich::days_from_civil(year, 1, 1), zurich::days_from_civil(year, 12, 31)),
+        Span::Day | Span::Week | Span::Month => (anchor + 1 - span.days().expect("fixed number of days"), anchor),
+        Span::Year => {
+            let (year, _, _) = zurich::civil_from_days(anchor);
+            (zurich::days_from_civil(year, 1, 1), zurich::days_from_civil(year, 12, 31))
+        }
         Span::Range => (range.0.min(range.1), range.0.max(range.1)),
     }
 }
 
-/// A day is shown per hour, a month per day, a year per month; a range lets the service choose.
+/// Show one day by hour, seven or thirty days by day, and a year by month.
 fn step_of(span: Span) -> Option<&'static str> {
     match span {
         Span::Day => Some("hour"),
-        Span::Month => Some("day"),
+        Span::Week | Span::Month => Some("day"),
         Span::Year => Some("month"),
         Span::Range => None,
     }
 }
 
-/// The anchor one day, month or year earlier or later.
+/// Move the anchor by one selected period.
 fn shift(span: Span, anchor: i64, by: i64) -> i64 {
-    let (year, month, _) = zurich::civil_from_days(anchor);
     match span {
-        Span::Day | Span::Range => anchor + by,
-        Span::Month => {
-            let index = year * 12 + i64::from(month) - 1 + by;
-            zurich::days_from_civil(index.div_euclid(12), (index.rem_euclid(12) + 1) as u32, 1)
-        }
-        Span::Year => zurich::days_from_civil(year + by, 1, 1),
+        Span::Day | Span::Week | Span::Month => anchor + by * span.days().expect("fixed number of days"),
+        Span::Range => anchor + by,
+        Span::Year => zurich::days_from_civil(zurich::civil_from_days(anchor).0 + by, 1, 1),
     }
 }
 
@@ -121,20 +94,6 @@ fn row_label(row: &ReportRow, step: Step) -> String {
             None => row.label.clone(),
         },
         Step::Year => row.label.clone(),
-    }
-}
-
-/// A share as the language writes a percentage, in whole percent; a share above 0 and below 1 %
-/// reads «< 1 %» and one above 99 % and below 100 % «> 99 %», so rounding never hides that a share
-/// exists or is incomplete.
-fn percent(part: f64, whole: f64) -> String {
-    let share = part / whole * 100.0;
-    if share > 0.0 && share < 1.0 {
-        tf("energy.percent_below", &[("value", number(1.0, 0))])
-    } else if share > 99.0 && share < 100.0 {
-        tf("energy.percent_above", &[("value", number(99.0, 0))])
-    } else {
-        tf("energy.percent", &[("value", number(share, 0))])
     }
 }
 
@@ -343,194 +302,245 @@ pub(crate) fn report_chart_empty(report: &Report) -> String {
     t(if report.total.shared_kwh > 0.0 || report.total.shared_projected_kwh > 0.0 { "energy.circuit_chart_empty" } else { "energy.no_data" })
 }
 
-/// Round outwards so a displayed lower or upper bound never excludes a possible amount.
-pub(super) fn limits_text(low: f64, high: f64, decimals: usize) -> String {
-    if low == high { return number(low, decimals) }
-    let scale = 10_f64.powi(decimals as i32);
-    let low_label = number((low * scale).floor() / scale, decimals);
-    let high_label = number((high * scale).ceil() / scale, decimals);
-    format!("{low_label} – {high_label}")
-}
-
-fn bounded_cell(field: &'static str, label: String, assigned: f64, bounds: [f64; 2], decimals: usize, unit: &str, partial: bool) -> AnyView {
-    let [low, high] = bounds;
-    let span = format!("{}{unit}", limits_text(low, high, decimals));
+#[component]
+fn CircuitSimulation(consumer: Consumer, baseline: catalogue::projection::CircuitInputs, scenario: RwSignal<BTreeMap<String, catalogue::projection::CircuitInputs>>) -> impl IntoView {
+    let unit = consumer.circuit().expect("circuit simulation");
+    let confirmed_values = RwSignal::new(baseline);
+    let current = move || scenario.with(|inputs| inputs.get(consumer.code()).copied().unwrap_or(baseline));
+    let values = |v: catalogue::projection::CircuitInputs| [v.heat_target, v.cool_target, Some(v.heat_limit), Some(v.cool_limit), v.heat_shift, v.cool_shift];
+    let text = move |v| values(v).map(|n| n.map(|n| n.to_string()).unwrap_or_default());
+    let initial = scenario.with_untracked(|inputs| inputs.get(consumer.code()).copied().unwrap_or(baseline));
+    let draft = RwSignal::new(text(initial));
+    let parsed = RwSignal::new(values(initial));
+    let valid = move || {
+        let inputs = parsed.get();
+        inputs.iter().zip(values(baseline)).all(|(input, base)| base.is_none() || input.is_some())
+            && matches!((inputs[2], inputs[3]), (Some(heat), Some(cool)) if heat < cool)
+    };
+    let reset = move |_| {
+        draft.set(text(baseline));
+        parsed.set(values(baseline));
+        scenario.update(|inputs| { inputs.remove(consumer.code()); });
+    };
+    let targets = move || {
+        let inputs = current();
+        let confirmed = confirmed_values.get();
+        [(5201, inputs.heat_target, confirmed.heat_target), (5202, inputs.cool_target, confirmed.cool_target),
+            (5203, inputs.heat_shift, confirmed.heat_shift), (5204, inputs.cool_shift, confirmed.cool_shift)]
+            .into_iter().filter_map(|(id, value, original)| {
+                let value = value?;
+                let dp = catalogue::Catalogue::embedded().find(unit, id)?;
+                (original.is_some_and(|v| v != value) && crate::circuit_preferences::visible(unit, id)
+                    && crate::widgets::needed_level(unit, dp).is_some_and(|needed| ui_kit::view::level() >= needed))
+                    .then_some((dp, value))
+            }).collect::<Vec<_>>()
+    };
+    let sending = RwSignal::new(false);
+    let results = RwSignal::new(Vec::new());
+    let send = move |_| {
+        if !valid() || sending.get_untracked() || crate::state::offline_target().is_some() { return; }
+        let changes = targets();
+        sending.set(true);
+        results.set(Vec::new());
+        spawn_local(async move {
+            for (dp, value) in changes {
+                let result = crate::state::write(unit, dp.id, serde_json::json!(value)).await;
+                let confirmed = result.as_ref().is_ok_and(|answer| answer.confirmed);
+                results.try_update(|items| items.push((dp, result)));
+                if !confirmed { break; }
+                confirmed_values.try_update(|inputs| match dp.id {
+                    5201 => inputs.heat_target = Some(value),
+                    5202 => inputs.cool_target = Some(value),
+                    5203 => inputs.heat_shift = Some(value),
+                    5204 => inputs.cool_shift = Some(value),
+                    _ => (),
+                });
+            }
+            let _ = sending.try_set(false);
+        });
+    };
     view! {
-        <td class="num" data-field=field data-label=label data-value=assigned.to_string() data-state="bounded"
-            data-definite=assigned.to_string() data-min=low.to_string() data-max=high.to_string() data-partial=partial.then_some("true")>
-            <span class="energy-amount">{span}</span>
-        </td>
-    }.into_any()
+        <fieldset class="energy-simulation" data-consumer=consumer.code() disabled=move || sending.get()>
+            <legend>{unit_name(unit)}</legend>
+            {[(baseline.heat_target, Some(5201), "short.room_heating"), (baseline.cool_target, Some(5202), "short.room_cooling"),
+                (Some(baseline.heat_limit), None, "energy.heat_limit"), (Some(baseline.cool_limit), None, "energy.cool_limit"),
+                (baseline.heat_shift, Some(5203), ""), (baseline.cool_shift, Some(5204), "")]
+                .into_iter().enumerate().filter_map(|(i, (reading, id, label))| {
+                reading?;
+                let dp = id.and_then(|id| catalogue::Catalogue::embedded().find(unit, id));
+                let label = dp.map(crate::format::datapoint_name).unwrap_or_else(|| t(label));
+                let (min, max) = match i { 0 | 1 => (5., 30.), 2 | 3 => (-50., 60.), _ => (-5., 5.) };
+                let unit = if i < 4 { "°C" } else { "K" };
+                Some(view! { <label class="field"><span>{label} " (" {unit} ")"</span><input type="number" required min=min max=max step="0.1"
+                    prop:value=move || draft.with(|fields| fields[i].clone())
+                    aria-invalid=move || parsed.with(|fields| (fields[i].is_none() || matches!(i, 2 | 3) && fields[2].zip(fields[3]).is_some_and(|(heat, cool)| heat >= cool)).then_some("true"))
+                    on:input=move |ev| {
+                        let input = event_target::<web_sys::HtmlInputElement>(&ev);
+                        let raw = input.value();
+                        let value = raw.parse::<f64>().ok().filter(|_| input.check_validity());
+                        draft.update(|fields| fields[i] = raw);
+                        parsed.update(|fields| fields[i] = value);
+                        if valid() {
+                            let [heat_target, cool_target, heat, cool, heat_shift, cool_shift] = parsed.get_untracked();
+                            let v = catalogue::projection::CircuitInputs { heat_target, cool_target, heat_shift, cool_shift,
+                                heat_limit: heat.unwrap_or(baseline.heat_limit), cool_limit: cool.unwrap_or(baseline.cool_limit), ..baseline };
+                            scenario.update(|inputs| { inputs.insert(consumer.code().to_owned(), v); });
+                        }
+                    }/></label> })
+            }).collect_view()}
+            <button type="button" disabled=move || draft.get() == text(baseline) on:click=reset>{t("energy.sim_reset")}</button>
+            <button type="button" disabled=move || !valid() || sending.get() || targets().is_empty() || crate::state::offline_target().is_some() on:click=send>{t("energy.sim_send")}</button>
+            {move || results.get().into_iter().map(|(dp, result)| view! { <crate::widgets::WriteResult dp=dp result=result /> }).collect_view()}
+        </fieldset>
+    }
 }
 
-const REPORT_COLUMNS: [(&str, &str); 6] = [
-    ("kwh", "energy.recorded_kwh"),
-    ("kwh_projected", "energy.projected_kwh"),
-    ("kwh_share", "energy.share_kwh"),
-    ("chf", "energy.recorded_chf"),
-    ("chf_projected", "energy.projected_chf"),
-    ("chf_share", "energy.share_chf"),
-];
+#[component]
+fn HotWaterSimulation(baseline: f64, minimum: f64, maximum: f64, pump: Option<Unit>, scenario: RwSignal<BTreeMap<String, catalogue::projection::CircuitInputs>>) -> impl IntoView {
+    let key = Consumer::HotWater.code();
+    let initial = scenario.with_untracked(|values| values.get(key).copied().unwrap_or_default());
+    let target = RwSignal::new(initial.hot_water_target.unwrap_or(baseline).to_string());
+    let cold = RwSignal::new(initial.cold_water.map(|v| v.to_string()).unwrap_or_default());
+    let command = pump.and_then(|unit| catalogue::Catalogue::embedded().find(unit, 51131)
+        .filter(|dp| dp.writable()).map(|dp| (unit, dp)));
+    let command_value = RwSignal::new(None::<f64>);
+    let sending = RwSignal::new(false);
+    let result = RwSignal::new(None);
+    if let Some((unit, dp)) = command {
+        spawn_local(async move {
+            if let Ok(answer) = crate::state::read(unit, dp.id).await
+                && crate::state::read_failure(unit, dp.id).is_none() {
+                let value = answer.reading.number().filter(|v| catalogue::validate(dp, &serde_json::json!(v)).is_ok());
+                let _ = command_value.try_set(value);
+            }
+        });
+    }
+    let target_value = move || target.get().parse::<f64>().ok().filter(|value| (minimum..=maximum).contains(value));
+    let valid = move || {
+        let target = target_value()?;
+        let cold = cold.get().parse::<f64>().ok()?;
+        (cold >= 0. && cold < baseline.min(target)).then_some((target, cold))
+    };
+    let update = move || {
+        let pair = valid();
+        scenario.update(|values| {
+            if let Some((target, cold)) = pair.filter(|(target, _)| *target != baseline) {
+                values.insert(key.to_owned(), catalogue::projection::CircuitInputs {
+                    hot_water_target: Some(target), cold_water: Some(cold), ..Default::default()
+                });
+            } else {
+                values.remove(key);
+            }
+        });
+    };
+    view! {
+        <fieldset class="energy-simulation" data-consumer=key disabled=move || sending.get()>
+            <legend>{consumer_label(key)}</legend>
+            <label class="field"><span>{t("energy.hot_water_target")} " (°C)"</span>
+                <input type="number" required min=minimum max=maximum step="any" prop:value=move || target.get()
+                    on:input=move |ev| { target.set(event_target_value(&ev)); update(); }/>
+            </label>
+            <label class="field"><span>{t("energy.cold_water")} " (°C)"</span>
+                <input type="number" min="0" step="any" prop:value=move || cold.get()
+                    aria-invalid=move || { (!cold.get().is_empty() && valid().is_none()).then_some("true") }
+                    on:input=move |ev| { cold.set(event_target_value(&ev)); update(); }/>
+            </label>
+            <button type="button" disabled=move || target.get() == baseline.to_string() && cold.get().is_empty()
+                on:click=move |_| { target.set(baseline.to_string()); cold.set(String::new()); update(); }>{t("energy.sim_reset")}</button>
+            {command.map(|(unit, dp)| {
+                let writable = move || target_value().is_some_and(|next| command_value.get().is_some_and(|old| next != old)
+                        && catalogue::validate(dp, &serde_json::json!(next)).is_ok())
+                    && !sending.get() && crate::state::offline_target().is_none() && crate::state::read_failure(unit, dp.id).is_none()
+                    && crate::widgets::needed_level(unit, dp).is_some_and(|level| ui_kit::view::level() >= level);
+                let send = move |_| {
+                    if !writable() { return; }
+                    let Some(next) = target_value() else { return };
+                    sending.set(true);
+                    spawn_local(async move {
+                        let answer = crate::state::write(unit, dp.id, serde_json::json!(next)).await;
+                        if answer.as_ref().is_ok_and(|a| a.confirmed) { let _ = command_value.try_set(Some(next)); }
+                        let _ = result.try_set(Some(answer));
+                        let _ = sending.try_set(false);
+                    });
+                };
+                view! {
+                    <Show when=move || command_value.get().is_some()>
+                        <button type="button" disabled=move || !writable() on:click=send>{t("energy.sim_send")}</button>
+                    </Show>
+                    {move || result.get().map(|result| view! { <crate::widgets::WriteResult dp=dp result=result /> })}
+                }
+            })}
+        </fieldset>
+    }
+}
 
-/// The same column name labels a value in the comparison table and in its printed row.
-fn report_column_label(field: &str) -> String {
-    t(REPORT_COLUMNS.iter().find(|(name, _)| *name == field).expect("a report value has a column").1)
+#[component]
+fn PoolSimulation(consumer: Consumer, pool: catalogue::projection::PoolInputs, scenario: RwSignal<BTreeMap<String, catalogue::projection::CircuitInputs>>) -> impl IntoView {
+    use catalogue::circuit_label::PoolControl;
+    let unit = consumer.circuit().expect("pool circuit");
+    let internal = pool.control == PoolControl::Internal;
+    let dp = catalogue::Catalogue::embedded().find(unit, 5801).expect("pool temperature setpoint");
+    let base = pool.target;
+    let initial = scenario.with_untracked(|values| values.get(consumer.code()).and_then(|v| v.pool_target)).or(base);
+    let draft = RwSignal::new(initial.map(|v| v.to_string()).unwrap_or_default());
+    let value = RwSignal::new(initial);
+    let confirmed = RwSignal::new(base);
+    let sending = RwSignal::new(false);
+    let result = RwSignal::new(None);
+    let writable = move || internal && base.is_some() && value.get().is_some() && value.get() != confirmed.get()
+        && !sending.get() && crate::state::offline_target().is_none()
+        && crate::circuit_preferences::visible(unit, 5801)
+        && crate::widgets::needed_level(unit, dp).is_some_and(|level| ui_kit::view::level() >= level);
+    let send = move |_| {
+        if !writable() { return; }
+        let Some(target) = value.get_untracked() else { return };
+        sending.set(true);
+        spawn_local(async move {
+            let answer = crate::state::write(unit, 5801, serde_json::json!(target)).await;
+            if answer.as_ref().is_ok_and(|a| a.confirmed) { let _ = confirmed.try_set(Some(target)); }
+            let _ = result.try_set(Some(answer));
+            let _ = sending.try_set(false);
+        });
+    };
+    view! {
+        <fieldset class="energy-simulation" data-consumer=consumer.code() disabled=move || sending.get()>
+            <legend>{unit_name(unit)}</legend>
+            <label class="field"><span>{crate::format::datapoint_name(dp)} " (°C)"</span>
+                <input type="number" min="3" max="40" step="0.1" required prop:value=move || draft.get()
+                    on:input=move |ev| {
+                        let input = event_target::<web_sys::HtmlInputElement>(&ev);
+                        let raw = input.value();
+                        let target = raw.parse::<f64>().ok().filter(|_| input.check_validity());
+                        draft.set(raw);
+                        value.set(target);
+                        if let Some(target) = target {
+                            scenario.update(|values| values.entry(consumer.code().to_owned()).or_default().pool_target = Some(target));
+                        }
+                    }/>
+            </label>
+            {[(5803, pool.flow_target), (5802, pool.hysteresis.filter(|_| internal)), (5804, pool.sensor)]
+                .into_iter().filter_map(|(id, reading)| {
+                    let reading = reading?;
+                    let dp = catalogue::Catalogue::embedded().find(unit, id)?;
+                    let text = if id == 5804 { crate::format::boolean_text(dp, reading != 0.0) }
+                        else { crate::format::with_unit(reading, dp.unit.as_deref()) };
+                    Some(view! { <p>{crate::format::datapoint_name(dp)} " · " {text}</p> })
+                }).collect_view()}
+            <button type="button" disabled=move || draft.get() == base.map(|v| v.to_string()).unwrap_or_default() on:click=move |_| {
+                draft.set(base.map(|v| v.to_string()).unwrap_or_default());
+                value.set(base);
+                scenario.update(|values| { values.remove(consumer.code()); });
+            }>{t("energy.sim_reset")}</button>
+            {internal.then(|| view! { <button type="button" disabled=move || !writable() on:click=send>{t("energy.sim_send")}</button> })}
+            {move || result.get().map(|result| view! { <crate::widgets::WriteResult dp=dp result=result /> })}
+        </fieldset>
+    }
 }
 
 #[component]
 fn ReportView(report: Report, recalculating: bool) -> impl IntoView {
     let summary = crate::energy_summary::summary(&report);
-    let total = report.total.clone();
-    let uncertain = total.consumers.get(Consumer::Other.code()).cloned().unwrap_or_default();
-    let cost = |row: &ReportRow, c: Consumer| row.consumers.get(c.code()).cloned().unwrap_or_default();
-    let total_unpriced = total.untariffed_kwh > 0.0 || total.projected_untariffed_kwh > 0.0;
-    let (action, label) = if !report.tariffs {
-        ("no_tariff", "energy.setup_tariff")
-    } else if !report.partial.is_empty() || total_unpriced {
-        ("edit_tariff", "energy.complete_prices")
-    } else if report.vat_unchecked {
-        ("edit_tariff", "energy.check_vat")
-    } else {
-        ("edit_tariff", "energy.open_settings")
-    };
-    let missing_prices = (!report.partial.is_empty()).then(|| {
-        let items = report.partial.iter().map(|m| {
-            let key = match m.part {
-                Part::Energy => "energy.partial_energy",
-                Part::Grid | Part::Levy => "energy.partial_grid",
-            };
-            let date = zurich::parse_date(&m.valid_from).map(date_text).unwrap_or_else(|| m.valid_from.clone());
-            let name = name_caption(&m.name).unwrap_or_else(|| m.name.clone());
-            view! { <li data-missing=m.name.clone()>{tf(key, &[("name", name), ("date", date)])}</li> }
-        }).collect_view();
-        view! { <div data-energy="partial"><p>{t("energy.missing_prices")}</p><ul>{items}</ul></div> }
-    });
-    let assumed = report.assumed_from.as_ref().map(|from| {
-        let date = zurich::parse_date(from).map(date_text).unwrap_or_else(|| from.clone());
-        view! { <p data-energy="tariff_assumed">{tf("energy.tariff_assumed", &[("date", date)])}</p> }
-    });
-    let projection_only = total.covered <= 0 && (total.projected_seconds > 0 || total.forecast_seconds > 0);
-    let empty = total.covered <= 0 && !projection_only;
-
-    let share = |part: f64, whole: f64| if whole.abs() > 1e-9 { percent(part, whole) } else { String::new() };
-    let partial = total.partial;
-    let francs = |value: f64| if report.tariffs { number(value, 2) } else { "—".into() };
-    let pump_note = (uncertain.kwh != 0.0 || uncertain.chf != 0.0 || uncertain.projected_kwh != 0.0 || uncertain.projected_chf != 0.0).then(|| {
-        let explain = |key, kwh, chf| tf(key, &[("energy", number(kwh, 2)), ("cost", francs(chf))]);
-        let observed = (uncertain.kwh != 0.0 || uncertain.chf != 0.0).then(|| explain("energy.pump_use_recorded", uncertain.kwh, uncertain.chf));
-        let projected = (uncertain.projected_kwh != 0.0 || uncertain.projected_chf != 0.0).then(|| explain("energy.pump_use_projected", uncertain.projected_kwh, uncertain.projected_chf));
-        view! { <p class="note" data-energy="pump_use">{t("energy.pump_use")} " " {observed} " " {projected}</p> }
-    });
-    let unpriced_heater = !report.heater_hours_without_power.is_empty();
-    // The denominator is the recorded system total until only a projection can give a share.
-    let recorded_energy = total.kwh.abs() > 1e-9;
-    let recorded_cost = total.chf.abs() > 1e-9;
-    let label_for = |field: &str| match field {
-        "kwh_share" => t(if recorded_energy { "energy.share_recorded_energy" } else { "energy.share_projected_energy" }),
-        "chf_share" => t(if recorded_cost { "energy.share_recorded_cost" } else { "energy.share_projected_cost" }),
-        _ => report_column_label(field),
-    };
-    // an amount carries its unrounded value, so a sum can be checked against its parts
-    let amount = |field: &'static str, value: f64, decimals: usize, incomplete: bool, shared: Option<f64>| {
-        let uncertain = shared.map(|_| match field { "kwh" => uncertain.kwh, "kwh_projected" => uncertain.projected_kwh, "chf" => uncertain.chf, _ => uncertain.projected_chf });
-        view! {
-            <td class="num" data-field=field data-label=report_column_label(field) data-value=value.to_string() data-shared=shared.map(|v| v.to_string()) data-uncertain-use=uncertain.map(|v| v.to_string()) data-partial=incomplete.then_some("true")>
-                <span class="energy-amount">{if field.starts_with("chf") { francs(value) } else { number(value, decimals) }}</span>
-            </td>
-        }
-    };
-    let row_of = |c: Consumer| {
-        let value = cost(&total, c);
-        let heater_unrated = report.heater_hours_without_power.contains_key(c.code());
-        let missing = heater_unrated || report.allocation_missing(c);
-        let recorded_missing = report.row_allocation_missing(&total, c, false);
-        let projected_missing = report.row_allocation_missing(&total, c, true);
-        let share_missing = missing || recorded_missing || projected_missing;
-        let unknown_label = if heater_unrated { "energy.heater_rating_missing" } else { "energy.not_assigned" };
-        let unknown = |field: &'static str, assigned: f64| view! {
-            <td class="num" data-field=field data-label=label_for(field) data-state=if heater_unrated { "unrated" } else { "unassigned" } data-assigned-value=assigned.to_string() title=t(if c.circuit().is_some() { "energy.circuit_unassigned" } else { unknown_label })>
-                <span class="energy-amount" aria-label=t(unknown_label)>{if field == "kwh" { t(unknown_label) } else { "—".into() }}</span>
-            </td>
-        }.into_any();
-        let cell = |field: &'static str, base: f64, decimals: usize, francs: bool| {
-            let projected = field.ends_with("projected");
-            let (lower, upper) = match field {
-                "kwh" => (0.0, value.possible_kwh),
-                "kwh_projected" => (0.0, value.projected_possible_kwh),
-                "chf" => (value.possible_negative_chf, value.possible_chf),
-                "chf_projected" => (value.projected_possible_negative_chf, value.projected_possible_chf),
-                _ => (0.0, 0.0),
-            };
-            if lower < upper {
-                return bounded_cell(field, label_for(field), base, [base + lower, base + upper], decimals, "", francs && partial)
-            }
-            let absent = if francs { missing && base == 0.0 || (c.individual_pump_use() && report.row_cost(&total, c, projected).is_none()) }
-                else { missing || if projected { projected_missing } else { recorded_missing } };
-            let partial_use = c.individual_pump_use() && total.has_unknown_pump_use(projected);
-            if absent && (!francs || base == 0.0) { unknown(field, base) } else { amount(field, base, decimals, partial_use || francs && partial, None).into_any() }
-        };
-        let fees_only = missing && value.possible_kwh == 0.0 && value.projected_possible_kwh == 0.0 && (value.chf != 0.0 || value.projected_chf != 0.0);
-        let part = |field: &'static str| {
-            let money = field == "chf_share";
-            let recorded = if money { recorded_cost } else { recorded_energy };
-            let combine = |current: f64, projection: f64| if recorded { current } else { current + projection };
-            let (base, extra_low, extra_high, whole) = if money {
-                (combine(value.chf, value.projected_chf), combine(value.possible_negative_chf, value.projected_possible_negative_chf),
-                 combine(value.possible_chf, value.projected_possible_chf), combine(total.chf, total.projected_chf))
-            } else {
-                (combine(value.kwh, value.projected_kwh), 0.0, combine(value.possible_kwh, value.projected_possible_kwh),
-                 combine(total.kwh, total.projected_kwh))
-            };
-            if extra_low < extra_high && whole.abs() > 1e-9 {
-                let a = 100.0 * (base + extra_low) / whole;
-                let b = 100.0 * (base + extra_high) / whole;
-                bounded_cell(field, label_for(field), 100.0 * base / whole, [a.min(b), a.max(b)], 0, "%", money && partial)
-            } else if heater_unrated || (recorded && recorded_missing) || (!recorded && projected_missing) {
-                unknown(field, 0.0)
-            } else {
-                view! { <td class="num" data-field=field data-label=label_for(field)><span class="energy-amount">{share(base, whole)}</span></td> }.into_any()
-            }
-        };
-        let name = consumer_label(c.code());
-        let heading = if let Some(unit) = c.circuit() {
-            crate::energy_history::history_link(name, unit, total.start, total.start + total.seconds).into_any()
-        } else {
-            name.into_any()
-        };
-        view! {
-            <tr data-consumer=c.code() data-allocation=if missing { Some("unknown") } else { share_missing.then_some("partial") }>
-                <th scope="row">{heading}
-                    {fees_only.then(|| view! { <small class="note">{t("energy.fees_only")}</small> })}
-                </th>
-                {cell("kwh", value.kwh, 1, false)}
-                {cell("kwh_projected", value.projected_kwh, 1, false)}
-                {part("kwh_share")}
-                {cell("chf", value.chf, 2, true)}
-                {cell("chf_projected", value.projected_chf, 2, true)}
-                {part("chf_share")}
-            </tr>
-        }
-    };
-    let rows = report.consumers.iter().copied().filter(|c| *c != Consumer::Other).map(row_of).collect_view();
-    // the unallocated fees, credits included, keep their row
-    let fees = (total.fees_unallocated_chf != 0.0 || total.projected_fees_unallocated_chf != 0.0).then(|| {
-        view! {
-            <tr data-consumer="fees">
-                <th scope="row">{t("energy.fees_unallocated")}</th>
-                <td></td>
-                <td></td>
-                <td></td>
-                <td class="num" data-field="chf" data-label=report_column_label("chf") data-value=total.fees_unallocated_chf.to_string()><span class="energy-amount">{number(total.fees_unallocated_chf, 2)}</span></td>
-                <td class="num" data-field="chf_projected" data-label=report_column_label("chf_projected") data-value=total.projected_fees_unallocated_chf.to_string()>
-                    <span class="energy-amount">{number(total.projected_fees_unallocated_chf, 2)}</span>
-                </td>
-                <td class="num" data-field="chf_share" data-label=label_for("chf_share")><span class="energy-amount">{if recorded_cost {
-                    share(total.fees_unallocated_chf, total.chf)
-                } else { share(total.fees_unallocated_chf + total.projected_fees_unallocated_chf, total.chf + total.projected_chf) }}</span></td>
-            </tr>
-        }
-    });
-
+    let empty = report.total.covered <= 0 && report.total.projected_seconds <= 0 && report.total.forecast_seconds <= 0;
     let labels: Vec<String> = report.rows.iter().map(|r| row_label(r, report.step)).collect();
     let (money, energy) = report_stacks(&report);
     let per = t(&format!("energy.per_{}", match report.step {
@@ -539,61 +549,17 @@ fn ReportView(report: Report, recalculating: bool) -> impl IntoView {
         Step::Month => "month",
         Step::Year => "year",
     }));
-    let tariff_details = (report.tariffs && (assumed.is_some() || missing_prices.is_some() || report.vat_unchecked)).then(|| view! {
-        <details class="energy-tariff-details" data-energy="tariff_details">
-            <summary>{t("energy.tariff_details")}</summary>
-            {assumed}{missing_prices}
-            {report.vat_unchecked.then(|| view! { <p data-energy="vat_unchecked">{t("energy.vat_unchecked")}</p> })}
-        </details>
-    });
     view! {
         {summary}
-        <p><a data-energy=action href=settings_href()>{t(label)}</a></p>
-        {tariff_details}
-        {projection_only.then(|| view! { <small data-energy="all_projected">{t("energy.projection")}</small> })}
         {empty.then(|| view! { <p data-energy="empty">{t("energy.no_data")}</p> })}
         {recalculating.then(|| view! { <p role="status" data-energy="recalculating">{t("energy.recalculating")}</p> })}
-        <details class="energy-breakdown"><summary>{t("energy.period_details")}</summary><div class="scroll">
-            <table class="energy-source-amounts energy-grid" data-range=format!("{} {}", report.from, report.to)>
-                <caption>{t("energy.period_details")}</caption>
-                <thead>
-                    <tr>
-                        <th scope="col">{t("energy.consumer")}</th>
-                        {REPORT_COLUMNS.into_iter().map(|(field, _)| view! { <th scope="col" class="num">{ui_kit::text::abbreviated(&label_for(field))}</th> }).collect_view()}
-                    </tr>
-                </thead>
-                <tbody>{rows}{fees}</tbody>
-                <tfoot>
-                    <tr data-consumer="total">
-                        <th scope="row">{t("energy.total")}</th>
-                        {amount("kwh", total.kwh, 1, unpriced_heater, Some(total.shared_kwh))}
-                        {amount("kwh_projected", total.projected_kwh, 1, false, Some(total.shared_projected_kwh))}
-                        <td></td>
-                        {amount("chf", total.chf, 2, partial || unpriced_heater, Some(total.shared_chf))}
-                        {amount("chf_projected", total.projected_chf, 2, partial, Some(total.shared_projected_chf))}
-                        <td></td>
-                    </tr>
-                </tfoot>
-            </table>
-        </div>
-        {pump_note}
-        {(total.shared_kwh > 0.0 || total.shared_projected_kwh > 0.0 || total.shared_chf != 0.0 || total.shared_projected_chf != 0.0).then(|| view! {
-            <div class="message info" data-energy="circuit_bounds">
-                {(total.shared_kwh > 0.0 || total.shared_chf != 0.0).then(|| view! {
-                    <p>{tf("energy.circuit_joint_recorded", &[("value", number(total.shared_kwh, 1)), ("cost", francs(total.shared_chf))])}</p>
-                })}
-                {(total.shared_projected_kwh > 0.0 || total.shared_projected_chf != 0.0).then(|| view! {
-                    <p>{tf("energy.circuit_joint_projected", &[("value", number(total.shared_projected_kwh, 1)), ("cost", francs(total.shared_projected_chf))])}</p>
-                })}
-            </div>
-        })}
-        </details>
         <div class="grid">
             <StackedBarChart title=report_chart_title(true, &per) unit=t("energy.unit_chf") labels=labels.clone() stacks=money decimals=2 empty=report_chart_empty(&report) total=t("energy.total") />
             <StackedBarChart title=report_chart_title(false, &per) unit=t("energy.unit_kwh") labels=labels stacks=energy decimals=1 empty=report_chart_empty(&report) total=t("energy.total") />
         </div>
     }
 }
+
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DayEnd {
@@ -627,11 +593,14 @@ pub fn EnergyPage() -> impl IntoView {
     });
     let range = RwSignal::new((today - 6, today));
     let answer = RwSignal::new(None::<Result<ReportAnswer, Failure>>);
+    let scenario = RwSignal::new(BTreeMap::<String, catalogue::projection::CircuitInputs>::new());
     // each request gets a number; an answer that is not the newest one is dropped
     let generation = RwSignal::new(0u64);
     Effect::new(move |_| {
         refresh.track();
-        let path = match (span.get(), until.get().timestamp(refreshed_at.get())) {
+        // The fresh discovery also updates the server's circuit classification.
+        crate::state::track_units();
+        let mut path = match (span.get(), until.get().timestamp(refreshed_at.get())) {
             (Span::Day, Some(end)) => format!("/api/energy/report?until={end}"),
             (span, _) => {
                 let (from, to) = bounds(span, anchor.get(), range.get());
@@ -642,9 +611,13 @@ pub fn EnergyPage() -> impl IntoView {
                 path
             }
         };
+        let inputs = scenario.get();
+        if !inputs.is_empty() {
+            let json = serde_json::to_string(&inputs).expect("finite circuit temperatures");
+            path.push_str(&format!("&simulation={}", js_sys::encode_uri_component(&json)));
+        }
         let id = generation.get_untracked() + 1;
         generation.set(id);
-        answer.set(None);
         spawn_local(async move {
             let result = get::<ReportAnswer>(&path).await;
             if generation.try_get_untracked() == Some(id) {
@@ -653,25 +626,6 @@ pub fn EnergyPage() -> impl IntoView {
         });
     });
 
-    let date_field = move |name: &'static str, label: &'static str, value: Signal<i64>, set: Callback<i64>| {
-        view! {
-            <label class="field">
-                <span>{t(label)}</span>
-                <input
-                    type="date"
-                    name=name
-                    prop:value=move || zurich::format_date(value.get())
-                    on:change=move |ev| {
-                        if let Some(day) = zurich::parse_date(&event_target_value(&ev)) {
-                            set.run(day);
-                        }
-                    }
-                />
-            </label>
-        }
-    };
-    // a day chosen in the date field: today is the 24 hours up to now, any other day, also one to
-    // come, its calendar day
     let choose_day = move |day: i64| {
         anchor.set(day);
         until.set(if day == zurich::local_day(now()) { DayEnd::Today(now()) } else { DayEnd::Calendar });
@@ -691,54 +645,6 @@ pub fn EnergyPage() -> impl IntoView {
             anchor.set(zurich::local_day(next));
             until.set(if next == live { DayEnd::Today(next) } else { DayEnd::At { end: next, live } });
         }
-    };
-    let picker = move || match span.get() {
-        Span::Day => {
-            let shown = Signal::derive(move || {
-                until.get().timestamp(refreshed_at.get()).map_or_else(|| anchor.get(), zurich::local_day)
-            });
-            date_field("day", "energy.date", shown, Callback::new(choose_day)).into_any()
-        }
-        Span::Month => view! {
-            <label class="field">
-                <span>{t("energy.month")}</span>
-                <input
-                    type="month"
-                    name="month"
-                    prop:value=move || zurich::format_date(anchor.get())[..7].to_owned()
-                    on:change=move |ev| {
-                        if let Some(day) = zurich::parse_date(&format!("{}-01", event_target_value(&ev).trim())) {
-                            anchor.set(day);
-                        }
-                    }
-                />
-            </label>
-        }
-        .into_any(),
-        Span::Year => view! {
-            <label class="field">
-                <span>{t("energy.year")}</span>
-                <input
-                    type="number"
-                    name="year"
-                    min="1970"
-                    max="9999"
-                    inputmode="numeric"
-                    prop:value=move || zurich::civil_from_days(anchor.get()).0.to_string()
-                    on:change=move |ev| {
-                        if let Some(day) = zurich::parse_date(&format!("{}-01-01", event_target_value(&ev).trim())) {
-                            anchor.set(day);
-                        }
-                    }
-                />
-            </label>
-        }
-        .into_any(),
-        Span::Range => view! {
-            {date_field("from", "energy.from", Signal::derive(move || range.get().0), Callback::new(move |d| range.update(|r| r.0 = d)))}
-            {date_field("to", "energy.to", Signal::derive(move || range.get().1), Callback::new(move |d| range.update(|r| r.1 = d)))}
-        }
-        .into_any(),
     };
     let move_range = move |days: i64| range.update(|(from, to)| { *from += days; *to += days; });
     let step = move |direction| match span.get_untracked() {
@@ -761,6 +667,14 @@ pub fn EnergyPage() -> impl IntoView {
         (Span::Day, Some(end)) => zurich::local_day(end),
         (period, _) => bounds(period, anchor.get(), range.get()).1,
     };
+    let choose_end = move |day| {
+        if span.get_untracked() == Span::Range {
+            let (from, to) = range.get_untracked();
+            move_range(day - from.max(to));
+        } else {
+            choose_day(day);
+        }
+    };
     let select = move |period| {
         if period == Span::Day { choose_day(anchor.get_untracked()); }
         span.set(period);
@@ -779,14 +693,39 @@ pub fn EnergyPage() -> impl IntoView {
         },
     };
 
+    let baselines = Memo::new(move |_| answer.with(|a| a.as_ref().and_then(|r| r.as_ref().ok())
+        .and_then(|a| a.report.as_ref()).map(|r| r.projection.circuit_inputs.clone()).unwrap_or_default()));
+    let pools = Memo::new(move |_| answer.with(|a| a.as_ref().and_then(|r| r.as_ref().ok())
+        .and_then(|a| a.report.as_ref()).map(|r| r.projection.pool_inputs.clone()).unwrap_or_default()));
+    let hot_water = Memo::new(move |_| answer.with(|a| {
+        let params = a.as_ref()?.as_ref().ok()?.report.as_ref()?.projection.hot_water_inputs.as_ref()?;
+        let pump = match params.sources.as_slice() {
+            [source] => Unit::parse(source).filter(|unit| unit.kind() == catalogue::UnitKind::HeatPump && unit.key() == *source),
+            _ => None,
+        };
+        Some((params.target?, params.minimum, params.maximum, pump))
+    }));
     view! {
         <section class="energy-page">
             <div class="page-head">
-                <h1>{move || t("energy.title")}</h1>
-                {crate::period::period_control(&SPANS, span, select, end_day, step, reset, || false)}
+                <h1 id="energy-title">{move || t("energy.title")}</h1>
+                {crate::period::period_control(span, select, end_day, step, reset, choose_end, || false, range, move |from, to| range.set((from, to)))}
             </div>
-            <div class="energy-picker">{picker}</div>
             {body}
+            {move || (hot_water.get().is_some() || !pools.get().is_empty() || !baselines.get().is_empty()).then(|| view! { <h2>{t("energy.simulation")}</h2> })}
+            {move || pools.get().into_iter().filter_map(|(code, pool)| {
+                let consumer = Consumer::parse(&code)?;
+                Some(view! { <PoolSimulation consumer=consumer pool=pool scenario=scenario /> })
+            }).collect_view()}
+            {move || baselines.get().into_iter().filter_map(|(code, baseline)| {
+                if pools.with(|values| values.contains_key(&code)) { return None; }
+                let consumer = Consumer::parse(&code)?;
+                consumer.circuit().filter(|unit| !crate::circuit_preferences::is_pool(*unit))?;
+                Some(view! { <CircuitSimulation consumer=consumer baseline=baseline scenario=scenario /> })
+            }).collect_view()}
+            {move || hot_water.get().map(|(baseline, minimum, maximum, pump)| view! {
+                <HotWaterSimulation baseline=baseline minimum=minimum maximum=maximum pump=pump scenario=scenario />
+            })}
         </section>
     }
 }
@@ -817,8 +756,11 @@ fn field(path: &str, label: &'static str, control: impl FnOnce(String) -> AnyVie
     let help = i18n::table(i18n::Lang::De).contains_key(&help).then_some(help);
     let name = Signal::derive(move || t(&key));
     let control = control(id.clone());
+    let help = help.map(|key| Callback::new(move |caption| view! {
+        <Help text_key=key.clone() name=name caption=Some(caption) />
+    }.into_any()));
     view! {
-        <FormRow label=name control=id field=path.to_owned() help=move || help.clone().map(|key| view! { <Help text_key=key name=name /> })>
+        <FormRow label=name control=id field=path.to_owned() help=help>
             {control}
         </FormRow>
     }
@@ -1459,6 +1401,21 @@ fn options_form(
         </fieldset>
         <fieldset class="energy-period" data-section="assignment">
             <legend>{t("energy.assignment")}</legend>
+            {field("assignment/climate_station", "climate_station", |id| {
+                let station = a.climate_station.as_deref().unwrap_or(catalogue::climate::LEGACY_STATION);
+                let stations = catalogue::climate::STATIONS.iter().map(|(name, _)| (name.to_string(), name.to_string())).collect();
+                select_control(id, station.to_owned(), stations, editable, move |name| {
+                    draft.update_untracked(|d| d.assignment.climate_station = Some(name));
+                })
+            })}
+            <div class="energy-row">
+                {field("assignment/heat_limit", "heat_limit", |id| number_control(id, a.heat_limit, editable, move |v| {
+                    draft.update_untracked(|d| d.assignment.heat_limit = v);
+                }))}
+                {field("assignment/cool_limit", "cool_limit", |id| number_control(id, a.cool_limit, editable, move |v| {
+                    draft.update_untracked(|d| d.assignment.cool_limit = v);
+                }))}
+            </div>
             <div class="energy-row">
                 {field("assignment/hot_water_rise", "hot_water_rise", |id| number_control(id, a.hot_water_rise, editable, move |v| {
                     draft.update_untracked(|d| d.assignment.hot_water_rise = v);
@@ -1582,6 +1539,8 @@ pub fn unreadable_numbers(settings: &EnergySettings) -> Vec<(String, String)> {
         }
     }
     let assignment = &settings.assignment;
+    check("assignment/heat_limit".into(), assignment.heat_limit);
+    check("assignment/cool_limit".into(), assignment.cool_limit);
     check("assignment/hot_water_rise".into(), assignment.hot_water_rise);
     for (place, power) in [("assignment/heater_buffer_kw", assignment.heater_buffer_kw), ("assignment/heater_hot_water_kw", assignment.heater_hot_water_kw)] {
         if let Some(kw) = power {
@@ -1647,6 +1606,26 @@ impl EnergyForm {
         let _ = self.answer.try_set(Some(result));
     }
 
+    /// Advance the baseline of the submitted snapshot without replacing a field being edited.
+    pub async fn acknowledge(self, sent: EnergySettings) -> Result<(), Failure> {
+        let started = crate::state::generation();
+        let answer = get::<SettingsAnswer>("/api/energy/settings").await?;
+        if !crate::state::is_current(started) || self.answer.try_get_untracked().is_none() { return Ok(()); }
+        let matches = energy::validate_all(sent.clone()).is_ok_and(|expected| expected == answer.settings);
+        self.baseline.set(sent);
+        if !matches {
+            let newer = editable(answer.settings.clone());
+            let (_, conflicts) = energy::merge(&self.baseline.get_untracked(), &self.draft.get_untracked(), &newer, &BTreeSet::new());
+            self.list_conflicts(conflicts);
+            self.newer.set(Some((answer, newer)));
+            return Err(Failure::Api { status: 409, body: crate::state::ErrorBody {
+                code: "settings_conflict".into(), message: "energy settings changed after the save".into(), params: Value::Null,
+            } });
+        }
+        self.answer.set(Some(Ok(answer)));
+        Ok(())
+    }
+
     /// Reads the settings another save stored meanwhile, after a save was refused because of
     /// them, and names the values both changed. The draft stays exactly as it is; `take_over`
     /// carries it over once the user chose for every such value.
@@ -1654,7 +1633,7 @@ impl EnergyForm {
         let started = crate::state::generation();
         let result = get::<SettingsAnswer>("/api/energy/settings").await;
         let Ok(a) = result else { return };
-        if !crate::state::is_current(started) {
+        if !crate::state::is_current(started) || self.answer.try_get_untracked().is_none() {
             return;
         }
         let newer = editable(a.settings.clone());
@@ -1739,7 +1718,7 @@ impl EnergyForm {
     pub fn changed(self) -> Option<EnergySettings> {
         self.shape.track();
         let draft = self.draft.get_untracked();
-        (self.editable() && draft != self.baseline.get_untracked()).then_some(draft)
+        (self.editable() && self.baseline.with(|baseline| &draft != baseline)).then_some(draft)
     }
 
     /// The numbers of the draft that are no numbers, each as a refusal naming its place and the
@@ -1767,17 +1746,8 @@ impl EnergyForm {
         self.answer.with_untracked(|a| a.as_ref().and_then(|a| a.as_ref().ok()).and_then(|a| a.version.clone()))
     }
 
-    /// Drops every change of the draft; after a refused save the newer stored settings show.
-    pub fn cancel(self) {
-        if let Some((answer, newer)) = self.newer.get_untracked() {
-            self.baseline.set(newer);
-            self.answer.set(Some(Ok(answer)));
-        }
-        self.draft.set(self.baseline.get_untracked());
-        self.refused.set(Vec::new());
-        self.forget_newer();
-        forget_typed();
-        self.redraw();
+    pub fn awaiting_conflict_resolution(self) -> bool {
+        self.newer.with_untracked(Option::is_some)
     }
 
     /// Shows the refusals of the service for the energy settings; an empty list removes them.
@@ -1948,18 +1918,19 @@ pub fn EnergyEditor(form: EnergyForm) -> impl IntoView {
         redraw.run(());
     };
 
-    let body = move || match answer.get() {
+    let presentation = Memo::new(move |_| answer.with(|a| a.as_ref().map(|result| result.as_ref()
+        .map(|a| (a.enabled, a.reason.clone(), a.may_configure, a.consumers.clone())).map_err(Clone::clone))));
+    let body = move || match presentation.get() {
         None => view! { <p class="message info" role="status">{t("value.loading")}</p> }.into_any(),
         Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
-        Some(Ok(a)) if !a.enabled => {
-            let reason = a.reason.clone().unwrap_or_default();
+        Some(Ok((false, reason, _, _))) => {
+            let reason = reason.unwrap_or_default();
             view! { <p class="message info" data-energy="inactive" data-reason=reason.clone()>{inactive_text(&reason)}</p> }.into_any()
         }
-        Some(Ok(a)) => {
-            let editable = a.may_configure;
+        Some(Ok((true, _, editable, consumers))) => {
             let read_only = (!editable).then(|| view! { <p class="message info" data-energy="read_only">{t("operating.forbidden")}</p> });
-            let recalculating = a.recalculating.then(|| view! { <p class="message info" data-energy="recalculating">{t("energy.recalculating")}</p> });
-            let consumers = a.consumers.clone();
+            let recalculating = move || answer.with(|a| matches!(a, Some(Ok(a)) if a.recalculating))
+                .then(|| view! { <p class="message info" data-energy="recalculating">{t("energy.recalculating")}</p> });
             let fields = move || {
                 shape.track();
                 let settings = draft.get_untracked();
@@ -1995,10 +1966,5 @@ pub fn EnergyEditor(form: EnergyForm) -> impl IntoView {
     view! {
         <p>{move || t("energy.settings_intro")}</p>
         {body}
-        <p>
-            <a href=url("energy")>{move || t("energy.title")}</a>
-            " · "
-            <a href=url("changes?scope=local")>{move || t("energy.changes")}</a>
-        </p>
     }
 }

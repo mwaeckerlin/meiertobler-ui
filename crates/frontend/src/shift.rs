@@ -1,12 +1,11 @@
-//! The page «Raumtemperatur»: for every circuit in use, the shift of the room setpoint for heating
-//! and for cooling, moved one step down or up at a time and written like every other setting.
+//! Temperature adjustments for building circuits and internally controlled pools.
 
 use crate::changes::LastChange;
 use crate::format::{datapoint_name, is_refused, reading_text, signed_text, unit_name};
 use ui_kit::popover::Popover;
 use crate::state::{ChangesAnswer, DatapointAnswer, Failure, WriteAnswer, get, read, t, tf, units, write};
 use crate::widgets::{ErrorBox, Help, WriteResult, refusal_text, write_feedback_needs_dismissal};
-use catalogue::{Datapoint, Refusal, Unit, UnitKind, shift, validate};
+use catalogue::{Datapoint, Refusal, Unit, shift, validate};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::Value;
@@ -91,6 +90,7 @@ fn ShiftControl(unit: Unit, dp: &'static Datapoint, latest: RwSignal<Option<Chan
     let refused = Memo::new(move |_| matches!(current.get(), Some(Err(failure)) if is_refused(&failure)));
     let known = Memo::new(move |_| reported().is_some());
     let heading = format!("shift-{}-{}", unit.key().replace('/', "-"), dp.id);
+    let mode = Signal::derive(move || t(mode_key(dp.id)));
     let unknown = move || match current.get() {
         None => view! { <p class="loading" data-state="loading">{t("value.loading")}</p> }.into_any(),
         Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
@@ -101,11 +101,16 @@ fn ShiftControl(unit: Unit, dp: &'static Datapoint, latest: RwSignal<Option<Chan
         let heading = heading.clone();
         (!refused.get()).then(|| {
             let group = heading.clone();
+            let id = heading.clone();
+            let caption = Callback::new(move |trigger| view! {
+                <h3 id=id.clone() aria-label=move || mode.get()>
+                    {ui_kit::help::label_with_help(mode, trigger)}
+                </h3>
+            }.into_any());
             view! {
                 <section class="shift" data-unit=unit.key() data-datapoint=dp.id.to_string() aria-labelledby=heading.clone()>
                     <header class="with-help">
-                        <h3 id=heading.clone()>{move || t(mode_key(dp.id))}</h3>
-                        <Help text_key=format!("help.circuit.{}", dp.id) name=Signal::derive(move || datapoint_name(dp)) unit=unit />
+                        <Help text_key=format!("help.circuit.{}", dp.id) name=Signal::derive(move || datapoint_name(dp)) unit=unit caption=Some(caption) />
                         <LastChange unit=unit datapoint=dp.id latest=latest />
                     </header>
                     <Show when=move || known.get() fallback=move || unknown>
@@ -134,6 +139,67 @@ fn ShiftControl(unit: Unit, dp: &'static Datapoint, latest: RwSignal<Option<Chan
                 </section>
             }
         })
+    }
+}
+
+/// SmartGuard can regulate the pool setpoint only on an internally controlled circuit.
+#[component]
+fn PoolTemperature(unit: Unit) -> impl IntoView {
+    let dp = catalogue::Catalogue::embedded().find(unit, 5801).expect("catalogued pool setpoint");
+    let current = RwSignal::new(None::<Result<DatapointAnswer, Failure>>);
+    let has_sensor = RwSignal::new(false);
+    let written = RwSignal::new(0u32);
+    let editing = RwSignal::new(false);
+    let engaged = RwSignal::new(false);
+    let load = move || spawn_local(async move {
+        let sensor = read(unit, 5804).await;
+        // Older installations may expose the setpoint without a sensor-presence datapoint.
+        let usable = match sensor {
+            Ok(answer) => answer.reading.number().is_some_and(|n| n > 0.0),
+            Err(error) if error.code() == "device_not_available" => true,
+            Err(error) => {
+                let _ = has_sensor.try_set(false);
+                let _ = current.try_set(Some(Err(error)));
+                return;
+            }
+        };
+        let _ = has_sensor.try_set(usable);
+        if usable {
+            let answer = read(unit, dp.id).await;
+            let _ = current.try_set(Some(answer));
+        } else {
+            let _ = current.try_set(None);
+        }
+    });
+    load();
+    crate::pages::on_connection_restored(load);
+    let title = Signal::derive(move || datapoint_name(dp));
+    view! {
+        {move || match current.get() {
+            Some(Err(error)) if error.code() != "device_not_available" => Some(view! { <ErrorBox failure=error /> }),
+            _ => None,
+        }}
+        <Show when=move || has_sensor.get() && current.with(number_of).is_some()>
+            <section class="shift-circuit" data-unit=unit.key() data-pool-control="internal">
+                <h2 id=format!("shift-{}", unit.key().replace('/', "-"))>{move || unit_name(unit)}</h2>
+                <section class="shift" data-datapoint=dp.id>
+                    <header class="with-help">
+                        <Help text_key="help.circuit.5801".to_owned() name=title unit=unit
+                            caption=Some(Callback::new(move |trigger| view! {
+                                <h3 aria-label=move || title.get()>
+                                    {ui_kit::help::label_with_help(title, trigger)}
+                                </h3>
+                            }.into_any())) />
+                    </header>
+                    <span>{move || current.with(|answer| answer.as_ref().and_then(|r| r.as_ref().ok()).map(|a| reading_text(dp, &a.reading).0))}</span>
+                    <button type="button" disabled=move || engaged.get() || crate::state::offline_target().is_some()
+                        aria-expanded=move || editing.get().to_string() on:click=move |_| editing.update(|shown| *shown = !*shown)>{move || t("row.edit_tip")}</button>
+                    <Show when=move || editing.get()>
+                        <crate::widgets::Editor unit=unit dp=dp current=current written=written engaged=engaged />
+                    </Show>
+                </section>
+            </section>
+        </Show>
     }
 }
 
@@ -181,18 +247,26 @@ pub fn ShiftPage() -> impl IntoView {
         Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
         Some(Ok(discovery)) => {
             let circuits: Vec<Unit> = discovery.enabled().into_iter()
-                .filter(|u| u.kind() == UnitKind::Circuit && !crate::circuit_preferences::pool_view(*u)).collect();
+                .filter(|u| crate::circuit_preferences::temperature_control(*u)).collect();
             if circuits.is_empty() {
                 return view! { <p class="message info" data-shift="none">{t("shift.no_circuit")}</p> }.into_any();
             }
-            circuits.into_iter().map(|unit| view! { <CircuitShift unit=unit /> }).collect_view().into_any()
+            circuits.into_iter().map(|unit| {
+                if crate::circuit_preferences::is_pool(unit) { view! { <PoolTemperature unit=unit /> }.into_any() }
+                else { view! { <CircuitShift unit=unit /> }.into_any() }
+            }).collect_view().into_any()
         }
     };
+    let title = Signal::derive(|| t("shift.title"));
     view! {
         <section class="shift-page">
             <header class="with-help" data-shift="settle">
-                <h1>{move || t("shift.title")}</h1>
-                <Help text_key="shift.settle".to_owned() name=Signal::derive(|| t("shift.title")) />
+                <Help text_key="shift.settle".to_owned() name=title
+                    caption=Some(Callback::new(move |trigger| view! {
+                        <h1 aria-label=move || title.get()>
+                            {ui_kit::help::label_with_help(title, trigger)}
+                        </h1>
+                    }.into_any())) />
             </header>
             <div class="shift-circuits">{circuits}</div>
         </section>

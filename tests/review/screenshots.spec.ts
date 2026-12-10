@@ -8,6 +8,7 @@ import {
 } from '../e2e/stack'
 import { helpBlocks, helpParts } from '../e2e/help'
 import { captureCompressorCharts } from '../compressor-screenshot.mjs'
+import { withExpandedApp } from '../screenshot-layout.mjs'
 
 // The pages of the review against the fake SmartGuard, in two parts.
 //
@@ -203,9 +204,6 @@ async function withEnd (page: Page, shot: Shot, state: string, fullPage: boolean
   await scrollInner(page, false)
 }
 
-const chartTitled = (page: Page, title: string): Locator =>
-  page.locator('.slot[data-plot]').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
-
 /** temperatures.png, heating-curve.png and compressor.png from the Overview, with the range chosen before restored afterwards. */
 async function readmeOverview (page: Page): Promise<void> {
   await page.locator('.slot[data-card="chart:circuit:1/1"]').screenshot({ path: `${readmeDirectory}/temperatures.png` })
@@ -215,7 +213,7 @@ async function readmeOverview (page: Page): Promise<void> {
   await page.getByRole('button', { name: '7 Tage' }).click()
   await expect(page.locator('.source').filter({ hasText: 'Mittelwerte' })).toBeVisible()
   // the seeded history gives daily bars with a filled area
-  await expect(chartTitled(page, 'Laufstunden pro Tag').locator('path.fill').nth(1)).toBeAttached()
+  await expect(page.locator('[data-card^="chart:hours:"] path.fill').nth(1)).toBeAttached()
   await captureCompressorCharts(page, (targets: Locator[]) => clip(page, targets, `${readmeDirectory}/compressor.png`))
   if (chosen !== '7 Tage') await page.locator('fieldset.range').getByRole('button', { name: chosen, exact: true }).click()
   await expect(page.locator('fieldset.range button[aria-pressed="true"]').first()).toHaveText(chosen)
@@ -310,6 +308,7 @@ async function energyLoaded (page: Page): Promise<void> {
 /** F23: the recorder has readings for the heat pump and the page shows the energy consumed. */
 async function energyReady (page: Page): Promise<void> {
   await expect(page.getByRole('heading', { level: 1, name: 'Energiekosten' })).toBeVisible()
+  await expect(page.locator('.energy-page .period-control').getByRole('button', { name: '30 Tage', exact: true })).toHaveAttribute('aria-pressed', 'true')
   const energy = page.locator('table.energy-costs tr[data-consumer="total"] [data-field="kwh"]')
   // the recorder of the variant samples every 3 s; only time brings the next sample
   await expect(async () => {
@@ -324,7 +323,6 @@ async function energySettingsReady (page: Page): Promise<void> {
   const period = page.locator('fieldset.energy-period[data-period="2026-01-01"]')
   await expect(period).toBeVisible()
   await expect(period.locator('[data-field="period/2026-01-01/component/1/name"] input')).toHaveValue('Energie')
-  await expect(page.locator('form.settings-form .form-actions').getByRole('button', { name: 'Speichern' })).toBeVisible()
 }
 
 /** The switch of the heating element, changed and saved: the confirmation stands at the button. */
@@ -396,8 +394,8 @@ const tariff = {
 const skipped = (process.env.CAPTURE_SKIP ?? '').split(',').map((name) => name.trim()).filter(Boolean)
 const dataViews: View[] = [
   { name: 'temperature', path: '/temperature', ready: temperatureReady },
-  { name: 'energy', path: '/energy', ready: energyReady, readme: async (page) => { await page.screenshot({ path: `${readmeDirectory}/energy.png`, fullPage: true }) } },
-  { name: 'energy-settings', path: '/settings#energy', ready: energySettingsReady, readme: async (page) => { await page.locator('#energy').screenshot({ path: `${readmeDirectory}/energy-settings.png` }) } }
+  { name: 'energy', path: '/energy', ready: energyReady, readme: (page) => withExpandedApp(page, () => page.screenshot({ path: `${readmeDirectory}/energy.png`, fullPage: true })) },
+  { name: 'energy-settings', path: '/settings#energy', ready: energySettingsReady, readme: (page) => withExpandedApp(page, () => page.locator('#energy').screenshot({ path: `${readmeDirectory}/energy-settings.png` })) }
 ].filter((view) => !skipped.includes(view.name))
 
 /** The views of the variant without a recorder variable: the first sign-in made the login stored. */
@@ -606,7 +604,7 @@ const painted = (page: Page): Promise<unknown> => page.evaluate(() => new Promis
  */
 async function headerFrames (page: Page, shot: Shot): Promise<void> {
   const header = page.locator('header.top')
-  await page.evaluate(() => window.scrollTo(0, 0))
+  await page.locator('main').evaluate(main => main.scrollTo(0, 0))
   await painted(page)
   await frame(page, shot, HEADER_STATES[0], false)
   if ((await header.getAttribute('data-layout')) === 'wide') {

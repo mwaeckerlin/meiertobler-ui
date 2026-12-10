@@ -542,6 +542,10 @@ pub fn units() -> Option<Result<Discovery, Failure>> {
     UNITS.with(|u| u.get())
 }
 
+pub(crate) fn track_units() {
+    UNITS.with(|u| u.track());
+}
+
 /// The name configured on the controller for this unit, without copying the discovery response.
 pub fn configured_unit_label(unit: Unit) -> Option<String> {
     UNITS.with(|discovery| discovery.with(|answer| {

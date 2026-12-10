@@ -37,7 +37,7 @@ async function expectInView (page: Page, locator: Locator, what: string): Promis
 /** Top and height of every datapoint row of the page: a table that jumps changes them. */
 const rowBoxes = (page: Page): Promise<number[][]> => page.locator('tr[data-datapoint]').evaluateAll((rows) => rows.map((row) => {
   const box = row.getBoundingClientRect()
-  return [Math.round(box.top + window.scrollY), Math.round(box.height)]
+  return [Math.round(box.top + row.closest('main')!.scrollTop), Math.round(box.height)]
 }))
 
 /** Waits until no transition runs any more, so a computed colour is the one the stylesheet sets. */
@@ -56,7 +56,7 @@ async function overviewDrawn (page: Page): Promise<void> {
 }
 
 /** The pages of the navigation at the level «Standard», in their order; «Anlagenteile» is the button of the group of the unit pages. */
-const TOP_LEVEL = ['Übersicht', 'Raumtemperatur', 'Anlagenteile', 'Energiekosten', 'Änderungen', 'Fehler', 'System']
+const TOP_LEVEL = ['Übersicht', 'Temperaturanpassung', 'Anlagenteile', 'Energiekosten', 'Änderungen', 'Fehler', 'System']
 /** The unit pages in the group «Anlagenteile»: the parts in use of the fake, in the order of the discovery. */
 const UNIT_PAGES = ['SmartGuard 2.0', '50 FBH Haus', '60 Radiatoren', 'Heizpuffer', 'Warmwasser', 'Zirkulation', 'Panasonic']
 
@@ -151,7 +151,7 @@ test('F4 F27 on a phone the navigation is a menu that holds every destination, t
   await expect(button).toHaveText('Menü')
   await expect(button).toHaveAttribute('aria-expanded', 'false')
   await expect(tabs.locator('a').first()).toBeHidden()
-  const status = page.locator('header.top').getByRole('button', { name: 'Zustand der Anlage: Keine Störung gemeldet' })
+  const status = page.locator('header.top').getByRole('button', { name: 'Zustand der Anlage: Keine Störung' })
   await expect(status.locator('.status-ok-symbol svg')).toBeVisible()
   await expect(status.locator('.text')).toBeHidden()
   expect((await boxOf(page.locator('header.top'))).height, 'the header of a phone is compact').toBeLessThan(130)
@@ -247,9 +247,9 @@ test('F5 a refused value is told in the popover and a value the device refuses d
   await expect(other.getByRole('alert')).toContainText('Der SmartGuard hat den Wert abgelehnt (Status 400)')
   // where a row moved, the message names what stands above the table and how high each part is now
   const parts = await page.evaluate(() => ({
-    scrollY: Math.round(window.scrollY),
+    scrollY: Math.round(document.querySelector('main')!.scrollTop),
     header: Math.round(document.querySelector('header.top')?.getBoundingClientRect().height ?? -1),
-    main: Array.from(document.querySelectorAll('main > div > *')).slice(0, 8).map((e) => `${e.tagName.toLowerCase()}${e.className ? `.${e.className}` : ''}:${Math.round(e.getBoundingClientRect().height)}`)
+    main: Array.from(document.querySelectorAll('main > .unit > *')).map((e) => `${e.tagName.toLowerCase()}${e.className ? `.${e.className}` : ''}:${Math.round(e.getBoundingClientRect().height)}`)
   }))
   expect(await rowBoxes(page), `no row moved with the answer of the device; above the table now ${JSON.stringify(parts)}`).toEqual(before)
   await expectInView(page, page.locator('.popover:not([hidden])'), 'the answer of the device')
@@ -275,7 +275,7 @@ for (const width of [1280, 400]) {
     // clickable, but an automatic scroll before the click could centre the whole row.
     await save.evaluate((e) => {
       const bottom = e.getBoundingClientRect().bottom
-      window.scrollBy({ top: bottom - document.documentElement.clientHeight - 2, behavior: 'instant' })
+      e.closest('main')!.scrollBy({ top: bottom - document.documentElement.clientHeight - 2, behavior: 'instant' })
     })
     const edge = await boxOf(save)
     const viewport = await page.evaluate(() => document.documentElement.clientHeight)
@@ -473,6 +473,7 @@ const dictionary = (code: string): Record<string, string> => JSON.parse(readFile
 const helpPages = [
   { path: '/controller', kind: 'controller' },
   { path: '/unit/1/1', kind: 'circuit' },
+  { path: '/unit/1/2', kind: 'circuit' },
   { path: '/unit/2/1', kind: 'heating_buffer' },
   { path: '/unit/3/1', kind: 'hot_water' },
   { path: '/unit/4/1', kind: 'cooling_buffer' },
@@ -483,6 +484,9 @@ const helpPages = [
 test('F3 every datapoint with a help text has an (i) button that opens it in the language of the user, and no other has one', async ({ page }) => {
   const german = dictionary('de')
   const english = dictionary('en')
+  await fake('values', 'POST', { unit: 'controller', id: 2053, value: true })
+  await fake('values', 'POST', { unit: 'controller', id: 2703, value: 1 })
+  await fake('values', 'POST', { unit: '1/2', id: 5804, value: true })
   await loggedIn(page, 'live')
   // the simulator answers 1106 with 416, which takes its row away; here the device offers it
   await chooseLevel(page, 'expert')
@@ -527,7 +531,7 @@ test('F3 every datapoint with a help text has an (i) button that opens it in the
     expect(weight, 'the help text is set in the weight of body text').toBe('400')
   }
   await expectInView(page, page.locator('.popover:not([hidden])'), 'the help text')
-  await page.locator('h1').click()
+  await page.locator('section.unit .device-heading').getByRole('status').click()
   await expect(page.locator('.popover:not([hidden])')).toHaveCount(0)
   await button.focus()
   await page.keyboard.press('Enter')
@@ -568,7 +572,7 @@ test('F3 a link of a help text leads to the setting it names on the same part, a
   await settled(page)
   await page.locator('tr[data-datapoint="1001"] button.help').click()
   const section = page.locator('.popover:not([hidden]) .help-text a[data-page="temperature"]')
-  await expect(section).toHaveText('Raumtemperatur')
+  await expect(section).toHaveText('Temperaturanpassung')
   await expect(section).toHaveAttribute('href', /\/temperature#shift-1-2$/)
   await section.click()
   await expect(page).toHaveURL(/\/temperature#shift-1-2$/)
@@ -600,18 +604,18 @@ test('F3 the help text of a datapoint stays in view on a phone', async ({ page }
   await expectInView(page, panel, 'the help text')
 })
 
-test('F6 F28 F32 on a phone the cards stand in one column, and a value card sets its name left and its value right in one row', async ({ page }) => {
+test('F6 F28 F32 on a phone the cards stand in one column and the reading fits below its heading', async ({ page }) => {
   await page.setViewportSize({ width: 400, height: 900 })
   await loggedIn(page, 'live')
   await overviewDrawn(page)
   await expect(page.locator('section.board .board-cards')).toHaveAttribute('data-row', 'dashboard')
   // every card of every row takes the whole width of its row: one column
-  const rows = await page.locator('section.board .board-cards').evaluateAll((all) => all.map((row) => {
+  const rows = await page.locator('section.board .board-cards > .plot-grid').evaluateAll((all) => all.map((row) => {
     const style = getComputedStyle(row)
     const paddingLeft = parseFloat(style.paddingLeft)
     const left = row.getBoundingClientRect().left + row.clientLeft + paddingLeft
     return {
-      row: row.getAttribute('data-row'),
+      row: row.getAttribute('data-card-group'),
       width: row.clientWidth - paddingLeft - parseFloat(style.paddingRight),
       slots: Array.from(row.querySelectorAll(':scope > .slot')).map((slot) => {
         const bounds = slot.getBoundingClientRect()
@@ -619,38 +623,32 @@ test('F6 F28 F32 on a phone the cards stand in one column, and a value card sets
       })
     }
   }))
-  expect(rows.length).toBe(1)
+  expect(rows.map(group => group.row)).toEqual(['values', 'history'])
+  expect(rows.every(group => group.slots.length > 0)).toBe(true)
   for (const row of rows) {
     for (const slot of row.slots) {
       expect(Math.abs(slot.left), `${slot.key} starts at the start of the row ${row.row}`).toBeLessThanOrEqual(1)
       expect(Math.abs(slot.width - row.width), `${slot.key} spans the row ${row.row}`).toBeLessThanOrEqual(1)
     }
   }
-  // the value cards: the name left and the value right on one line, the value in the size of a heading
-  const heading = await page.evaluate(() => {
-    const probe = document.createElement('div')
-    probe.style.fontSize = 'var(--size-heading)'
-    document.body.append(probe)
-    const size = getComputedStyle(probe).fontSize
-    probe.remove()
-    return size
-  })
-  expect(heading, 'the size of a heading of the stylesheet').toBe('20px')
   for (const key of ['outdoor', 'hot_water', 'cost']) {
-    const figure = card(page, key).locator('.card.figure')
-    const name = await boxOf(figure.locator('header h3'))
-    const value = await boxOf(figure.locator('p.value'))
-    expect(name.x + name.width, `the name of ${key} ends before its value`).toBeLessThanOrEqual(value.x + 0.5)
-    expect(value.y < name.y + name.height && name.y < value.y + value.height, `the name and the value of ${key} share one line`).toBe(true)
-    const cardBox = await boxOf(figure)
-    const grip = await boxOf(card(page, key).locator('[data-chart-grip]'))
-    expect(value.x + value.width, `the value of ${key} fits beside its handle`).toBeLessThanOrEqual(grip.x + 1)
+    const tile = card(page, key)
+    const reading = tile.locator('.reading-feature > .value')
+    const name = await boxOf(tile.getByRole('heading', { level: 3 }))
+    const value = await boxOf(reading)
+    expect(name.y + name.height, `the reading of ${key} has its own content area below the heading`).toBeLessThanOrEqual(value.y + 1)
+    const cardBox = await boxOf(tile)
+    const menu = await boxOf(tile.locator('[data-chart-menu]'))
+    const grip = await boxOf(tile.locator('[data-chart-grip]'))
+    expect(value.x + value.width).toBeLessThanOrEqual(cardBox.x + cardBox.width)
+    expect(value.x).toBeGreaterThanOrEqual(cardBox.x)
+    expect(menu.x + menu.width).toBeLessThanOrEqual(grip.x + 1)
     expect(grip.x + grip.width).toBeLessThanOrEqual(cardBox.x + cardBox.width)
-    expect(await figure.locator('p.value').evaluate((e) => getComputedStyle(e).fontSize), `the value of ${key}`).toBe(heading)
+    expect(await reading.evaluate(e => parseFloat(getComputedStyle(e).fontSize))).toBeGreaterThan(await tile.locator('h3').evaluate(e => parseFloat(getComputedStyle(e).fontSize)))
   }
   expect(await clippedFindings(page, 'section.board')).toEqual([])
   // the rows stand on the screen in the order of the document
-  const tops = await page.locator('.plot-grid > .slot').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top + window.scrollY))
+  const tops = await page.locator('.plot-grid > .slot').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top))
   expect(tops, 'the document has the order of the screen').toEqual([...tops].sort((a, b) => a - b))
 })
 

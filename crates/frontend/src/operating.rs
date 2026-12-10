@@ -185,48 +185,50 @@ fn input_id(name: &str) -> String {
 #[component]
 fn FieldRow(
     field: OperatingField,
+    operating: RwSignal<Option<Result<OperatingAnswer, Failure>>>,
     editable: bool,
     drafts: RwSignal<BTreeMap<String, Draft>>,
     errors: RwSignal<BTreeMap<String, Failure>>,
 ) -> impl IntoView {
     let name = StoredValue::new(field.name.clone());
     let draft = move || drafts.with(|d| d.get(&name.get_value()).cloned().unwrap_or_default());
-    let from_dialog = field.source == "dialog";
+    let initial = field.clone();
+    let applied = Memo::new(move |_| operating.with(|a| a.as_ref().and_then(|a| a.as_ref().ok())
+        .and_then(|a| a.fields.iter().find(|f| f.name == initial.name)).cloned().unwrap_or_else(|| initial.clone())));
+    let from_dialog = move || applied.with(|f| f.source == "dialog");
     let fallback = field.fallback();
     // a reset lets the variable apply, or the default where no variable is set
     let reset_label = t(if field.variable.is_some() { "operating.reset" } else { "operating.reset_default" });
     // beside a value of the dialog, the value that applies after a reset
-    let fallback_note = from_dialog.then(|| match &field.variable {
+    let fallback_note = move || from_dialog().then(|| match &applied.get().variable {
         Some(variable) => format!(" · {}", tf("operating.variable_is", &[("value", shown(variable))])),
-        None => format!(" · {}", tf("operating.default_is", &[("value", shown(&field.default))])),
+        None => format!(" · {}", tf("operating.default_is", &[("value", shown(&applied.get().default))])),
     });
-    let source = t(&format!("operating.source_{}", field.source));
+    let source = move || t(&format!("operating.source_{}", applied.get().source));
     let pending = tf("operating.reset_pending", &[("value", shown(&fallback))]);
     // an empty field means no limit where the setting allows it; elsewhere the hint is the value in effect
-    let placeholder = if field.empty_is_unlimited() { t("operating.unlimited") } else { shown(&field.value) };
+    let placeholder = move || applied.with(|f| if f.empty_is_unlimited() { t("operating.unlimited") } else { shown(&f.value) });
     let label_key = format!("operating.{}", field.name);
     let label = Signal::derive(move || t(&label_key));
     let help_key = format!("help.operating.{}", field.name);
-    let changed = {
-        let field = field.clone();
-        move || drafts.with(|d| operating_changes(std::slice::from_ref(&field), d).contains_key(&field.name))
-    };
+    let changed = move || applied.with(|field| drafts.with(|d| operating_changes(std::slice::from_ref(field), d).contains_key(&field.name)));
     let invalid = move || errors.with(|e| e.contains_key(&name.get_value()));
     let edit = move |text: String| drafts.update(|d| *d.entry(name.get_value()).or_default() = Draft { text, reset: false });
     let reset = move |_: leptos::ev::MouseEvent| drafts.update(|d| *d.entry(name.get_value()).or_default() = Draft { text: fallback.clone(), reset: true });
     let variable = field.name.clone();
     // the reset, the source with the variable, and a refusal follow the field in its column
     let after = move || {
-        let reset_button = (editable && from_dialog).then(|| {
+        let (reset, reset_label) = (reset.clone(), reset_label.clone());
+        let reset_button = move || (editable && from_dialog()).then(|| {
             let (reset, reset_label) = (reset.clone(), reset_label.clone());
             view! { <button type="button" class="reset" disabled=move || draft().reset on:click=reset>{reset_label}</button> }
         });
-        let (pending, source) = (pending.clone(), source.clone());
+        let pending = pending.clone();
         view! {
             {reset_button}
             <p class="source note">
-                <span data-field="source">{move || if draft().reset { pending.clone() } else { source.clone() }}</span>
-                {fallback_note.clone()}
+                <span data-field="source">{move || if draft().reset { pending.clone() } else { source() }}</span>
+                {fallback_note}
                 " · "
                 <code>{variable.clone()}</code>
             </p>
@@ -235,13 +237,14 @@ fn FieldRow(
     };
     // the children of `FormRow` are a closure that owns its values
     let (id, input_name) = (input_id(&field.name), field.name.clone());
+    let help = Callback::new(move |caption| view! { <Help text_key=help_key.clone() name=label caption=Some(caption) /> }.into_any());
     view! {
-        <div class="operating-field" data-setting=field.name.clone() data-source=field.source.clone() data-changed=move || changed().to_string()>
-            <FormRow label=label control=id.clone() help=move || view! { <Help text_key=help_key.clone() name=label /> } after=after>
+        <div class="operating-field" data-setting=field.name.clone() data-source=move || applied.get().source data-changed=move || changed().to_string()>
+            <FormRow label=label control=id.clone() help=Some(help) after=after>
                 <input
                     id=id.clone()
                     name=input_name.clone()
-                    placeholder=placeholder.clone()
+                    placeholder=placeholder
                     disabled=!editable
                     aria-invalid=move || invalid().then_some("true")
                     prop:value=move || draft().text
@@ -308,6 +311,7 @@ fn mark_invalid(ids: &[String], marked: StoredValue<Vec<String>>) {
 #[component]
 pub fn OperatingPage() -> impl IntoView {
     let operating = RwSignal::new(None::<Result<OperatingAnswer, Failure>>);
+    let initial_operating = RwSignal::new(None::<Result<OperatingAnswer, Failure>>);
     let drafts = RwSignal::new(BTreeMap::<String, Draft>::new());
     let errors = RwSignal::new(BTreeMap::<String, Failure>::new());
     let energy = EnergyForm::load();
@@ -328,6 +332,7 @@ pub fn OperatingPage() -> impl IntoView {
         if let Ok(a) = &result {
             let _ = drafts.try_set(drafts_of(&a.fields));
         }
+        let _ = initial_operating.try_set(Some(result.clone()));
         let _ = operating.try_set(Some(result));
     };
     spawn_local(load_operating());
@@ -347,14 +352,6 @@ pub fn OperatingPage() -> impl IntoView {
         errors.set(BTreeMap::new());
         energy.refuse(Vec::new());
         mark_invalid(&[], marked);
-    };
-    let cancel = move |_| {
-        clear_refusals();
-        saved.set(false);
-        if let Some(Ok(a)) = operating.get_untracked() {
-            drafts.set(drafts_of(&a.fields));
-        }
-        energy.cancel();
     };
     // the refusals of a save, each at the control it names
     let refused = move |f: Failure| {
@@ -396,9 +393,10 @@ pub fn OperatingPage() -> impl IntoView {
     energy.on_unreadable(refuse_unreadable);
     // the draft carried over to the newer energy settings: the refusal of the save no longer applies
     energy.on_applied(Callback::new(move |_: ()| clear_refusals()));
-    let save = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
-        if busy.get_untracked() || crate::state::offline_target() == Some(crate::state::OfflineTarget::Backend) {
+    let retry = Trigger::new();
+    let save = move || {
+        if busy.try_get_untracked() != Some(false) || !dirty() || energy.awaiting_conflict_resolution()
+            || crate::state::offline_target() == Some(crate::state::OfflineTarget::Backend) {
             return;
         }
         clear_refusals();
@@ -412,10 +410,13 @@ pub fn OperatingPage() -> impl IntoView {
         }
         let mut body = Map::new();
         let changes = operating_draft();
+        let sent_drafts = drafts.get_untracked();
+        let revision = edits.get_untracked();
         if !changes.is_empty() {
             body.insert("operating".into(), json!(changes));
         }
-        if let Some(settings) = energy.changed() {
+        let sent_energy = energy.changed();
+        if let Some(settings) = sent_energy.as_ref() {
             body.insert("energy".into(), serde_json::to_value(&settings).unwrap_or(Value::Null));
             if let Some(version) = energy.version() {
                 body.insert("energy_version".into(), Value::String(version));
@@ -424,24 +425,41 @@ pub fn OperatingPage() -> impl IntoView {
         if body.is_empty() { return; }
         busy.set(true);
         let started = generation();
-        let changed_tariff = body.contains_key("energy");
         spawn_local(async move {
+            let finish = || {
+                let _ = busy.try_set(false);
+                if edits.try_get_untracked().is_some_and(|now| now != revision) { retry.notify(); }
+            };
             let result = post::<Value>("/api/settings", &Value::Object(body)).await;
-            if !is_current(started) {
+            if !is_current(started) || busy.try_get_untracked().is_none() {
                 let _ = busy.try_set(false);
                 return;
             }
             match result {
                 Ok(_) => {
-                    // the form stays closed until it shows what the service stored
-                    load_operating().await;
-                    // the charts follow a changed threshold at once, without a new sign-in
-                    if let Some(kelvin) = operating.try_get_untracked().flatten().and_then(Result::ok).as_ref().and_then(together_threshold) {
-                        crate::userview::set_together_k(kelvin);
+                    if !changes.is_empty() {
+                        match get::<OperatingAnswer>("/api/operating").await {
+                            Ok(answer) if is_current(started) && busy.try_get_untracked().is_some() => {
+                                if let Some(kelvin) = together_threshold(&answer) { crate::userview::set_together_k(kelvin); }
+                                let accepted = drafts_of(&answer.fields);
+                                drafts.update(|current| {
+                                    for (name, new) in accepted {
+                                        if current.get(&name) == sent_drafts.get(&name) && current.get(&name) != Some(&new) { current.insert(name, new); }
+                                    }
+                                });
+                                operating.set(Some(Ok(answer)));
+                            }
+                            Err(error) => { let _ = failure.try_set(Some(error)); finish(); return; }
+                            _ => return,
+                        }
                     }
-                    energy.refresh().await;
-                    if changed_tariff {
-                        crate::status::refresh().await;
+                    if let Some(sent) = sent_energy {
+                        if let Err(error) = energy.acknowledge(sent).await {
+                            let _ = failure.try_set(Some(error));
+                            finish();
+                            return;
+                        }
+                        spawn_local(crate::status::refresh());
                     }
                     let _ = saved.try_set(true);
                 }
@@ -451,14 +469,15 @@ pub fn OperatingPage() -> impl IntoView {
                     if f.code() == "settings_conflict" {
                         energy.rebase().await;
                     }
-                    refused(f)
+                    if f.code() == "settings_conflict" || edits.get_untracked() == revision { refused(f); }
                 }
             }
-            let _ = busy.try_set(false);
+            finish();
         });
     };
+    Effect::new(move |_| { retry.track(); untrack(save); });
 
-    let body = move || match operating.get() {
+    let body = move || match initial_operating.get() {
         None => view! { <p class="message info" role="status">{t("value.loading")}</p> }.into_any(),
         Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
         Some(Ok(a)) => {
@@ -478,7 +497,7 @@ pub fn OperatingPage() -> impl IntoView {
                             <section class="operating-group" aria-labelledby=heading.clone()>
                                 <h2 id=heading.clone()>{t(key)}</h2>
                                 <div class="operating-fields">
-                                    {members.into_iter().map(|field| view! { <FieldRow field=field editable=editable drafts=drafts errors=errors /> }).collect_view()}
+                                    {members.into_iter().map(|field| view! { <FieldRow field=field operating=operating editable=editable drafts=drafts errors=errors /> }).collect_view()}
                                 </div>
                             </section>
                         }
@@ -518,10 +537,19 @@ pub fn OperatingPage() -> impl IntoView {
     };
     let beginner = move || level() == Level::Beginner;
     let full = move || !beginner() || requested();
-    let bump = move || edits.update(|n| *n += 1);
+    let timer = StoredValue::new_local(None::<TimeoutHandle>);
+    let clear_timer = move || {
+        if let Some(Some(handle)) = timer.try_get_value() { handle.clear(); }
+        let _ = timer.try_set_value(None);
+    };
+    on_cleanup(clear_timer);
     let edited = move || {
-        saved.set(false);
-        bump();
+        edits.update(|n| *n += 1);
+        clear_timer();
+        if dirty() {
+            saved.set(false);
+            timer.set_value(set_timeout_with_handle(save, std::time::Duration::from_millis(700)).ok());
+        }
     };
     view! {
         <section class="operating-page">
@@ -534,28 +562,29 @@ pub fn OperatingPage() -> impl IntoView {
                 </p>
             </Show>
             <Show when=full>
-                <form class="settings-form" novalidate=true on:submit=save
-                    on:input=move |_| edited() on:change=move |_| edited() on:click=move |_| bump()>
-                    <fieldset class="settings-draft" disabled=move || busy.get() || crate::state::offline_target() == Some(crate::state::OfflineTarget::Backend)>
-                        {body}
-                        // the removal of the stored login is an action of its own, outside the draft
-                        {move || operating_loaded.get().then(|| view! { <RecorderLoginPanel may_configure=may_configure.get() /> })}
+                <form class="settings-form" novalidate=true on:submit=move |ev| { ev.prevent_default(); clear_timer(); save(); }
+                    on:input=move |_| edited() on:change=move |_| edited() on:click=move |_| edited()
+                    on:focusout=move |ev| {
+                        let inside = ev.related_target().and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+                            .is_some_and(|element| element.closest(".settings-form").ok().flatten().is_some());
+                        if !inside { clear_timer(); save(); }
+                    }>
+                    <fieldset class="settings-draft" disabled=move || crate::state::offline_target() == Some(crate::state::OfflineTarget::Backend)>
+                        <div class="service-settings">
+                            {body}
+                            {move || operating_loaded.get().then(|| view! { <RecorderLoginPanel may_configure=may_configure.get() /> })}
+                        </div>
                         // the energy costs stay with the dialog off (SETTINGS_DIALOG=false)
                         <section class="energy-settings-group" id=ENERGY_GROUP aria-labelledby=ENERGY_HEADING>
                             <h2 id=ENERGY_HEADING tabindex="-1">{move || t("energy.settings_title")}</h2>
                             <EnergyEditor form=energy />
                         </section>
-                </fieldset>
-                <div class="form-actions" data-state=move || if dirty() { "unsaved" } else if saved.get() { "saved" } else { "clean" }>
-                    <p class="form-state" role="status">
+                    </fieldset>
+                    <p class="form-state" role="status" data-state=move || if dirty() { "unsaved" } else if saved.get() { "saved" } else { "clean" }>
                         {move || if dirty() { t("operating.unsaved") } else if saved.get() { t("operating.saved") } else { String::new() }}
                     </p>
-                    <button type="submit" class="primary" disabled=move || busy.get() || !dirty() || crate::state::offline_target() == Some(crate::state::OfflineTarget::Backend)>{move || t("operating.save")}</button>
-                    <button type="button" disabled=move || busy.get() || !dirty() on:click=cancel>{move || t("operating.cancel")}</button>
-                </div>
-                {move || failure.get().map(|f| view! { <ErrorBox failure=f write_failure=true /> })}
+                    {move || failure.get().map(|f| view! { <ErrorBox failure=f write_failure=true /> })}
                 </form>
-                <p><a href=url("changes?scope=local")>{move || t("operating.changes")}</a></p>
             </Show>
         </section>
     }

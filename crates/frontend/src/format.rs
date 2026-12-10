@@ -11,6 +11,7 @@ pub use ui_kit::format::{age_text, date_time, day_label, local_day, now_seconds,
 pub fn decimals(unit: Option<&str>, value: f64) -> usize {
     match unit {
         Some("°C") | Some("K") => 1,
+        Some("CHF") => 2,
         _ if value.fract() == 0.0 => 0,
         _ => 2,
     }
@@ -53,7 +54,7 @@ pub fn signed_text(dp: &Datapoint, value: f64) -> String {
 }
 
 pub fn datapoint_name(dp: &Datapoint) -> String {
-    i18n::datapoint(lang(), &dp.name)
+    label_separators(&i18n::datapoint(lang(), &dp.name))
 }
 
 pub fn option_label(dp: &Datapoint, value: i64) -> String {
@@ -300,7 +301,32 @@ pub fn unit_designation(unit: Unit, name: &str) -> Option<String> {
 }
 
 pub fn unit_name(unit: Unit) -> String {
-    display_name(unit, &technical_unit_name(unit), crate::circuit_preferences::name(unit).as_deref(), crate::state::configured_unit_label(unit).as_deref())
+    label_separators(&display_name(unit, &technical_unit_name(unit), crate::circuit_preferences::name(unit).as_deref(), crate::state::configured_unit_label(unit).as_deref()))
+}
+
+pub(crate) fn label_separators(label: &str) -> String {
+    label.replace(" — ", " · ").replace(" – ", " · ").replace(" - ", " · ")
+}
+
+/// Resolve device names carried in titles saved before a global rename.
+pub(crate) fn dashboard_title(title: String) -> String {
+    let mut aliases = std::collections::BTreeMap::new();
+    if let Some(Ok(discovery)) = crate::state::units() {
+        for unit in std::iter::once(Unit::Controller).chain(discovery.enabled()) {
+            if crate::circuit_preferences::name(unit).is_none() { continue; }
+            let name = unit_name(unit);
+            for former in [Some(default_unit_name(unit)), crate::state::configured_unit_label(unit)].into_iter().flatten() {
+                let former = label_separators(&former);
+                if former == name || former.is_empty() { continue; }
+                aliases.entry(former).and_modify(|value: &mut Option<String>| {
+                    if value.as_ref() != Some(&name) { *value = None; }
+                }).or_insert_with(|| Some(name.clone()));
+            }
+        }
+    }
+    label_separators(&title).split(" · ").map(|part| {
+        aliases.get(part).and_then(Option::as_deref).unwrap_or(part)
+    }).collect::<Vec<_>>().join(" · ")
 }
 
 pub fn default_unit_name(unit: Unit) -> String {

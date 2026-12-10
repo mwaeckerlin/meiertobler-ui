@@ -379,8 +379,9 @@ impl DiscoveryUse {
 }
 
 async fn unit_state(state: &AppState, credentials: &Credentials, serial: u64, unit: Unit, usage: DiscoveryUse) -> Result<UnitState, DeviceError> {
-    let (config, error) = match state.device.get(credentials, &unit.config_path(serial)).await {
-        Ok(raw) => (Some(parse_config(raw)), None),
+    let capture_label = !matches!(usage, DiscoveryUse::Export);
+    let (config, error) = match read_config(state, credentials, serial, unit, false, capture_label).await {
+        Ok(observation) => (Some(parse_config(observation.value)), None),
         Err(e) if usage.aborts(&e) => return Err(e),
         Err(e) => (None, Some(ErrorBody::from(ApiError::device(e)))),
     };
@@ -676,6 +677,7 @@ async fn units(State(state): State<Shared>, headers: HeaderMap) -> Result<Device
     let generation = state.device.discovery_generation().await;
     let observation = match discover_with(&state, &active.credentials, active.serial, DiscoveryUse::Display).await {
         Ok(discovery) => {
+            check_installation(&state, &active)?;
             let observation = Observed { value: json!(&discovery), at: unix_now(), failure: None };
             if discovery.cacheable() {
                 state.device.remember_discovery(&active.credentials, active.serial, generation, observation.clone()).await;
@@ -705,8 +707,23 @@ fn known_unit(unit: Unit) -> Result<Unit, ApiError> {
 async fn config_of(state: Shared, headers: HeaderMap, unit: Unit) -> Result<DeviceReply<UnitConfig>, ApiError> {
     let unit = known_unit(unit)?;
     let active = session(&state, &headers)?;
-    let observation = state.device.read(&active.credentials, &unit.config_path(active.serial), true).await.map_err(|e| in_session(&state, &active, e))?;
+    let observation = read_config(&state, &active.credentials, active.serial, unit, true, true).await
+        .map_err(|e| in_session(&state, &active, e))?;
+    check_installation(&state, &active)?;
     Ok(device_reply(&observation, parse_config(observation.value.clone())))
+}
+
+async fn read_config(
+    state: &AppState, credentials: &Credentials, serial: u64, unit: Unit, allow_cache: bool, capture_label: bool,
+) -> Result<Observed, DeviceError> {
+    let path = unit.config_path(serial);
+    state.device.read_and_observe(credentials, &path, allow_cache, |raw| {
+        if capture_label && unit.kind() == catalogue::UnitKind::Circuit
+            && state.device.serial() == Some(serial) && let Some(store) = &state.store {
+            let config = parse_config(raw.clone());
+            store.note_energy_label(unit, config.label.as_deref());
+        }
+    }).await
 }
 
 async fn controller_config(State(state): State<Shared>, headers: HeaderMap) -> Result<DeviceReply<UnitConfig>, ApiError> {
@@ -744,6 +761,34 @@ async fn read_datapoint(state: Shared, headers: HeaderMap, unit: Unit, id: u32) 
     state.note_read(unit, id, failure.as_ref());
     let raw = observation.value["value"].clone();
     Ok(device_reply(&observation, DatapointAnswer { unit: unit.key(), id, reading: interpret(dp, &raw), raw }))
+}
+
+/// The inactive datapoints known from the recording round and subsequent interactive reads.
+async fn inactive_datapoints(State(state): State<Shared>, headers: HeaderMap) -> Result<Json<BTreeMap<String, i64>>, ApiError> {
+    session(&state, &headers)?;
+    use crate::metrics::{DeviceView, Observation};
+    let snapshot = state.monitor.snapshot();
+    let mut inactive = BTreeMap::new();
+    let observed = match &snapshot.device { Some(DeviceView::Read(series)) => Some(series), _ => None };
+    if let Some(series) = observed {
+        for (key, value) in series {
+            if matches!(value, Observation::Missing | Observation::Unavailable)
+                || matches!(value, Observation::Value(number) if *number == 0.0 && (
+                    (key.unit == Unit::Controller && matches!(key.id, 2053 | 2703))
+                    || (key.unit.kind() == catalogue::UnitKind::Circuit && key.id == 5804))) {
+                inactive.insert(key.key(), snapshot.last_poll.unwrap_or_default());
+            }
+        }
+    }
+    for ((unit, id), problem) in state.problems.lock().expect("problems lock").iter() {
+        if problem["code"] != "device_not_available" { continue }
+        let at = problem["at"].as_i64().unwrap_or_default();
+        let key = format!("{unit}/{id}");
+        let newer_round = snapshot.last_poll.is_some_and(|poll| poll > at)
+            && Series::parse(&key).is_some_and(|series| observed.is_some_and(|items| items.contains_key(&series)));
+        if !newer_round { inactive.insert(key, at); }
+    }
+    Ok(Json(inactive))
 }
 
 /// The datapoints the device did not answer at their last read, with the reason.
@@ -923,6 +968,7 @@ struct HistoryQuery {
     to: i64,
     #[serde(default)]
     whole_intervals: bool,
+    state_cursor: Option<i64>,
 }
 
 async fn history(State(state): State<Shared>, headers: HeaderMap, Query(query): Query<HistoryQuery>) -> Result<Json<Value>, ApiError> {
@@ -931,7 +977,8 @@ async fn history(State(state): State<Shared>, headers: HeaderMap, Query(query): 
     if query.from > query.to || query.from < 0 || query.to > now.saturating_add(86400) {
         return Err(ApiError::bad_request("from and to must be seconds since 1970, from not after to, to not after tomorrow"));
     }
-    let keys: Vec<String> = query.series.split(',').filter(|k| !k.is_empty()).map(str::to_owned).collect();
+    let distinct: std::collections::BTreeSet<_> = query.series.split(',').filter(|k| !k.is_empty()).collect();
+    let keys: Vec<String> = distinct.into_iter().map(str::to_owned).collect();
     if keys.is_empty() || keys.len() > 200 {
         return Err(ApiError::bad_request("name between 1 and 200 series"));
     }
@@ -941,19 +988,32 @@ async fn history(State(state): State<Shared>, headers: HeaderMap, Query(query): 
             return Err(ApiError::unknown_datapoint(&series.unit.key(), series.id));
         }
     }
+    if let Some(cursor) = query.state_cursor {
+        let single_circuit = keys.len() == 1 && Series::parse(&keys[0]).is_some_and(|series|
+            series.unit.kind() == catalogue::UnitKind::Circuit && series.id == catalogue::graphs::CIRCUIT_STATE && series.key() == keys[0]);
+        if !query.whole_intervals || !single_circuit || !(query.from..query.to).contains(&cursor) {
+            return Err(ApiError::bad_request("state_cursor requires one circuit's operating states and a timestamp inside the selected interval"));
+        }
+    }
     let Some(store) = &state.store else {
         let mut answer = json!({ "active": false, "resolution": "raw", "explicit_gaps": true, "series": {} });
         if query.whole_intervals { answer["incomplete"] = json!(keys); }
         return Ok(Json(answer));
     };
     let operating = state.operating();
-    let history = store
-        .history_in_window(&keys, query.from, query.to, now, operating.raw_retention, operating.history_max_points, &operating.timing(), query.whole_intervals)
-        .await
-        .map_err(|e| ApiError::internal(e.to_string()))?;
+    let timing = operating.timing();
+    let (history, next) = if let Some(cursor) = query.state_cursor {
+        store.circuit_history_page(&keys[0], cursor, query.to, now, operating.history_max_points, &timing).await
+    } else {
+        store.history_in_window(&keys, query.from, query.to, now, operating.raw_retention, operating.history_max_points, &timing, query.whole_intervals)
+            .await.map(|history| (history, None))
+    }.map_err(|e| ApiError::internal(e.to_string()))?;
     let mut answer = json!({ "active": true, "resolution": history.resolution, "explicit_gaps": true, "series": history.series });
     if query.whole_intervals {
         answer["incomplete"] = json!(history.incomplete);
+    }
+    if let Some(timestamp) = next {
+        answer["next"] = json!(timestamp);
     }
     Ok(Json(answer))
 }
@@ -1184,6 +1244,7 @@ pub fn router(state: Shared) -> Router {
         .route("/device/identity", get(identity))
         .route("/device/versions", get(versions))
         .route("/units", get(units))
+        .route("/units/inactive", get(inactive_datapoints))
         .route("/units/controller/config", get(controller_config))
         .route("/units/{subsystem}/{instance}/config", get(unit_config))
         .route("/units/controller/datapoints/{id}", get(controller_read).post(controller_write))

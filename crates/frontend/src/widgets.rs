@@ -31,6 +31,7 @@ pub fn kit_level(level: catalogue::levels::Level) -> Level {
 pub fn needed_level(unit: Unit, dp: &Datapoint) -> Option<Level> {
     if unit.kind() == catalogue::UnitKind::Circuit && crate::circuit_preferences::role(unit) == ui_kit::view::CircuitRole::Pool {
         match dp.id {
+            5801 if crate::circuit_preferences::pool_control(unit) == catalogue::circuit_label::PoolControl::External => return None,
             5801 => return Some(Level::Beginner),
             5802 | 5803 => return Some(Level::Standard),
             _ => {}
@@ -382,7 +383,15 @@ fn StaleReading(dp: &'static Datapoint, answer: DatapointAnswer, at: f64, failur
 fn help_key(unit: Unit, dp: &Datapoint) -> Option<String> {
     if unit.kind() == UnitKind::Circuit && crate::circuit_preferences::role(unit) == ui_kit::view::CircuitRole::Pool {
         match dp.id {
-            1001 => return Some("help.pool_flow".to_owned()),
+            1001 => {
+                use catalogue::circuit_label::PoolControl;
+                let key = match crate::circuit_preferences::pool_control(unit) {
+                    PoolControl::Internal => "help.pool_flow_internal",
+                    PoolControl::External => "help.pool_flow_external",
+                    PoolControl::Auto => "help.pool_flow",
+                };
+                return Some(key.to_owned());
+            }
             1002 => return Some("help.pool_return".to_owned()),
             _ => {}
         }
@@ -465,15 +474,20 @@ pub struct Links {
 
 impl ui_kit::help::HelpLinks for Links {
     fn link(&self, kind: &str, value: &str, close: Callback<()>) -> Option<AnyView> {
-        // following a link closes the help; on the page it leads to, its target comes into view at
-        // once, elsewhere the page reveals it on arrival (the part of the address after `#`)
+        // Route changes reveal the target through the destination page's hash effect. Reopen it
+        // explicitly when the address already points to it.
         let follow = move |page: String, target: Option<String>| {
             move |ev: leptos::ev::MouseEvent| {
+                if ev.ctrl_key() || ev.meta_key() || ev.shift_key() || ev.alt_key() {
+                    return;
+                }
                 close.run(());
-                let here = web_sys::window().and_then(|w| w.location().pathname().ok()).is_some_and(|p| p.trim_end_matches('/') == page.trim_end_matches('/'));
-                if let (true, Some(target)) = (here, target.clone()) {
-                    ev.prevent_default();
-                    reveal(target);
+                let (Some(window), Some(target)) = (web_sys::window(), target.as_ref()) else { return };
+                let location = window.location();
+                if location.pathname().is_ok_and(|p| p.trim_end_matches('/') == page.trim_end_matches('/'))
+                    && location.hash().is_ok_and(|hash| hash.trim_start_matches('#') == target)
+                {
+                    reveal(target.clone());
                 }
             }
         };
@@ -518,9 +532,15 @@ fn datapoint_number(value: &str) -> Option<u32> {
 /// language of the user; `unit` is the part whose datapoints the links of the text name. At the
 /// level «Einsteiger» the help shows its first paragraph and «Mehr dazu». The help of a writable
 /// datapoint `dp` says how it is changed and from which level; at «Profi» it also names its
-/// number, its page in the manufacturer document and its type.
+/// number and type.
 #[component]
-pub fn Help(text_key: String, name: Signal<String>, #[prop(optional)] unit: Option<Unit>, #[prop(optional)] dp: Option<&'static Datapoint>) -> impl IntoView {
+pub fn Help(
+    text_key: String,
+    name: Signal<String>,
+    #[prop(optional)] unit: Option<Unit>,
+    #[prop(optional)] dp: Option<&'static Datapoint>,
+    #[prop(optional_no_strip)] caption: Option<ui_kit::help::HelpCaption>,
+) -> impl IntoView {
     let text = Signal::derive(move || t(&text_key));
     let brief = Signal::derive(move || level() == Level::Beginner);
     let needed = unit.zip(dp).and_then(|(unit, dp)| needed_level(unit, dp));
@@ -531,13 +551,13 @@ pub fn Help(text_key: String, name: Signal<String>, #[prop(optional)] unit: Opti
         let operator = unit.zip(dp).filter(|(unit, point)| *unit == Unit::Controller && [2052, 2053].contains(&point.id))
             .and_then(|_| crate::status::operator_notice());
         let expert = match (level(), dp) {
-            (Level::Expert, Some(dp)) => Some(tf("help.expert_facts", &[("id", dp.id.to_string()), ("page", dp.page.to_string()), ("type", format!("{:?}", dp.data_type))])),
+            (Level::Expert, Some(dp)) => Some(tf("help.expert_facts", &[("id", dp.id.to_string()), ("type", format!("{:?}", dp.data_type))])),
             _ => None,
         };
         change.into_iter().chain(register).chain(expert).chain(operator).collect::<Vec<_>>()
     });
     let links: Arc<dyn ui_kit::help::HelpLinks> = Arc::new(Links { unit });
-    view! { <ui_kit::help::Help name=name text=text links=links brief=brief facts=facts /> }
+    view! { <ui_kit::help::Help name=name text=text links=links brief=brief facts=facts caption=caption /> }
 }
 
 /// What «Bearbeiten» of a setting the current level does not change shows at the button: the
@@ -556,7 +576,7 @@ fn LevelNote(needed: Level, on_switch: Callback<()>) -> impl IntoView {
 /// two small actions beside its value: «Bearbeiten» (`data-action="edit"`) opens the editor under
 /// the value, or, below the level that changes it, a note with the level switch, which switches
 /// and opens the editor; «Verlauf» (`data-action="history"`) leads to its change log. At «Profi»
-/// the row also shows the address of the datapoint and the raw value of the device.
+/// the name is followed by the numeric datapoint identifier.
 #[component]
 pub fn DatapointRow(
     unit: Unit,
@@ -583,8 +603,7 @@ pub fn DatapointRow(
                 return view! { <StaleReading dp=dp answer=last at=at failure=problem /> }.into_any();
             }
             let parts = reading_parts(dp, &answer.reading);
-            let raw = (expert() && !answer.raw.is_null()).then(|| view! { <span class="raw">{tf("value.raw", &[("raw", answer.raw.to_string())])}</span> });
-            view! { <span class="reading" data-state=parts.state>{reading_cells(parts.shown, parts.notes)}</span>{raw} }.into_any()
+            view! { <span class="reading" data-state=parts.state>{reading_cells(parts.shown, parts.notes)}</span> }.into_any()
         }
         Some(Err(failure)) if is_refused(&failure) => view! { <Unavailable failure=failure /> }.into_any(),
         // a read that fails while an earlier one of this datapoint succeeded keeps that value, with its age
@@ -645,10 +664,16 @@ pub fn DatapointRow(
             </Popover>
         })
     };
-    // a datapoint this installation does not support (status 416) has no row; the page «Fehler» lists it
-    let supported = Memo::new(move |_| !matches!(current.get(), Some(Err(failure)) if failure.code() == "device_not_available"));
+    let hash = leptos_router::hooks::use_location().hash;
+    let anchor = format!("#dp-{}", dp.id);
+    let supported = Memo::new(move |_| hash.get() == anchor || (
+        !matches!(current.get(), Some(Err(failure)) if failure.code() == "device_not_available")
+        && !crate::status::inactive_datapoint(unit, dp.id)
+    ));
     move || {
         supported.get().then(|| {
+            let name = Signal::derive(move || datapoint_name(dp));
+            let caption = Callback::new(move |trigger| ui_kit::text::datapoint_label_with_help(name, trigger));
             view! {
                 // `dp-<id>`: the address a link of a help text leads to (`reveal_datapoint`)
                 <tr
@@ -659,15 +684,12 @@ pub fn DatapointRow(
                 >
                     <th scope="row">
                         <span class="point-label">
-                            <span>{move || ui_kit::text::datapoint_label(&datapoint_name(dp))}</span>
-                            {help_key(unit, dp).map(|text_key| view! { <Help text_key=text_key name=Signal::derive(move || datapoint_name(dp)) unit=unit dp=dp /> })}
+                            {match help_key(unit, dp) {
+                                Some(text_key) => view! { <Help text_key=text_key name=name unit=unit dp=dp caption=Some(caption) /> }.into_any(),
+                                None => (move || ui_kit::text::datapoint_label(&name.get())).into_any(),
+                            }}
+                            {move || expert().then(|| view! { <small class="id">{dp.id}</small> })}
                         </span>
-                        {move || expert().then(|| view! {
-                            <span class="point-reference">
-                                <span class="id">{dp.id}</span>
-                                <span class="address">{dp.path.clone()}</span>
-                            </span>
-                        })}
                     </th>
                     <td class="value">
                         <div class="value-line">{value}{actions()}</div>

@@ -7,7 +7,7 @@ use crate::energy::{
     self, Assignment, Consumer, Context, EnergyRow, EnergySettings, FeeAllocation, Plan, Report, Samples, Step, zurich,
 };
 use catalogue::graphs::{CIRCUIT_STATE, OUTDOOR, POWER_ELECTRICAL, Series, Timing, Timings};
-use catalogue::projection::FIT_DAYS;
+use catalogue::projection::{CircuitInputs, FIT_DAYS, HistoricalInputs};
 use catalogue::{FIXED_UNITS, Unit, UnitKind};
 use serde::{Deserialize, Serialize};
 use sqlx::{AnyConnection, AssertSqlSafe, Row};
@@ -46,6 +46,7 @@ pub struct EnergyState {
     settings: std::sync::Mutex<EnergySettings>,
     /// Latest discovery of enabled heat pumps and potentially active circuits.
     units: std::sync::Mutex<Vec<Unit>>,
+    pool_circuits: std::sync::Mutex<BTreeMap<Unit, catalogue::circuit_label::PoolControl>>,
     /// The recalculations that run after a change of the assignment.
     pub recalculating: AtomicUsize,
     /// Held while buckets are computed and written, so the hourly run and a recalculation never interleave.
@@ -63,9 +64,34 @@ mod topology_tests {
     use super::*;
 
     #[test]
+    fn hot_water_reference_uses_matching_pump_feedback_instead_of_tank_temperature_or_write_command() {
+        let pumps = [Unit::sub(1007, 1), Unit::sub(1007, 2)];
+        let mut values: BTreeMap<_, _> = [("1007/1/1131", 50.), ("1007/2/1131", 50.), ("3/1/1001", 45.), ("1007/1/51131", 55.)]
+            .into_iter().map(|(key, value)| (key.to_owned(), (0, Some(value)))).collect();
+        let input = hot_water_inputs(&pumps, &values).unwrap();
+        assert_eq!((input.target, input.minimum, input.maximum, input.air_source), (Some(50.), 40., 65., true));
+        values.insert("1007/2/1131".into(), (0, Some(48.)));
+        assert_eq!(hot_water_inputs(&pumps, &values).unwrap().target, None);
+        values.remove("1007/2/1131");
+        assert_eq!(hot_water_inputs(&pumps, &values).unwrap().target, None);
+    }
+
+    #[test]
+    fn personal_pool_role_applies_to_one_report_without_relabelling_the_installation() {
+        use catalogue::circuit_label::PoolControl;
+        let first = Unit::sub(1, 1);
+        let second = Unit::sub(1, 2);
+        let device = BTreeMap::from([(second, PoolControl::Internal)]);
+        let mut report = device.clone();
+        apply_pool_preferences(&mut report, r#"{"circuits":{"1/1":{"role":"pool","pool_control":"external"},"1/2":{"role":"house"},"1/3":{"role":"auto","pool_control":"external"}}}"#);
+        assert_eq!(report, [(first, PoolControl::External)].into());
+        assert_eq!(device, [(second, PoolControl::Internal)].into());
+    }
+
+    #[test]
     fn changed_circuit_topology_invalidates_the_fit_and_equal_topology_keeps_it() {
         let state = EnergyState::default();
-        let fit = |generation| FitData { generation, until: 0, assignment: Assignment::default(), from: 0, rows: Arc::new(Vec::new()), outdoor: Arc::new(BTreeMap::new()) };
+        let fit = |generation| FitData { generation, until: 0, assignment: Assignment::default(), from: 0, rows: Arc::new(Vec::new()), outdoor: Arc::new(BTreeMap::new()), circuits: Vec::new(), inputs: Arc::default() };
         *state.fit.lock().unwrap() = Some(fit(0));
         state.note_units(&[Unit::sub(1, 1)]);
         assert_eq!(state.generation.load(Ordering::SeqCst), 1);
@@ -107,6 +133,58 @@ struct FitData {
     from: i64,
     rows: Arc<Vec<EnergyRow>>,
     outdoor: Arc<BTreeMap<i64, f64>>,
+    circuits: Vec<Unit>,
+    inputs: Arc<HistoricalInputs>,
+}
+
+const CIRCUIT_INPUT_IDS: [u32; 4] = [5201, 5202, 5203, 5204];
+
+fn hot_water_inputs(pumps: &[Unit], latest: &BTreeMap<String, (i64, Option<f64>)>) -> Option<catalogue::projection::HotWaterInputs> {
+    let catalogue = catalogue::Catalogue::embedded();
+    if pumps.is_empty() { return None }
+    let mut values = Vec::new();
+    let mut minimum: f64 = 10.;
+    let mut maximum: f64 = 85.;
+    let mut sources = Vec::new();
+    for &pump in pumps {
+        if let Some(command) = catalogue.find(pump, 51131) {
+            minimum = minimum.max(command.min.unwrap_or(minimum));
+            maximum = maximum.min(command.max.unwrap_or(maximum));
+        }
+        if catalogue.find(pump, 1131).is_some()
+            && let Some((_, Some(value))) = latest.get(&Series::new(pump, 1131).key())
+            && (10.0..=85.0).contains(value) {
+            values.push(*value);
+            sources.push(pump.key());
+        }
+    }
+    // An installation-wide measurement cannot be tied to one guessed setpoint in a cascade.
+    let target = values.first().copied().filter(|first|
+        values.len() == pumps.len() && values.iter().all(|v| (v - first).abs() < 1e-6));
+    Some(catalogue::projection::HotWaterInputs { target, minimum, maximum, sources,
+        air_source: pumps.iter().all(|unit| matches!(unit, Unit::Sub { subsystem: 1005 | 1007, .. })) })
+}
+
+/// Apply the signed-in user's explicit choices to this report's copy of device topology.
+fn apply_pool_preferences(pools: &mut BTreeMap<Unit, catalogue::circuit_label::PoolControl>, layout: &str) {
+    use catalogue::circuit_label::PoolControl;
+    let Ok(layout) = serde_json::from_str::<serde_json::Value>(layout) else { return };
+    let Some(circuits) = layout.get("circuits").and_then(|v| v.as_object()) else { return };
+    for (key, preference) in circuits {
+        let Some(unit) = Unit::parse(key).filter(|u| Consumer::of_circuit(*u).is_some()) else { continue };
+        match preference.get("role").and_then(|r| r.as_str()) {
+            Some("building" | "house") => { pools.remove(&unit); continue; }
+            Some("pool") => { pools.entry(unit).or_default(); }
+            _ => {}
+        }
+        if let Some(control) = pools.get_mut(&unit) {
+            match preference.get("pool_control").and_then(|v| v.as_str()) {
+                Some("external") => *control = PoolControl::External,
+                Some("internal") => *control = PoolControl::Internal,
+                _ => {}
+            }
+        }
+    }
 }
 
 /// The energy lock, held from storing the energy of the samples before `before` until the raw
@@ -173,6 +251,17 @@ impl Store {
     /// Supplies the recorder's topology without another database or device query.
     pub fn note_energy_units(&self, units: &[Unit]) {
         self.energy.note_units(units);
+    }
+
+    /// Use the fresh device label for the installation model. Personal preferences belong to the report.
+    pub(crate) fn note_energy_label(&self, unit: Unit, label: Option<&str>) {
+        use catalogue::circuit_label::{CircuitLabel, circuit_label, pool_control_label};
+        let mut pools = self.energy.pool_circuits.lock().expect("pool circuit lock");
+        if let Some(label) = label.filter(|value| circuit_label(value) == Some(CircuitLabel::Pool)) {
+            pools.insert(unit, pool_control_label(label));
+        } else {
+            pools.remove(&unit);
+        }
     }
 
     /// Held from reading the energy settings in effect until the new ones are stored and in effect,
@@ -299,8 +388,12 @@ impl Store {
     /// The mean outdoor temperature 1115 of every hour of the ranges, by the start of the hour: the
     /// mean of its quarter hours with a value, read as the history reads them, from the aggregates
     /// and the raw samples since the last aggregation. Ranges that overlap are read together.
-    async fn hourly_outdoor(&self, mut ranges: Vec<(i64, i64)>, now: i64, timings: &Timings) -> Result<BTreeMap<i64, f64>, StoreError> {
+    async fn hourly_outdoor(&self, ranges: Vec<(i64, i64)>, now: i64, timings: &Timings) -> Result<BTreeMap<i64, f64>, StoreError> {
         let key = Series::new(Unit::Controller, OUTDOOR).key();
+        self.hourly_values(&key, ranges, now, timings).await
+    }
+
+    async fn hourly_values(&self, key: &str, mut ranges: Vec<(i64, i64)>, now: i64, timings: &Timings) -> Result<BTreeMap<i64, f64>, StoreError> {
         ranges.retain(|(from, to)| from < to);
         ranges.sort_unstable();
         let mut joined: Vec<(i64, i64)> = Vec::new();
@@ -316,7 +409,7 @@ impl Store {
         let mut sums: BTreeMap<i64, (f64, u32)> = BTreeMap::new();
         for (from, to) in joined {
             let from = from - from.rem_euclid(HOUR);
-            for point in self.quarter_points(&mut *connection, &key, from, to, now, aggregated_until, timings, super::QuarterData::Energy).await? {
+            for point in self.quarter_points(&mut *connection, key, from, to, now, aggregated_until, timings, super::QuarterData::Energy).await? {
                 let bucket = point.t - super::BUCKET / 2;
                 if let (Some(v), true) = (point.v, bucket >= from && bucket < to) {
                     let sum = sums.entry(bucket - bucket.rem_euclid(HOUR)).or_default();
@@ -329,10 +422,10 @@ impl Store {
 
     /// The stored buckets the projection is fitted to and their hourly outdoor temperature, read
     /// again only where a bucket was written, the watermark moved or the assignment changed since.
-    async fn fit_data(&self, until: i64, assignment: &Assignment, now: i64, timings: &Timings) -> Result<FitData, StoreError> {
+    async fn fit_data(&self, until: i64, assignment: &Assignment, now: i64, timings: &Timings, circuits: &[Unit]) -> Result<FitData, StoreError> {
         let generation = self.energy.generation.load(Ordering::SeqCst);
         let cached = self.energy.fit.lock().expect("fit lock").clone();
-        if let Some(data) = cached.filter(|d| d.generation == generation && d.until == until && d.assignment == *assignment) {
+        if let Some(data) = cached.filter(|d| d.generation == generation && d.until == until && d.assignment == *assignment && d.circuits == circuits) {
             return Ok(data);
         }
         let from = now - FIT_DAYS * zurich::DAY;
@@ -344,9 +437,37 @@ impl Store {
             from,
             rows: Arc::new(self.energy_rows(from, until).await?),
             outdoor: Arc::new(self.hourly_outdoor(vec![(from, until)], now, timings).await?),
+            circuits: circuits.to_vec(),
+            inputs: Arc::new(self.historical_inputs(circuits, from, until, now, timings).await?),
         };
         *self.energy.fit.lock().expect("fit lock") = Some(data.clone());
         Ok(data)
+    }
+
+    async fn historical_inputs(&self, circuits: &[Unit], from: i64, to: i64, now: i64, timings: &Timings) -> Result<HistoricalInputs, StoreError> {
+        let mut history = HistoricalInputs::new();
+        if from >= to { return Ok(history); }
+        for &unit in circuits {
+            let Some(consumer) = Consumer::of_circuit(unit) else { continue };
+            let hours = history.entry(consumer.code().to_owned()).or_default();
+            for id in CIRCUIT_INPUT_IDS.into_iter().chain([5801]) {
+                let key = Series::new(unit, id).key();
+                let bounds = if id == 5801 { 3.0..=40.0 } else if id <= 5202 { 5.0..=30.0 } else { -5.0..=5.0 };
+                for (hour, value) in self.hourly_values(&key, vec![(from, to)], now, timings).await? {
+                    if !bounds.contains(&value) { continue; }
+                    let inputs = hours.entry(hour).or_default();
+                    match id {
+                        5201 => inputs.heat_target = Some(value),
+                        5202 => inputs.cool_target = Some(value),
+                        5203 => inputs.heat_shift = Some(value),
+                        5204 => inputs.cool_shift = Some(value),
+                        5801 => inputs.pool_target = Some(value),
+                        _ => unreachable!(),
+                    }
+                }
+            }
+        }
+        Ok(history)
     }
 
     /// The time up to which the buckets are stored.
@@ -601,9 +722,13 @@ impl Store {
     /// that time; before the first hourly run to the fresh buckets of the range alone. The report
     /// lists the circuits of `enabled` and every circuit with a stored state.
     pub async fn energy_report(&self, from_day: i64, to_day: i64, step: Step, now: i64, timing: Timing, enabled: &[Unit]) -> Result<Report, StoreError> {
+        self.energy_report_scenario(from_day, to_day, step, now, timing, enabled, Vec::new(), None).await
+    }
+
+    pub async fn energy_report_scenario(&self, from_day: i64, to_day: i64, step: Step, now: i64, timing: Timing, enabled: &[Unit], simulation: Vec<(Consumer, CircuitInputs)>, identity: Option<&str>) -> Result<Report, StoreError> {
         let settings = self.energy_settings();
         let (start, end) = (zurich::midnight(from_day), zurich::midnight(to_day + 1));
-        let (rows, context) = self.energy_inputs(&settings, start, end, now, timing, enabled).await?;
+        let (rows, context) = self.energy_inputs(&settings, start, end, now, timing, enabled, simulation, identity).await?;
         Ok(energy::report_projected(&rows, &settings, from_day, to_day, step, now, &context))
     }
 
@@ -612,10 +737,14 @@ impl Store {
     /// the stretch reaches; where the raw samples of a stored one are gone, nothing of it counts as
     /// measured and its time is projected.
     pub async fn energy_report_window(&self, interval: std::ops::Range<i64>, step: Step, now: i64, timing: Timing, enabled: &[Unit]) -> Result<Report, StoreError> {
+        self.energy_window_scenario(interval, step, now, timing, enabled, Vec::new(), None).await
+    }
+
+    pub async fn energy_window_scenario(&self, interval: std::ops::Range<i64>, step: Step, now: i64, timing: Timing, enabled: &[Unit], simulation: Vec<(Consumer, CircuitInputs)>, identity: Option<&str>) -> Result<Report, StoreError> {
         let (start, end) = (interval.start, interval.end);
         let settings = self.energy_settings();
         let (start_bucket, end_bucket) = (start - start.rem_euclid(energy::QUARTER), end - end.rem_euclid(energy::QUARTER));
-        let (rows, context) = self.energy_inputs(&settings, start_bucket, end, now, timing, enabled).await?;
+        let (rows, context) = self.energy_inputs(&settings, start_bucket, end, now, timing, enabled, simulation, identity).await?;
         let plan = self.plan_with(&settings.assignment, self.timings(timing), now, enabled);
         let stored = |bucket: i64| rows.iter().any(|r| r.bucket == bucket);
         let mut edges = Vec::new();
@@ -637,14 +766,15 @@ impl Store {
 
     /// The buckets of `[from, end)` up to now and the context of their projection, as
     /// `energy_report` describes them.
-    async fn energy_inputs(&self, settings: &EnergySettings, from: i64, end: i64, now: i64, timing: Timing, enabled: &[Unit]) -> Result<(Vec<EnergyRow>, Context), StoreError> {
+    async fn energy_inputs(&self, settings: &EnergySettings, from: i64, end: i64, now: i64, timing: Timing, enabled: &[Unit], simulation: Vec<(Consumer, CircuitInputs)>, identity: Option<&str>) -> Result<(Vec<EnergyRow>, Context), StoreError> {
         // up to now: a sample holds no further than the present
         let to = end.min(now);
         let timings = self.timings(timing);
         let plan = self.plan_with(&settings.assignment, timings.clone(), now, enabled);
-        let (rows, fit, outdoor) = match self.energy_until().await? {
+        let circuits = self.report_circuits(enabled).await?;
+        let (rows, fit, outdoor, historical_inputs) = match self.energy_until().await? {
             Some(until) => {
-                let data = self.fit_data(until, &settings.assignment, now, &timings).await?;
+                let data = self.fit_data(until, &settings.assignment, now, &timings, &circuits).await?;
                 let mut rows = self.energy_rows(from, to.min(until)).await?;
                 let mut fit = (*data.rows).clone();
                 // the fresh buckets since the watermark serve the report and the fit alike
@@ -664,7 +794,11 @@ impl Store {
                 // the hour of the watermark again in full, the time since it, and the range before the fitted time
                 let mut outdoor = (*data.outdoor).clone();
                 outdoor.extend(self.hourly_outdoor(vec![(until, now), (from, to.min(data.from))], now, &timings).await?);
-                (rows, fit, outdoor)
+                let mut inputs = (*data.inputs).clone();
+                for (name, hours) in self.historical_inputs(&circuits, until.max(data.from), now, now, &timings).await? {
+                    inputs.entry(name).or_default().extend(hours);
+                }
+                (rows, fit, outdoor, inputs)
             }
             // before the first hourly run nothing is stored, and nothing lies before the first sample
             None => {
@@ -678,11 +812,62 @@ impl Store {
                     }
                 }
                 let outdoor = self.hourly_outdoor(vec![(from, to)], now, &timings).await?;
-                (rows.clone(), rows, outdoor)
+                let inputs = self.historical_inputs(&circuits, from.max(now - FIT_DAYS * zurich::DAY), to, now, &timings).await?;
+                (rows.clone(), rows, outdoor, inputs)
             }
         };
-        let circuits = self.report_circuits(enabled).await?;
-        Ok((energy::allocate_archived(rows, &circuits), Context { fit: energy::allocate_archived(fit, &circuits), outdoor, circuits, ..Default::default() }))
+        let points = CIRCUIT_INPUT_IDS;
+        let pumps: Vec<_> = self.energy.units.lock().expect("energy units lock").iter().copied().filter(|unit| unit.kind() == UnitKind::HeatPump).collect();
+        let keys: Vec<_> = circuits.iter().flat_map(|unit| points.into_iter().chain([5004, 5801, 5802, 5803, 5804]).map(move |id| Series::new(*unit, id).key()))
+            .chain(pumps.iter().map(|unit| Series::new(*unit, 1131).key())).collect();
+        let targets = self.newest_samples(&keys).await?;
+        let hot_water_inputs = hot_water_inputs(&pumps, &targets);
+        let mut circuit_inputs = BTreeMap::new();
+        let mut circuit_modes = BTreeMap::new();
+        let mut pool_controls = self.energy.pool_circuits.lock().expect("pool circuit lock").clone();
+        if let Some(identity) = identity && let Some(view) = self.user_view(identity).await? {
+            apply_pool_preferences(&mut pool_controls, &view.layout);
+        }
+        let pool_circuits = pool_controls.keys().copied().collect();
+        let mut pool_inputs = BTreeMap::new();
+        for &unit in &circuits {
+            if let Some(consumer) = Consumer::of_circuit(unit) {
+                if let Some(control) = pool_controls.get(&unit) {
+                    let read = |id, bounds: std::ops::RangeInclusive<f64>| targets.get(&Series::new(unit, id).key())
+                        .and_then(|(_, value)| *value).filter(|v| bounds.contains(v));
+                    pool_inputs.insert(consumer.code().to_owned(), catalogue::projection::PoolInputs {
+                        control: *control, target: read(5801, 3.0..=40.0), hysteresis: read(5802, 1.0..=30.0),
+                        flow_target: read(5803, 20.0..=80.0), sensor: read(5804, 0.0..=1.0).filter(|v| v.fract() == 0.),
+                        kw_per_degree: None,
+                    });
+                    continue;
+                }
+                let [heat_target, cool_target, heat_shift, cool_shift] = points.map(|id| {
+                    let bounds = if id <= 5202 { 5.0..=30.0 } else { -5.0..=5.0 };
+                    targets.get(&Series::new(unit, id).key()).and_then(|(_, value)| *value).filter(|value| bounds.contains(value))
+                });
+                circuit_inputs.insert(consumer.code().to_owned(), CircuitInputs { heat_target, cool_target, heat_shift, cool_shift, ..settings.assignment.forecast_inputs() });
+                if let Some(mode) = targets.get(&Series::new(unit, 5004).key()).and_then(|(_, value)| *value)
+                    .filter(|mode| (0.0..=5.0).contains(mode) && mode.fract() == 0.0) {
+                    circuit_modes.insert(consumer.code().to_owned(), mode as i64);
+                }
+            }
+        }
+        let simulation = simulation.into_iter().filter_map(|(consumer, mut input)| {
+            if consumer == Consumer::HotWater { return Some((consumer.code().to_owned(), input)); }
+            if pool_inputs.contains_key(consumer.code()) {
+                return input.pool_target.map(|target| (consumer.code().to_owned(), CircuitInputs { pool_target: Some(target), ..Default::default() }));
+            }
+            let base = circuit_inputs.get(consumer.code())?;
+            input.heat_target = input.heat_target.or(base.heat_target);
+            input.cool_target = input.cool_target.or(base.cool_target);
+            input.heat_shift = input.heat_shift.or(base.heat_shift);
+            input.cool_shift = input.cool_shift.or(base.cool_shift);
+            Some((consumer.code().to_owned(), input))
+        }).collect();
+        let station = settings.assignment.climate_station.as_deref().unwrap_or(catalogue::climate::LEGACY_STATION);
+        let climate_normals = catalogue::climate::normals(station).copied();
+        Ok((energy::allocate_archived(rows, &circuits), Context { fit: energy::allocate_archived(fit, &circuits), outdoor, climate_normals, circuits, pool_circuits, pool_inputs, hot_water_inputs, circuit_inputs, circuit_modes, historical_inputs, simulation, ..Default::default() }))
     }
 
     /// Removes the buckets and the settings; only the tests call it, through `clear`.
