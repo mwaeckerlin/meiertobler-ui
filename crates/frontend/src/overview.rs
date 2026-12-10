@@ -931,12 +931,17 @@ mod power_tests {
 
         let base = zurich::midnight(1000);
         let row = |offset, consumer, candidates, amount| EnergyRow { bucket: base + offset, consumer, candidates, amount, covered: QUARTER };
-        let rows = [
+        let amounts = [
             row(0, Consumer::Circuit1, None, 4.),
             row(3600, Consumer::Heating, Some(3), 3.),
             row(7200, Consumer::Circuit2, None, 2.),
             row(7200 + QUARTER, Consumer::HotWater, None, 1.),
         ];
+        let offsets = (0..3 * 3600).step_by(QUARTER as usize);
+        let rows: Vec<_> = offsets.map(|offset| {
+            amounts.iter().find(|r| r.bucket == base + offset).cloned()
+                .unwrap_or_else(|| row(offset, Consumer::Other, None, 0.))
+        }).collect();
         let context = Context { circuits: vec![Unit::sub(1, 1), Unit::sub(1, 2)], ..Default::default() };
         let end = base + 3 * 3600;
         let report = report_window(&rows, &EnergySettings::default(), base, end, end, &context);

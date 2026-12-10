@@ -7,7 +7,7 @@ use crate::energy::{
     self, Assignment, Consumer, Context, EnergyRow, EnergySettings, FeeAllocation, Plan, Report, Samples, Step, zurich,
 };
 use catalogue::graphs::{CIRCUIT_STATE, OUTDOOR, POWER_ELECTRICAL, Series, Timing, Timings};
-use catalogue::projection::{CircuitInputs, FIT_DAYS, HistoricalInputs};
+use catalogue::projection::{CircuitInputs, FIT_DAYS, GAP_PROFILE_DAYS, HistoricalInputs};
 use catalogue::{FIXED_UNITS, Unit, UnitKind};
 use serde::{Deserialize, Serialize};
 use sqlx::{AnyConnection, AssertSqlSafe, Row};
@@ -728,7 +728,7 @@ impl Store {
     pub async fn energy_report_scenario(&self, from_day: i64, to_day: i64, step: Step, now: i64, timing: Timing, enabled: &[Unit], simulation: Vec<(Consumer, CircuitInputs)>, identity: Option<&str>) -> Result<Report, StoreError> {
         let settings = self.energy_settings();
         let (start, end) = (zurich::midnight(from_day), zurich::midnight(to_day + 1));
-        let (rows, context) = self.energy_inputs(&settings, start, end, now, timing, enabled, simulation, identity).await?;
+        let (rows, context) = self.energy_inputs(&settings, start, end, now, timing, enabled, simulation, identity, None).await?;
         Ok(energy::report_projected(&rows, &settings, from_day, to_day, step, now, &context))
     }
 
@@ -744,7 +744,12 @@ impl Store {
         let (start, end) = (interval.start, interval.end);
         let settings = self.energy_settings();
         let (start_bucket, end_bucket) = (start - start.rem_euclid(energy::QUARTER), end - end.rem_euclid(energy::QUARTER));
-        let (rows, context) = self.energy_inputs(&settings, start_bucket, end, now, timing, enabled, simulation, identity).await?;
+        let profile = (step == Step::Hour && end - start == zurich::DAY && start < now).then(|| {
+            let first = zurich::midnight(zurich::local_day(start) - GAP_PROFILE_DAYS);
+            let last = zurich::midnight(zurich::local_day(end - 1) + GAP_PROFILE_DAYS + 1);
+            first..last.min(now)
+        });
+        let (rows, context) = self.energy_inputs(&settings, start_bucket, end, now, timing, enabled, simulation, identity, profile).await?;
         let plan = self.plan_with(&settings.assignment, self.timings(timing), now, enabled);
         let stored = |bucket: i64| rows.iter().any(|r| r.bucket == bucket);
         let mut edges = Vec::new();
@@ -765,8 +770,9 @@ impl Store {
     }
 
     /// The buckets of `[from, end)` up to now and the context of their projection, as
-    /// `energy_report` describes them.
-    async fn energy_inputs(&self, settings: &EnergySettings, from: i64, end: i64, now: i64, timing: Timing, enabled: &[Unit], simulation: Vec<(Consumer, CircuitInputs)>, identity: Option<&str>) -> Result<(Vec<EnergyRow>, Context), StoreError> {
+    /// `energy_report` describes them. `profile` supplies recorded hours around an exact 24-hour
+    /// report where they fall outside the fitted history.
+    async fn energy_inputs(&self, settings: &EnergySettings, from: i64, end: i64, now: i64, timing: Timing, enabled: &[Unit], simulation: Vec<(Consumer, CircuitInputs)>, identity: Option<&str>, profile: Option<std::ops::Range<i64>>) -> Result<(Vec<EnergyRow>, Context), StoreError> {
         // up to now: a sample holds no further than the present
         let to = end.min(now);
         let timings = self.timings(timing);
@@ -776,7 +782,13 @@ impl Store {
             Some(until) => {
                 let data = self.fit_data(until, &settings.assignment, now, &timings, &circuits).await?;
                 let mut rows = self.energy_rows(from, to.min(until)).await?;
-                let mut fit = (*data.rows).clone();
+                let mut fit = if let Some(profile) = &profile {
+                    let end = profile.end.min(until).min(data.from);
+                    self.energy_rows(profile.start, end).await?
+                } else {
+                    Vec::new()
+                };
+                fit.extend(data.rows.iter().cloned());
                 // the fresh buckets since the watermark serve the report and the fit alike
                 let mut start = until;
                 while start < now {
@@ -785,7 +797,7 @@ impl Store {
                         if row.bucket >= from && row.bucket < to {
                             rows.push(row.clone());
                         }
-                        if row.bucket >= data.from {
+                        if row.bucket >= data.from || profile.as_ref().is_some_and(|range| range.contains(&row.bucket)) {
                             fit.push(row);
                         }
                     }
@@ -800,20 +812,23 @@ impl Store {
                 }
                 (rows, fit, outdoor, inputs)
             }
-            // before the first hourly run nothing is stored, and nothing lies before the first sample
+            // Before the first hourly run the reference hours also come from raw samples.
             None => {
-                let mut rows = Vec::new();
+                let mut fit = Vec::new();
                 if let Some(first) = self.first_sample().await? {
-                    let mut start = from.max(first - first.rem_euclid(energy::QUARTER));
-                    while start < to {
-                        let end = (start + CHUNK).min(to);
-                        rows.extend(self.compute_energy(&plan, start, end).await?);
+                    let history_start = profile.as_ref().map_or(from, |range| from.min(range.start));
+                    let history_end = profile.as_ref().map_or(to, |range| to.max(range.end));
+                    let mut start = history_start.max(first - first.rem_euclid(energy::QUARTER));
+                    while start < history_end {
+                        let end = (start + CHUNK).min(history_end);
+                        fit.extend(self.compute_energy(&plan, start, end).await?);
                         start = end;
                     }
                 }
+                let rows = fit.iter().filter(|row| row.bucket >= from && row.bucket < to).cloned().collect();
                 let outdoor = self.hourly_outdoor(vec![(from, to)], now, &timings).await?;
                 let inputs = self.historical_inputs(&circuits, from.max(now - FIT_DAYS * zurich::DAY), to, now, &timings).await?;
-                (rows.clone(), rows, outdoor, inputs)
+                (rows, fit, outdoor, inputs)
             }
         };
         let points = CIRCUIT_INPUT_IDS;

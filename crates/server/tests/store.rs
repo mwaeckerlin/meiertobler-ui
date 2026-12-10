@@ -1742,6 +1742,48 @@ async fn a_completed_pause_survives_retention_and_weights_raw_and_stored_interva
 }
 
 #[tokio::test]
+async fn a_rolling_energy_gap_uses_the_earlier_swiss_hour_before_and_after_archiving() {
+    use meiertobler_ui::energy::{Step, zurich};
+
+    let store = Store::connect(&url()).await.unwrap();
+    store.clear().await.unwrap();
+    let hour = 3600;
+    let day = zurich::parse_date("2026-10-26").unwrap();
+    let missing = zurich::midnight(day) + 7 * hour;
+    let previous = zurich::midnight(day - 7) + 7 * hour;
+    let measured = missing + hour;
+    let measured_zero = measured + hour;
+    let now = measured_zero + 2 * hour;
+    // 07:00 local time one week earlier precedes the winter-time change. The same UTC hour has a different reading.
+    assert_eq!(missing - (previous + hour), 7 * DAY);
+    for (start, power) in [(previous, 6.0), (previous + hour, 10.0), (previous + 2 * hour, 7.0), (measured, 9.0), (measured_zero, 0.0)] {
+        for elapsed in (0..hour).step_by(60) {
+            store.insert(start + elapsed, &[("1007/1/1049".into(), Some(power)), ("1007/1/1154".into(), Some(4.0))]).await.unwrap();
+        }
+        if start == previous + 2 * hour || start == measured_zero {
+            store.insert(start + hour, &[("1007/1/1049".into(), None)]).await.unwrap();
+        }
+    }
+    assert_eq!(store.energy_until().await.unwrap(), None);
+    for archived in [false, true] {
+        if archived {
+            store.advance_energy(now, TIMING).await.unwrap();
+            assert!(store.energy_until().await.unwrap().is_some());
+        }
+        let report = store.energy_report_window(now - DAY..now, Step::Hour, now, TIMING, &[]).await.unwrap();
+        let gap = report.rows.iter().find(|row| row.start == missing).unwrap();
+        assert_eq!((gap.kwh, gap.covered, gap.projected_seconds), (0.0, 0, hour));
+        assert!((gap.projected_kwh - 6.0).abs() < 1e-8, "archived: {archived}, gap: {gap:?}");
+        let observed = report.rows.iter().find(|row| row.start == measured).unwrap();
+        assert!((observed.kwh - 9.0).abs() < 1e-8);
+        assert_eq!((observed.covered, observed.projected_seconds), (hour, 0));
+        let zero = report.rows.iter().find(|row| row.start == measured_zero).unwrap();
+        assert_eq!((zero.kwh, zero.covered, zero.projected_kwh, zero.projected_seconds), (0.0, hour, 0.0, 0));
+    }
+    store.clear().await.unwrap();
+}
+
+#[tokio::test]
 async fn the_energy_of_samples_stored_on_change_equals_that_of_every_reading() {
     use meiertobler_ui::energy::zurich::{local_day, midnight};
     let store = Store::connect(&url()).await.expect("database");

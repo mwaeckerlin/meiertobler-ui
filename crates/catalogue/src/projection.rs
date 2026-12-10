@@ -238,34 +238,62 @@ impl Model {
             past + self.power_in_mode(hour, context, mode) * future as f64
         };
         let baseline = power_seconds / HOUR as f64;
-        if let Some((reference, target, cold, air_source)) = self.hot_water_change {
+        if let Some(factor) = self.hot_water_factor(hour, context) {
             if future == 0 || baseline == 0. { return baseline }
-            // At fixed draw volume, sensible heat is proportional to the rise above inlet
-            // temperature. For a known air-source pump, estimate the relative change in COP
-            // from the ideal temperature lift at equal fractional efficiency. The measured
-            // electrical profile supplies the baseline; neither COP nor tank losses are measured here.
-            let mut factor = (target - cold) / (reference - cold);
-            if air_source {
-                let air = context.temperature(hour).0;
-                if air < reference.min(target) {
-                    factor *= (reference + 273.15) / (target + 273.15) * (target - air) / (reference - air);
-                }
-            }
             return baseline * (missing as f64 + future as f64 * factor) / (missing + future) as f64;
         }
-        if let (Some(slope), Some((reference, target))) = (self.pool_kw_per_degree, self.pool_change)
-            && baseline > 0.0 {
-            let outdoor = context.temperature(hour).0;
-            let difference = (target - outdoor).max(0.) - (reference - outdoor).max(0.);
-            return (baseline + slope * difference * (missing + future) as f64 / HOUR as f64).max(0.);
+        if baseline > 0.0 && let Some(delta) = self.pool_power_change(hour, context) {
+            return (baseline + delta * (missing + future) as f64 / HOUR as f64).max(0.);
         }
         baseline
     }
 
+    /// Apply just the simulated change to the value derived from recorded hours.
+    pub(crate) fn adjust_gap_energy(&self, recorded: f64, hour: i64, seconds: i64, context: &Context) -> f64 {
+        if let Some(factor) = self.hot_water_factor(hour, context) { return recorded * factor; }
+        let hours = seconds as f64 / HOUR as f64;
+        if recorded > 0.0 && let Some(delta) = self.pool_power_change(hour, context) {
+            return (recorded + delta * hours).max(0.);
+        }
+        if let Shape::Seasonal { consumer, .. } = &self.shape && context.simulation.contains_key(consumer.code()) {
+            let baseline = self.power_with_inputs(hour, context, None, false);
+            let scenario = self.power(hour, context);
+            return if baseline > 0.0 { recorded * scenario / baseline } else { recorded + scenario * hours };
+        }
+        recorded
+    }
+
+    fn hot_water_factor(&self, hour: i64, context: &Context) -> Option<f64> {
+        let (reference, target, cold, air_source) = self.hot_water_change?;
+        // With the same draw volume, the heat needed rises with the difference from the inlet
+        // temperature. For an air-source pump, account for the change in temperature lift.
+        let mut factor = (target - cold) / (reference - cold);
+        if air_source {
+            let air = context.temperature(hour).0;
+            if air < reference.min(target) {
+                factor *= (reference + 273.15) / (target + 273.15) * (target - air) / (reference - air);
+            }
+        }
+        Some(factor)
+    }
+
+    fn pool_power_change(&self, hour: i64, context: &Context) -> Option<f64> {
+        let slope = self.pool_kw_per_degree?;
+        let (reference, target) = self.pool_change?;
+        let outdoor = context.temperature(hour).0;
+        Some(slope * ((target - outdoor).max(0.) - (reference - outdoor).max(0.)))
+    }
+
     fn power_in_mode(&self, hour: i64, context: &Context, mode: Option<i64>) -> f64 {
+        self.power_with_inputs(hour, context, mode, true)
+    }
+
+    fn power_with_inputs(&self, hour: i64, context: &Context, mode: Option<i64>, scenario: bool) -> f64 {
         match &self.shape {
             Shape::Seasonal { consumer, heat_kw, cool_kw } => {
-                let input = context.simulation.get(consumer.code()).or_else(|| context.circuit_inputs.get(consumer.code())).copied().unwrap_or_default();
+                let key = consumer.code();
+                let input = scenario.then(|| context.simulation.get(key)).flatten()
+                    .or_else(|| context.circuit_inputs.get(key)).copied().unwrap_or_default();
                 let temperature = context.temperature(hour).0;
                 let heat = if mode == Some(5) { 0.0 } else { heat_kw * input.degrees(temperature, false) };
                 let cool = if mode == Some(4) { 0.0 } else { cool_kw * input.degrees(temperature, true) };
@@ -341,6 +369,68 @@ fn observed(rows: &[EnergyRow]) -> Vec<Observed> {
         .filter(|(_, seconds)| *seconds > 0)
         .map(|(hour, seconds)| Observed { hour, weight: seconds as f64 / HOUR as f64, energy: energy.remove(&hour).unwrap_or_default() })
         .collect()
+}
+
+/// Local calendar days on either side of a gap that may supply matching clock hours.
+pub const GAP_PROFILE_DAYS: i64 = 28;
+const GAP_RECENT_DAYS: i64 = 7;
+
+pub(crate) struct GapProfile(Vec<Observed>);
+
+pub(crate) struct GapEstimate {
+    energy: BTreeMap<Consumer, f64>,
+    weight: f64,
+    pub(crate) method: Method,
+}
+
+impl GapEstimate {
+    pub(crate) fn energy(&self, consumer: Consumer, seconds: i64) -> f64 {
+        self.energy.get(&consumer).copied().unwrap_or_default() / self.weight * seconds as f64 / HOUR as f64
+    }
+}
+
+impl GapProfile {
+    pub(crate) fn new(rows: &[EnergyRow], context: Option<&Context>, start: i64, end: i64, now: i64) -> Option<Self> {
+        // Include the two local UTC offsets at the edges of the date range.
+        let reach = (GAP_PROFILE_DAYS + 1) * zurich::DAY;
+        let (from, to) = (start.saturating_sub(reach), end.saturating_add(reach).min(now));
+        let rows: Vec<_> = rows.iter().filter(|row| (from..to).contains(&row.bucket)).cloned().collect();
+        let hours = if let Some(context) = context {
+            observed(&crate::energy::allocate_recorded_candidates(&rows, Some(context)))
+        } else { observed(&rows) };
+        (!hours.is_empty()).then_some(Self(hours))
+    }
+
+    pub(crate) fn at(&self, hour: i64) -> Option<GapEstimate> {
+        let day = zurich::local_day(hour);
+        let week = slot(hour, 168);
+        let clock = slot(hour, 24);
+        let reach = (GAP_PROFILE_DAYS + 1) * zurich::DAY;
+        let from = self.0.partition_point(|sample| sample.hour < hour.saturating_sub(reach));
+        let to = self.0.partition_point(|sample| sample.hour <= hour.saturating_add(reach));
+        let mut best = None::<((usize, bool), GapEstimate)>;
+        for sample in &self.0[from..to] {
+            if sample.hour == hour { continue; }
+            let days = day.abs_diff(zurich::local_day(sample.hour));
+            if days > GAP_PROFILE_DAYS as u64 { continue; }
+            let (tier, method) = if slot(sample.hour, 168) == week { (0, Method::ProfileWeek) }
+                else if slot(sample.hour, 24) == clock { (1, Method::ProfileDay) }
+                else if days <= GAP_RECENT_DAYS as u64 { (2, Method::Mean) }
+                else { continue };
+            let key = (tier, sample.hour > hour);
+            if best.as_ref().is_some_and(|(current, _)| *current < key) { continue; }
+            if best.as_ref().is_none_or(|(current, _)| key < *current) {
+                best = Some((key, GapEstimate { energy: BTreeMap::new(), weight: 0., method }));
+            }
+            if let Some((_, estimate)) = &mut best {
+                for (&consumer, &energy) in &sample.energy {
+                    *estimate.energy.entry(consumer).or_default() += energy;
+                }
+                estimate.weight += sample.weight;
+            }
+        }
+        best.map(|(_, value)| value)
+    }
 }
 
 /// One covered hour of one consumer: start, covered hours, mean power in kW.
@@ -590,6 +680,93 @@ mod tests {
 
     fn projected(report: &Report, code: &str) -> f64 {
         report.total.consumers[code].projected_kwh
+    }
+
+    #[test]
+    fn rolling_day_fills_only_uncovered_time_from_swiss_weekday_hours() {
+        let start = midnight(day("2026-03-30"));
+        let prior_monday = midnight(day("2026-03-23"));
+        let prior_tuesday = midnight(day("2026-03-24"));
+        let mut fit = quarters(Consumer::HotWater, prior_monday + 8 * HOUR, 2, |hour|
+            if hour == prior_monday + 8 * HOUR { 4.0 } else { 0.0 });
+        fit.extend(quarters(Consumer::HotWater, prior_monday + 7 * HOUR, 1, |_| 30.0));
+        fit.extend(quarters(Consumer::HotWater, prior_tuesday + 8 * HOUR, 3, |_| 8.0));
+        let destination = start + 8 * HOUR;
+        let mut recorded = quarters(Consumer::HotWater, destination, 1, |_| 16.0);
+        recorded.truncate(1);
+        recorded.extend(quarters(Consumer::Other, start + 11 * HOUR, 1, |_| 0.));
+        fit.extend(recorded.iter().cloned());
+        let context = Context { fit, ..Context::default() };
+        let now = start + 23 * HOUR;
+        let report = crate::energy::report_window(&recorded, &settings(true), start, start + DAY, now, &context);
+        let row = |hour: i64| report.rows.iter().find(|row| row.start == start + hour * HOUR).unwrap();
+        assert_eq!((row(8).covered, row(8).projected_seconds, row(8).forecast_seconds), (QUARTER, 3 * QUARTER, 0));
+        assert!(close(row(8).kwh, 4.) && close(row(8).projected_kwh, 3.) && close(row(8).projected_chf, 0.9));
+        assert_eq!((row(9).covered, row(9).projected_seconds, row(9).projected_kwh), (0, HOUR, 0.));
+        assert!(close(row(10).projected_kwh, 8.0), "same local hour on Tuesday is the next choice");
+        assert_eq!((row(11).covered, row(11).projected_seconds, row(11).kwh, row(11).projected_kwh), (HOUR, 0, 0., 0.),
+            "system coverage under Other preserves a measured zero across every consumer");
+        let fitted = models(&context);
+        let future = &fitted[&Consumer::HotWater];
+        assert_eq!((row(23).projected_seconds, row(23).forecast_seconds), (0, HOUR));
+        assert!(close(row(23).projected_kwh, future.projected_energy(Consumer::HotWater, now, 0, HOUR, &context)));
+    }
+
+    #[test]
+    fn past_gap_may_use_later_recorded_hours_but_never_its_own_partial_hour() {
+        let day = day("2026-02-02");
+        let start = midnight(day);
+        let later = midnight(day + 7);
+        let own = quarters(Consumer::HotWater, start + 6 * HOUR, 1, |_| 99.0);
+        let mut fit = quarters(Consumer::HotWater, later + 6 * HOUR, 1, |_| 9.0);
+        fit.extend(quarters(Consumer::HotWater, later + 7 * HOUR, 1, |_| 3.0));
+        fit.push(own[0].clone());
+        let context = Context { fit, ..Context::default() };
+        let before_donor = crate::energy::report_window(&own[..1], &settings(false), start, start + DAY, start + DAY, &context);
+        assert!(before_donor.rows[6].projected_kwh != 6.75, "later hours must already have happened");
+        let report = crate::energy::report_window(&own[..1], &settings(false), start, start + DAY, later + DAY, &context);
+        assert!(close(report.rows[6].projected_kwh, 6.75));
+        assert!(close(report.rows[7].projected_kwh, 3.0));
+    }
+
+    #[test]
+    fn rolling_day_simulation_changes_the_gap_only() {
+        let day = day("2026-02-02");
+        let start = midnight(day);
+        let (donor, gap) = (midnight(day - 7) + 8 * HOUR, start + 8 * HOUR);
+        let mut fit = quarters(CIRCUIT, donor, 1, |_| 4.0);
+        fit.extend(quarters(Consumer::HotWater, donor, 1, |_| 2.0));
+        let base = CircuitInputs { heat_target: Some(20.), ..Default::default() };
+        let mut context = Context {
+            fit, outdoor: [(donor, 5.), (gap, 5.)].into(),
+            circuit_inputs: [(CIRCUIT.code().to_owned(), base)].into(),
+            hot_water_inputs: Some(HotWaterInputs { target: Some(50.), minimum: 40., maximum: 65., sources: vec!["1007/1".into()], air_source: false }),
+            ..Context::default()
+        };
+        let measured = quarters(Consumer::HotWater, gap, 1, |_| 3.0);
+        let report = |context: &Context| crate::energy::report_window(&measured[..1], &settings(false), start, start + DAY, start + DAY, context);
+        let original = report(&context);
+        context.simulation.insert(CIRCUIT.code().to_owned(), CircuitInputs { heat_target: Some(19.), ..base });
+        context.simulation.insert(Consumer::HotWater.code().to_owned(), CircuitInputs { hot_water_target: Some(55.), cold_water: Some(10.), ..Default::default() });
+        let changed = report(&context);
+        let (original, changed) = (&original.rows[8], &changed.rows[8]);
+        let baseline_heat = original.consumers[CIRCUIT.code()].projected_kwh;
+        let baseline_water = original.consumers[Consumer::HotWater.code()].projected_kwh;
+        assert!(close(baseline_heat, 3.) && close(baseline_water, 1.5));
+        assert!(close(changed.consumers[CIRCUIT.code()].projected_kwh, baseline_heat * 14. / 15.));
+        assert!(close(changed.consumers[Consumer::HotWater.code()].projected_kwh, baseline_water * 45. / 40.));
+        assert_eq!((changed.covered, changed.kwh, changed.chf), (original.covered, original.kwh, original.chf));
+        assert_ne!(changed.projected_chf, original.projected_chf);
+    }
+
+    #[test]
+    fn daily_report_can_fill_elapsed_gaps_without_a_forecast_fit() {
+        let day = day("2026-02-02");
+        let start = midnight(day);
+        let recorded = quarters(Consumer::HotWater, start + 8 * HOUR, 1, |_| 4.0);
+        let report = report_projected(&recorded, &settings(false), day, day, Step::Day, start + 12 * HOUR, &Context::default());
+        assert_eq!((report.total.covered, report.total.projected_seconds, report.total.forecast_seconds), (HOUR, 11 * HOUR, 0));
+        assert!(close(report.total.kwh, 4.) && close(report.total.projected_kwh, 44.));
     }
 
     #[test]

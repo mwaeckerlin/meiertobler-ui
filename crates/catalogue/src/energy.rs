@@ -1921,6 +1921,8 @@ pub fn report_window(rows: &[EnergyRow], settings: &EnergySettings, start: i64, 
 }
 
 /// Report an exact interval, clipping the first and last local hour, day, month or year.
+/// Hourly 24-hour reports prefer recorded local-hour comparisons for elapsed gaps. Future hours
+/// keep the fitted forecast. Both use the tariff of the time for which energy is reported.
 pub fn report_interval(rows: &[EnergyRow], settings: &EnergySettings, interval: std::ops::Range<i64>, step: Step, now: i64, context: &Context) -> Report {
     costs(rows, settings, &Range::window(interval.start, interval.end, step), now, Some(context))
 }
@@ -1969,11 +1971,12 @@ struct Range {
     to_day: i64,
     step: Step,
     bounds: Vec<(i64, i64, String)>,
+    rolling_day: bool,
 }
 
 impl Range {
     fn days(from_day: i64, to_day: i64, step: Step) -> Range {
-        Range { start: zurich::midnight(from_day), end: zurich::midnight(to_day + 1), from_day, to_day, step, bounds: row_bounds(from_day, to_day, step) }
+        Range { start: zurich::midnight(from_day), end: zurich::midnight(to_day + 1), from_day, to_day, step, bounds: row_bounds(from_day, to_day, step), rolling_day: false }
     }
 
     fn window(start: i64, end: i64, step: Step) -> Range {
@@ -1990,7 +1993,8 @@ impl Range {
             if let Some(last) = bounds.last_mut() { last.1 = end; }
             bounds
         };
-        Range { start, end, from_day, to_day, step, bounds }
+        let rolling_day = step == Step::Hour && end.saturating_sub(start) == zurich::DAY;
+        Range { start, end, from_day, to_day, step, bounds, rolling_day }
     }
 }
 
@@ -2105,33 +2109,60 @@ fn costs(rows: &[EnergyRow], settings: &EnergySettings, range: &Range, now: i64,
     let models = context.map(crate::projection::models);
     let projecting: Vec<(Consumer, &crate::projection::Model)> =
         models.iter().flatten().filter(|(_, m)| m.method != Method::None).map(|(c, m)| (*c, m)).collect();
+    let gap_profile = context.filter(|_| range.rolling_day || projecting.is_empty()).and_then(|context| {
+        let recorded: &[EnergyRow] = if range.rolling_day { &context.fit } else { &rows };
+        crate::projection::GapProfile::new(recorded, range.rolling_day.then_some(context), range.start, range.end, now)
+    });
+    let mut hourly_gap = (i64::MIN, None);
+    let mut gap_method = None;
+    let mut gap_seconds = 0;
     // the past seconds without values, the seconds after now, and of both those whose hour has no
     // recorded outdoor temperature
     let (mut projected_seconds, mut forecast_seconds, mut normal_seconds) = (0_i64, 0_i64, 0_i64);
     // the lowest and the highest price per kWh of the quarter hours that carry projected energy and
     // have a tariff; a price may be zero or negative
     let mut prices: Option<(f64, f64)> = None;
-    if let (Some(context), false) = (context, projecting.is_empty()) {
+    if let (Some(context), Some(models)) = (context, &models)
+        && (!projecting.is_empty() || gap_profile.is_some()) {
         // every quarter hour of the range, the first and the last one as far as the range reaches
         let mut bucket = range.start - range.start.rem_euclid(QUARTER);
         while bucket < range.end {
             let (from, stop) = (first(bucket), (bucket + QUARTER).min(range.end));
             let elapsed = (stop.min(now) - from).max(0);
-            let missing = elapsed - bucket_covered.get(&bucket).copied().unwrap_or(0).clamp(0, elapsed);
-            let future = (stop - from.max(now)).max(0);
-            if let (true, Some(index)) = (missing + future > 0, row_of(&out, from)) {
-                let hour = bucket - bucket.rem_euclid(HOUR);
+            let hour = bucket - bucket.rem_euclid(HOUR);
+            let uncovered = elapsed - bucket_covered.get(&bucket).copied().unwrap_or(0).clamp(0, elapsed);
+            if uncovered > 0 && hour != hourly_gap.0 {
+                hourly_gap = (hour, gap_profile.as_ref().and_then(|profile| profile.at(hour)));
+            }
+            let gap = hourly_gap.1.as_ref().filter(|_| uncovered > 0);
+            let (empirical, missing) = if gap.is_some() { (uncovered, 0) }
+                else if projecting.is_empty() { (0, 0) }
+                else { (0, uncovered) };
+            let future = if projecting.is_empty() { 0 } else { (stop - from.max(now)).max(0) };
+            let restored = empirical + missing;
+            if let (true, Some(index)) = (restored + future > 0, row_of(&out, from)) {
                 let local = zurich::local(from);
                 let (day, minute) = (local.div_euclid(zurich::DAY), (local.rem_euclid(zurich::DAY) / 60) as u32);
                 let price = tariff_at(&tariffs, day).map(|(tariff, _)| tariff.price(tariff.high(day, minute)));
                 let target = &mut out[index];
-                target.projected_seconds += missing;
+                target.projected_seconds += restored;
                 target.forecast_seconds += future;
-                projected_seconds += missing;
+                projected_seconds += restored;
                 forecast_seconds += future;
+                if let Some(gap) = gap {
+                    gap_seconds += empirical;
+                    gap_method = Some(match (gap_method, gap.method) {
+                        (Some(Method::Mean), _) | (_, Method::Mean) => Method::Mean,
+                        (Some(Method::ProfileDay), _) | (_, Method::ProfileDay) => Method::ProfileDay,
+                        _ => Method::ProfileWeek,
+                    });
+                }
                 let temperature = missing > 0 && projecting.iter().any(|(_, model)| model.uses_temperature_at(hour, context, None, false));
+                let empirical_temperature = empirical > 0 && projecting.iter().any(|(consumer, model)|
+                    context.simulation.contains_key(consumer.code()) && model.uses_temperature_at(hour, context, None, true));
                 let future_temperature = future > 0 && projecting.iter().any(|(c, model)| model.uses_temperature_at(hour, context, context.circuit_modes.get(c.code()).copied(), true));
-                let duration = (if temperature { missing } else { 0 }) + (if future_temperature { future } else { 0 });
+                let duration = (if temperature { missing } else { 0 }) + (if empirical_temperature { empirical } else { 0 })
+                    + (if future_temperature { future } else { 0 });
                 if duration > 0 {
                     let (value, from_normal) = context.temperature(hour);
                     if from_normal {
@@ -2141,8 +2172,9 @@ fn costs(rows: &[EnergyRow], settings: &EnergySettings, range: &Range, now: i64,
                         TemperatureSummary::record(&mut target.measured_outdoor, value, duration);
                     }
                 }
-                for (consumer, model) in &projecting {
-                    let kwh = model.projected_energy(*consumer, hour, missing, future, context);
+                for (consumer, model) in models {
+                    let recorded = gap.map_or(0., |gap| model.adjust_gap_energy(gap.energy(*consumer, empirical), hour, empirical, context));
+                    let kwh = recorded + model.projected_energy(*consumer, hour, missing, future, context);
                     if kwh == 0.0 {
                         continue;
                     }
@@ -2242,11 +2274,11 @@ fn costs(rows: &[EnergyRow], settings: &EnergySettings, range: &Range, now: i64,
         for cost in target.consumers.values_mut() {
             cost.chf = cost.energy_chf + cost.fee_chf;
         }
-        target.kwh = target.consumers.values().map(|c| c.kwh).sum();
-        target.untariffed_kwh = target.consumers.values().map(|c| c.untariffed_kwh).sum();
+        target.kwh = target.consumers.values().fold(0.0, |sum, cost| sum + cost.kwh);
+        target.untariffed_kwh = target.consumers.values().fold(0.0, |sum, cost| sum + cost.untariffed_kwh);
         target.chf = target.consumers.values().map(|c| c.chf).sum::<f64>() + target.fees_unallocated_chf;
-        target.projected_kwh = target.consumers.values().map(|c| c.projected_kwh).sum();
-        target.projected_untariffed_kwh = target.consumers.values().map(|c| c.projected_untariffed_kwh).sum();
+        target.projected_kwh = target.consumers.values().fold(0.0, |sum, cost| sum + cost.projected_kwh);
+        target.projected_untariffed_kwh = target.consumers.values().fold(0.0, |sum, cost| sum + cost.projected_untariffed_kwh);
         target.projected_chf = target.consumers.values().map(|c| c.projected_chf).sum::<f64>() + target.projected_fees_unallocated_chf;
         for shared in [Consumer::Heating, Consumer::Cooling, Consumer::Pool] {
             if let Some(cost) = target.consumers.remove(shared.code()) {
@@ -2353,12 +2385,16 @@ fn costs(rows: &[EnergyRow], settings: &EnergySettings, range: &Range, now: i64,
         projection.methods = present
             .iter()
             .filter(|c| !c.heater() && **c != Consumer::Pool)
-            .map(|c| (c.code().to_owned(), models.get(c).map_or(Method::None, |m| m.method)))
+            .map(|c| {
+                let fitted = models.get(c).map_or(Method::None, |m| m.method);
+                let method = if gap_seconds == projected_seconds && forecast_seconds == 0 { gap_method.unwrap_or(fitted) } else { fitted };
+                (c.code().to_owned(), method)
+            })
             .collect();
         // every projecting model needs its residuals for the range; each projects the same hours
         let hours = (projected_seconds + forecast_seconds) as f64 / HOUR as f64;
         let variance: Option<f64> = projecting.iter().map(|(_, m)| m.sigma.map(|s| s * s * hours)).sum();
-        if let (Some(variance), true) = (variance, projected_seconds + forecast_seconds > 0) {
+        if let (Some(variance), true) = (variance, gap_seconds == 0 && projected_seconds + forecast_seconds > 0) {
             let margin = 1.96 * variance.sqrt();
             let (measured, projected) = (total.kwh, total.projected_kwh);
             let estimate = measured + projected;
