@@ -299,29 +299,77 @@ test('F19 F33 the changes keep the heat pump apart from the local settings and t
   await expect(page.locator('form.settings-form > [role="status"]')).toHaveAttribute('data-state', 'saved')
 })
 
-test('F33 service settings wait for a pending write while personal controls stay available', async ({ page }) => {
+test('F33 service settings save pending edits in order while personal controls stay available', async ({ page }) => {
   await loggedIn(page, 'postgres')
-  await page.goto(`${base('postgres')}/settings`)
-  const points = field(page, 'HISTORY_MAX_POINTS')
-  // the browser holds the save until the test lets it go
-  let release: () => void = () => {}
-  const held = new Promise<void>((resolve) => { release = resolve })
-  await page.route('**/api/settings', async (route) => { await held; await route.continue() })
+  await page.goto(`${base('postgres')}/settings?all`)
+  const name = 'HISTORY_MAX_POINTS'
+  const points = field(page, name)
+  const limit = points.locator('input')
   const status = page.locator('form.settings-form > [role="status"]')
-  await points.locator('input').fill('800')
-  try {
-    await expect(points.locator('input')).toBeDisabled()
-    await expect(page.locator('input[name="level-settings"]').first()).toBeEnabled()
-    await expect(page.locator('select[name="language-settings"]')).toBeEnabled()
-  } finally {
-    release()
+  const language = page.locator('select[name="language-settings"]')
+  const originalLanguage = await language.inputValue()
+  const newLanguage = originalLanguage === 'en' ? 'de' : 'en'
+  const level = (choice: Level) => page.locator(`input[name="level-settings"][value="${choice}"]`)
+  const originalLevel = await page.locator('input[name="level-settings"]:checked').inputValue() as Level
+  const newLevel = originalLevel === 'expert' ? 'standard' : 'expert'
+
+  const expected = [{ operating: { [name]: '800' } }, { operating: { [name]: '850' } }]
+  const writes: unknown[] = []
+  let releaseFirst!: () => void
+  let releaseSecond!: () => void
+  const gates = [
+    new Promise<void>(resolve => { releaseFirst = resolve }),
+    new Promise<void>(resolve => { releaseSecond = resolve })
+  ]
+  const settingsPath = '**/api/settings'
+  await page.route(settingsPath, async route => {
+    const request = route.request()
+    if (request.method() === 'POST') {
+      writes.push(request.postDataJSON())
+      await gates[writes.length - 1]
+    }
+    await route.continue()
+  })
+  const storedLimit = async () => {
+    const answer = await page.request.get(`${base('postgres')}/api/operating`)
+    expect(answer.ok()).toBe(true)
+    const { fields } = await answer.json() as { fields: { name: string, value: string }[] }
+    return fields.find(field => field.name === name)?.value
   }
+  try {
+    await limit.fill('800')
+    await expect.poll(() => writes).toEqual(expected.slice(0, 1))
+    await expect(limit).toBeEnabled()
+    await limit.fill('825')
+    await limit.fill('850')
+    // Leaving the service form requests another save while the first write is still held.
+    await language.focus()
+    await language.selectOption(newLanguage)
+    await expect(page.locator('html')).toHaveAttribute('lang', newLanguage)
+    await level(newLevel).check()
+    await expect(level(newLevel)).toBeChecked()
+    await expect(status).toHaveAttribute('data-state', 'unsaved')
+    expect(writes).toEqual(expected.slice(0, 1))
+
+    releaseFirst()
+    await expect.poll(() => writes).toEqual(expected)
+    await expect.poll(storedLimit).toBe('800')
+    await expect(limit).toHaveValue('850')
+    await expect(status).toHaveAttribute('data-state', 'unsaved')
+    releaseSecond()
+    await expect(status).toHaveAttribute('data-state', 'saved')
+    await expect.poll(storedLimit).toBe('850')
+    expect(writes).toEqual(expected)
+  } finally {
+    releaseFirst()
+    releaseSecond()
+    await page.unroute(settingsPath)
+    await language.selectOption(originalLanguage)
+    await expect(page.locator('html')).toHaveAttribute('lang', originalLanguage)
+    await chooseLevel(page, originalLevel)
+  }
+  await points.locator('button.reset').click()
   await expect(status).toHaveAttribute('data-state', 'saved')
-  await expect(points.locator('input')).toBeEnabled()
-  await expect(points.locator('input')).toHaveValue('800')
-  await page.unroute('**/api/settings')
-  await points.getByRole('button', { name: 'Vorgabe verwenden' }).click()
-  await expect(page.locator('form.settings-form > [role="status"]')).toHaveAttribute('data-state', 'saved')
 })
 
 test('F20 with SETTINGS_DIALOG=false the dialog is hidden and the API refuses changes', async ({ page }) => {

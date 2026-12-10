@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
-import { base, card, chooseLevel, csrf, fake, loggedIn, openChartMenu, openChartTable, reset, resetView } from './stack'
+import { base, card, chooseLevel, csrf, fake, loggedIn, openChartMenu, openChartTable, overviewReady, reset, resetView } from './stack'
 
 const add = (page: Page) => page.locator('button[data-board-action="add"]')
 const editor = (page: Page) => page.getByRole('dialog')
@@ -30,7 +30,12 @@ test('current selections distinguish a resting signal and an unsupported sensor 
     if (entry.value === null) await fake('status', 'POST', { unit: entry.unit, id: entry.id, status: 416 })
     else await fake('values', 'POST', { unit: entry.unit, id: entry.id, value: entry.value })
   }
+  const unavailable = await page.request.get(base('postgres') + '/api/units/1/1/datapoints/1002')
+  expect((await unavailable.json()).code).toBe('device_not_available')
+  const inventory = page.waitForResponse(response => new URL(response.url()).pathname === '/api/units/inactive')
   await page.reload()
+  expect(await (await inventory).json()).toHaveProperty(['1/1/1002'])
+  await overviewReady(page)
   await chooseLevel(page, 'expert')
   await add(page).click()
   const dialog = editor(page)
@@ -38,9 +43,11 @@ test('current selections distinguish a resting signal and an unsupported sensor 
   for (const entry of cases) {
     await dialog.getByRole('searchbox').fill(entry.key)
     const row = dialog.locator('[data-option]').filter({ has: page.locator('input[value="' + entry.key + '"]') })
-    await expect(row.getByRole('checkbox')).toBeEnabled()
-    if (entry.missing) await expect(row).toHaveAttribute('data-no-reading', '')
-    else await expect(row.locator('.chart-editor-value')).toHaveText(/^0\s*kW$/)
+    if (entry.missing) await expect(row).toHaveCount(0)
+    else {
+      await expect(row.getByRole('checkbox')).toBeEnabled()
+      await expect(row.locator('.chart-editor-value')).toHaveText(/^0\s*kW$/)
+    }
   }
 })
 
@@ -119,7 +126,7 @@ test('F28 one tile can switch between current readings and history without losin
   const dialog = editor(page)
   const current = dialog.getByRole('radio',{name:'Aktuelle Messwerte',exact:true})
   const history = dialog.getByRole('radio',{name:'Zeitverlauf',exact:true})
-  const extrema = dialog.getByRole('checkbox',{name:/Tages|24 Stunden/})
+  const extrema = dialog.getByRole('checkbox', { name: 'Minimum und Maximum', exact: true })
   await current.check()
   await choose(dialog,supply)
   await expect(options(dialog,supply).locator('xpath=..').locator('.chart-editor-value')).toHaveText(/37[.,]4\s*°C/)
@@ -321,14 +328,22 @@ test('F28 missing readings stay out of the dashboard at every level without losi
   const absent = '1/1/1002', present = 'controller/1115', supply = '1/1/1001', single = 'value:'+absent
   await page.goto(root+'/system')
   await fake('values','POST',{unit:'1/1',id:1002,value:-273.15})
+  await expect.poll(async () => {
+    const inventory = await (await page.request.get(root+'/api/units/inactive')).json()
+    return Object.hasOwn(inventory, absent)
+  }, { timeout: 60_000 }).toBe(true)
   await fake('values','POST',{unit:'controller',id:1115,value:8.4})
-  const layout = {chosen:true,added:[single,'custom:1','custom:2','custom:3'],custom:{'custom:1':[absent],'custom:2':[present,absent],'custom:3':['1/9/1001']}}
+  const layout = {chosen:true,display:{[single]:'history'},added:['custom:1','custom:2','custom:3'],custom:{'custom:1':[absent],'custom:2':[present,absent],'custom:3':['1/9/1001']}}
   expect((await page.request.post(root+'/api/view',{headers:{'x-csrf-token':await csrf(page,root)},data:{level:'expert',layout}})).ok()).toBe(true)
   await page.route(url => url.pathname === '/api/history',async route => {
     const response = await route.fetch()
     const data = await response.json(), params = new URL(route.request().url()).searchParams
     const keys = params.get('series')!.split(',')
-    if (keys.includes(absent)) data.series[absent] = []
+    if (keys.includes(absent)) {
+      const from = Number(params.get('from'))
+      const to = Number(params.get('to'))
+      data.series[absent] = to - from > 86_400 ? [{t:from+60,v:28.4},{t:from+120,v:29.2}] : []
+    }
     if (keys.includes(present)) data.series[present] = [{t:Number(params.get('from'))+60,v:8.4}]
     if (keys.includes(supply)) data.series[supply] = [{t:Number(params.get('from'))+60,v:39.2}]
     await route.fulfill({response,json:data})
@@ -336,7 +351,6 @@ test('F28 missing readings stay out of the dashboard at every level without losi
   await page.goto(root)
   for (const level of ['expert','standard','beginner','expert'] as const) {
     await chooseLevel(page,level)
-    const expert = level === 'expert'
     const partial = card(page,'custom:2')
     await expect(partial).toBeVisible()
     await expect(card(page,'custom:1')).toHaveCount(0)
@@ -352,26 +366,47 @@ test('F28 missing readings stay out of the dashboard at every level without losi
     const dialog = editor(page)
     await dialog.getByRole('searchbox').fill(absent)
     const choice = dialog.locator('[data-option] input[value="'+absent+'"]')
-    if (expert) {
-      await expect(choice).toBeEnabled()
-      await expect(choice).toBeChecked()
-      await expect(choice).toHaveAccessibleName(/Kein Messwert/)
-      await expect(choice.locator('xpath=..')).toHaveAttribute('data-no-reading','')
-    } else {
-      await expect(choice).toHaveCount(0)
-      await expect(selected(dialog)).toHaveCount(1)
-      await dialog.getByRole('textbox',{name:'Titel',exact:true}).fill('Vergleich '+level)
-      await dialog.getByRole('searchbox').fill(supply)
-      await options(dialog,supply).check()
-      const savedSeries = async () => (await (await page.request.get(root+'/api/view')).json()).layout.custom['custom:2']
-      await expect.poll(savedSeries).toEqual([present,absent,supply])
-      await options(dialog,supply).uncheck()
-      await expect.poll(savedSeries).toEqual([present,absent])
-    }
+    await expect(choice).toHaveCount(0)
+    await expect(selected(dialog)).toHaveCount(1)
+    await dialog.getByRole('textbox',{name:'Titel',exact:true}).fill('Vergleich '+level)
+    await dialog.getByRole('searchbox').fill(supply)
+    await options(dialog,supply).check()
+    const savedSeries = async () => (await (await page.request.get(root+'/api/view')).json()).layout.custom['custom:2']
+    await expect.poll(savedSeries).toEqual([present,absent,supply])
+    await options(dialog,supply).uncheck()
+    await expect.poll(savedSeries).toEqual([present,absent])
     await page.keyboard.press('Escape')
     const saved = (await (await page.request.get(root+'/api/view')).json()).layout
     expect(saved.custom['custom:2']).toEqual([present,absent])
   }
+  await page.getByRole('button',{name:'7 Tage',exact:true}).click()
+  const partial = card(page,'custom:2')
+  await expect(partial.locator('.chart-ends [data-series="'+absent+'"]')).toBeVisible()
+  await openChartMenu(partial)
+  await partial.locator('[data-board-action="configure"]').click()
+  const dialog = editor(page)
+  await dialog.getByRole('searchbox').fill(absent)
+  await expect(options(dialog,absent)).toBeChecked()
+  await expect(selected(dialog).filter({hasText:'Rücklauftemperatur IST'})).toBeVisible()
+  await dialog.getByRole('radio',{name:'Aktuelle Messwerte',exact:true}).check()
+  await expect(options(dialog,absent)).toHaveCount(0)
+  await expect(selected(dialog)).toHaveCount(1)
+  await page.keyboard.press('Escape')
+  expect((await (await page.request.get(root+'/api/view')).json()).layout.custom['custom:2']).toEqual([present,absent])
+  await expect(card(page,single)).toHaveCount(0)
+  await add(page).click()
+  await dialog.getByRole('button',{name:'Messwerte und Vorlagen',exact:true}).click()
+  await dialog.getByRole('combobox',{name:'Karte auswählen',exact:true}).selectOption(single)
+  const addPreset = dialog.getByRole('button',{name:'Hinzufügen',exact:true})
+  const history = dialog.getByRole('radio',{name:'Zeitverlauf',exact:true})
+  await expect(history).toBeChecked()
+  await expect(addPreset).toBeEnabled()
+  await dialog.getByRole('radio',{name:'Aktuelle Messwerte',exact:true}).check()
+  await expect(addPreset).toBeDisabled()
+  await history.check()
+  await addPreset.click()
+  await expect(dialog).toHaveCount(0)
+  await expect(card(page,single)).toBeVisible()
 })
 
 test('F30 creates and edits independently named charts with five chosen readings, mixed units and keyboard ordering (postgres)', async ({ page }) => {
@@ -538,6 +573,10 @@ test('F30 the modal series picker contains focus and Escape returns to the uncha
   await expect(add(page)).toBeFocused()
   await add(page).click()
   await expect(selected(dialog)).toHaveCount(0)
-  await dialog.getByRole('button',{name:'Schliessen',exact:true}).click()
+  await expect(dialog.getByRole('button', { name: 'Schliessen', exact: true })).toHaveCount(0)
+  const bounds = (await dialog.boundingBox())!
+  expect(bounds.x).toBeGreaterThan(1)
+  await page.mouse.click(bounds.x / 2, bounds.y + bounds.height / 2)
   await expect(dialog).toHaveCount(0)
+  await expect(add(page)).toBeFocused()
 })

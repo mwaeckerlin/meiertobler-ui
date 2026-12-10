@@ -161,7 +161,8 @@ test('F11 the language field stays recognisable and keyboard accessible on a nar
     await picker.focus()
     await expect(picker).toBeFocused()
     const bounds = await picker.boundingBox()
-    expect(bounds!.height).toBeGreaterThanOrEqual(44)
+    // Firefox can return 43.99998 for a rendered height of 44 CSS pixels.
+    expect(Math.round(bounds!.height * 64) / 64).toBeGreaterThanOrEqual(44)
     expect(bounds!.x).toBeGreaterThanOrEqual(0)
     expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(320)
     return picker

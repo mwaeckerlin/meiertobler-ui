@@ -943,9 +943,9 @@ mod power_tests {
         let mut day = Elapsed::default();
         day.add(&report, base, end);
         assert_eq!(day.kwh, 10.);
-        assert_eq!(day.consumers["circuit_1_1"], Some((0., 5.5, true)));
-        assert_eq!(day.consumers["circuit_1_2"], Some((0., 3.5, true)));
-        assert_eq!(day.consumers["hot_water"], Some((0., 1., false)));
+        assert_eq!(day.consumers["circuit_1_1"], Some((0., 5.5)));
+        assert_eq!(day.consumers["circuit_1_2"], Some((0., 3.5)));
+        assert_eq!(day.consumers["hot_water"], Some((0., 1.)));
     }
 
     #[test]
@@ -973,17 +973,18 @@ mod power_tests {
     #[test]
     fn daily_extrema_use_only_the_window_and_preserve_recorded_minima_and_maxima() {
         let point = |t, v, min, max| HistoryPoint { t, v, min, max };
+        let day = zurich::DAY as f64;
         let hours = key(Unit::sub(1007, 1), 1033);
         let answer = HistoryAnswer { resolution: "hour".into(), explicit_gaps: true, series: BTreeMap::from([
             (hours.clone(), vec![
                 point(0.0, Some(1.0), None, None),
                 point(1.0, Some(10.0), Some(8.0), Some(12.0)),
                 point(200.0, None, None, None),
-                point(DAY, Some(14.0), None, None),
-                point(DAY + 1.0, Some(99.0), None, None),
+                point(day, Some(14.0), None, None),
+                point(day + 1.0, Some(99.0), None, None),
             ]),
         ]) };
-        let bounds = recorded_extrema(&answer, 1.0, DAY + 1.0);
+        let bounds = recorded_extrema(&answer, 1.0, day + 1.0);
         assert_eq!(bounds[&hours], (8.0, 14.0));
         assert_eq!(bounds["chart:hours:1007/1"], (8.0, 14.0));
     }
@@ -1470,7 +1471,7 @@ fn value_cards(discovery: &Discovery, latest: RwSignal<Latest>, bounds: RwSignal
         }),
     );
 
-    // a value card for any readable datapoint: of the enabled parts, at «Profi» of every part
+    // A value card for each readable datapoint of a part in use.
     for u in value_parts(discovery) {
         for dp in Catalogue::embedded().datapoints_of(u) {
             let (id, part) = (dp.id, unit_name(u));
@@ -1558,10 +1559,8 @@ fn rows() -> Vec<Row> {
 }
 
 fn value_parts(discovery: &Discovery) -> Vec<Unit> {
-    let parts = if level() == Level::Expert {
-        discovery.units.iter().filter_map(|state| state.unit()).collect()
-    } else { discovery.enabled() };
-    std::iter::once(Unit::Controller).chain(parts.into_iter().filter(|u| *u != Unit::Controller)).collect()
+    std::iter::once(Unit::Controller)
+        .chain(discovery.enabled().into_iter().filter(|u| *u != Unit::Controller)).collect()
 }
 
 /// An absent key has not been read. An empty entry is a completed read without a usable sample.
@@ -1569,17 +1568,26 @@ fn missing_series(points: &Points) -> BTreeSet<String> {
     points.iter().filter(|(_, values)| values.is_empty()).map(|(key, _)| key.clone()).collect()
 }
 
-fn series_options(series: impl IntoIterator<Item = Series>, missing: &BTreeSet<String>, latest: &Latest) -> Vec<SeriesOption> {
+fn series_options(
+    series: impl IntoIterator<Item = Series>,
+    missing: &BTreeSet<String>,
+    latest: &Latest,
+    inactive: &BTreeMap<String, i64>,
+    history: Option<&Data>,
+) -> Vec<SeriesOption> {
     series.into_iter()
         .filter_map(|s| {
             let dp = dp_of(s.unit, s.id)?;
             let unit = crate::format::unit_label(dp.unit.as_deref());
-            let current_value = match latest.get(&s.key()).and_then(|answer| answer.as_ref().ok()) {
-                Some(Reading::Value { value, .. }) => Some(crate::format::value_text(dp, value)),
+            let key = s.key();
+            let inactive_now = crate::status::confirmed_inactive(s.unit, s.id, inactive.get(&key).copied());
+            let current_value = match latest.get(&key).and_then(|answer| answer.as_ref().ok()) {
+                Some(Reading::Value { value, .. }) if !inactive_now => Some(crate::format::value_text(dp, value)),
                 _ => None,
             };
             Some(SeriesOption {
-                no_reading: missing.contains(&s.key()), key: s.key(), name: datapoint_name(dp),
+                inactive: inactive_now && !history.is_some_and(|data| data.has_values(&key)),
+                no_reading: missing.contains(&key), key, name: datapoint_name(dp),
                 part: unit_name(s.unit), part_number: s.unit.circuit_number(),
                 search_aliases: crate::format::unit_search_aliases(s.unit), unit, current_value, numeric: measurement_extrema(s),
             })
@@ -1609,6 +1617,20 @@ pub fn Overview() -> impl IntoView {
     let live = RwSignal::new((Points::new(), Gaps::new()));
     let first_live_round = RwSignal::new(true);
     let latest = RwSignal::new(Latest::new());
+    let inactive = RwSignal::new(BTreeMap::<String, i64>::new());
+    let inventory_pending = StoredValue::new(false);
+    let refresh_inactive = move || {
+        if inventory_pending.try_get_value() != Some(false) { return; }
+        inventory_pending.set_value(true);
+        spawn_local(async move {
+            if let Ok(snapshot) = crate::status::read_inactive_datapoints().await {
+                let _ = inactive.try_set(snapshot);
+            }
+            let _ = inventory_pending.try_set_value(false);
+        });
+    };
+    refresh_inactive();
+    crate::pages::on_connection_restored(refresh_inactive);
     let daily = RwSignal::new(Bounds::new());
     let history = RwSignal::new(None::<Result<HistoryAnswer, Failure>>);
     let report = RwSignal::new(None::<Report>);
@@ -1758,6 +1780,7 @@ pub fn Overview() -> impl IntoView {
                 let window = selected_interval();
                 if info.active {
                     fetch_history(keys.clone(), window);
+                    if round_number > 0 { refresh_inactive(); }
                 }
                 // the costs once every fifteen rounds of a minute
                 if round_number % 15 == 0 {
@@ -2035,7 +2058,8 @@ pub fn Overview() -> impl IntoView {
                 if card.key == "grid" && s.unit == Unit::Controller && s.id == 1106 {
                     return latest.with(|l| value_text(l, s.unit, s.id).is_some());
                 }
-                !crate::status::inactive_datapoint(s.unit, s.id)
+                let at = inactive.with(|entries| entries.get(key).copied());
+                !crate::status::confirmed_inactive(s.unit, s.id, at)
             }))
         }).map(|card| card.key.clone()).collect::<BTreeSet<_>>())
     });
@@ -2143,14 +2167,16 @@ pub fn Overview() -> impl IntoView {
         missing
     });
     let options = Memo::new(move |_| match units() {
-        Some(Ok(discovery)) => missing_history.with(|missing| latest.with(|values|
-            series_options(recorded_series(Catalogue::embedded(), &discovery.enabled()), missing, values))),
+        Some(Ok(discovery)) => missing_history.with(|missing| latest.with(|values| inactive.with(|inventory| data.with(|answer| {
+            let history = answer.as_ref().and_then(|(data, _)| data.as_ref());
+            series_options(recorded_series(Catalogue::embedded(), &discovery.enabled()), missing, values, inventory, history)
+        })))),
         _ => Vec::new(),
     });
     let value_options = Memo::new(move |_| match units() {
-        Some(Ok(discovery)) => missing_values.with(|missing| latest.with(|values|
+        Some(Ok(discovery)) => missing_values.with(|missing| latest.with(|values| inactive.with(|inventory|
             series_options(value_parts(&discovery).into_iter().flat_map(|u|
-                Catalogue::embedded().datapoints_of(u).map(move |dp| Series::new(u, dp.id))), missing, values))),
+                Catalogue::embedded().datapoints_of(u).map(move |dp| Series::new(u, dp.id))), missing, values, inventory, None)))),
         _ => Vec::new(),
     });
 

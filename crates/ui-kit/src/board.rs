@@ -2,10 +2,10 @@
 
 use crate::chart_editor::{ChartEdit, ChartEditor, selection_title};
 use crate::icons::{Icon, icon};
-use crate::board_move::ChartGrip;
+use crate::board_move::{BoardDrag, ChartGrip};
 use crate::charts::BoardChartActions;
 use crate::text::{t, tf};
-use crate::view::{CardDisplay, Layout, Level, Size, layout, level, update_layout};
+use crate::view::{CardDisplay, Layout, Size, layout, update_layout};
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
@@ -81,6 +81,8 @@ pub struct SeriesOption {
     pub numeric: bool,
     pub search_aliases: String,
     pub no_reading: bool,
+    /// The device has confirmed this reading absent or inactive for the requested display.
+    pub inactive: bool,
 }
 
 /// The row of the own charts; an application names it among its rows to give it a heading.
@@ -284,8 +286,8 @@ fn DashboardCard(
                             menu_open.set(false); on_remove.run(key.get_value());
                         }>{move || t("ui.card.remove")}</button>
                     </div>
-                    <div class="table" hidden=move || !menu.show_table.get()>
-                        {crate::charts::chart_table_tools(move |_| menu_open.set(false))}
+                    <div class="table" role="group" data-chart-table-content="" tabindex="-1" aria-label=t("ui.chart.table") hidden=move || !menu.show_table.get()>
+                        {crate::charts::chart_table_tools()}
                         <div node_ref=menu.table></div>
                     </div>
                 </crate::popover::Popover>
@@ -309,6 +311,8 @@ pub fn Board(
     #[prop(optional)] on_preview: Option<Callback<Vec<String>>>,
 ) -> impl IntoView {
     if let Some(format) = title_format { provide_context(format); }
+    let dragging = RwSignal::new(false);
+    provide_context(BoardDrag(dragging));
     let custom = Memo::new(move |_| layout().custom);
     let cards = Memo::new_owning(move |_| (custom.with(|custom| available(cards.get(), custom)), true));
     let edit_chart = RwSignal::new(None::<(Option<String>, ChartEdit)>);
@@ -330,19 +334,6 @@ pub fn Board(
         update_layout(|l| *l = next);
         if let Some((key, selector)) = focus { focus_chart(key, selector); }
     };
-    let move_chart = Callback::new(move |(from, to, after): (String, String, bool)| {
-        if from == to { return; }
-        let mut next = read_layout();
-        let mut shown = arrange(&rows.get_untracked(), &cards.get_untracked(), &defaults.get_untracked(), &next);
-        shown.sort_by_key(|card| next.card_display(&card.key) == CardDisplay::History);
-        let mut order: Vec<_> = shown.into_iter().map(|c| c.key).collect();
-        if !order.contains(&from) { return; }
-        order.retain(|key| key != &from);
-        let Some(index) = order.iter().position(|key| key == &to) else { return };
-        order.insert(index + usize::from(after), from.clone());
-        next.set_dashboard_card_order(order);
-        apply(next, Some((from, "[data-chart-grip]")));
-    });
     let on_configure = Callback::new(move |key: String| {
         let next = read_layout();
         let Some(card) = cards.get_untracked().into_iter().find(|c| c.key == key) else { return };
@@ -391,17 +382,16 @@ pub fn Board(
         if creating { edit_chart.set(None); }
         apply(next, creating.then_some((key, "[data-board-action=rename]")));
     });
-    let index = Memo::new_owning(move |_| {
-        let by_key: std::collections::BTreeMap<_, _> = cards.get().into_iter().map(|card| (card.key.clone(), card)).collect();
+    let index = Memo::new_owning(move |previous| {
+        let mut by_key: std::collections::BTreeMap<_, _> = cards.get().into_iter().map(|card| (card.key.clone(), card)).collect();
+        // Keep a held card mounted when its last available series disappears.
+        if dragging.get() && let Some(previous) = previous {
+            for (key, card) in previous { by_key.entry(key).or_insert(card); }
+        }
         (by_key, true)
     });
-    let selectable = |source: Signal<Vec<SeriesOption>>| Signal::derive(move || {
-        source.with(|items| items.iter().filter(|item| !item.no_reading || level() == Level::Expert).cloned().collect::<Vec<_>>())
-    });
-    let history_choices = selectable(series);
-    let value_choices = selectable(value_series);
     let missing = move |options: Signal<Vec<SeriesOption>>| Memo::new(move |_| options.with(|rows| rows.iter()
-        .filter(|row| row.no_reading).map(|row| row.key.clone()).collect::<std::collections::BTreeSet<_>>()));
+        .filter(|row| row.no_reading || row.inactive).map(|row| row.key.clone()).collect::<std::collections::BTreeSet<_>>()));
     let missing_plots = missing(series);
     let missing_values = missing(value_series);
     let show_card = move |card: &Card, prefs: &Layout| {
@@ -409,17 +399,38 @@ pub fn Board(
         let history = prefs.card_display(&card.key) == CardDisplay::History;
         if prefs.custom.contains_key(&card.key) {
             let choices = if history { series } else { value_series };
-            return choices.with(|rows| rows.iter().any(|row| !row.no_reading && selected.contains(&row.key)));
+            return choices.with(|rows| rows.iter().any(|row| !row.no_reading && !row.inactive && selected.contains(&row.key)));
         }
         let missing = if history { missing_plots } else { missing_values };
         selected.is_empty() || missing.with(|keys| selected.iter().any(|key| !keys.contains(key)))
     };
-    let groups = Memo::new(move |_| {
+    let groups = Memo::new_owning(move |previous: Option<[Vec<String>; 2]>| {
+        // New readings can redraw a card immediately. Keep its slot stable through the drop.
+        if dragging.get() && let Some(groups) = previous { return (groups, false); }
         let prefs = current.get();
         let (values, history): (Vec<_>, Vec<_>) = arrange(&rows.get(), &cards.get(), &defaults.get(), &prefs)
             .into_iter().filter(|card| show_card(card, &prefs)).map(|card| card.key)
             .partition(|key| prefs.card_display(key) == CardDisplay::Values);
-        [values, history]
+        let groups = [values, history];
+        let changed = previous.as_ref() != Some(&groups);
+        (groups, changed)
+    });
+    let move_chart = Callback::new(move |(from, to, after): (String, String, bool)| {
+        if from == to { return; }
+        let mut next = read_layout();
+        let mut order: Vec<_> = if dragging.get_untracked() {
+            groups.with_untracked(|groups| groups.iter().flatten().cloned().collect())
+        } else {
+            let mut shown = arrange(&rows.get_untracked(), &cards.get_untracked(), &defaults.get_untracked(), &next);
+            shown.sort_by_key(|card| next.card_display(&card.key) == CardDisplay::History);
+            shown.into_iter().map(|card| card.key).collect()
+        };
+        if !order.contains(&from) { return; }
+        order.retain(|key| key != &from);
+        let Some(index) = order.iter().position(|key| key == &to) else { return };
+        order.insert(index + usize::from(after), from.clone());
+        next.set_dashboard_card_order(order);
+        apply(next, Some((from, "[data-chart-grip]")));
     });
     let on_remove = Callback::new(move |key: String| {
         let neighbor = groups.with_untracked(|groups| {
@@ -441,21 +452,23 @@ pub fn Board(
                 } />
             </div>
     };
+    let tiles = Memo::new(move |_| {
+        let all = cards.get();
+        let prefs = current.get();
+        let placed = arrange(&rows.get(), &all, &defaults.get(), &prefs);
+        let placed: std::collections::BTreeSet<_> = placed.into_iter().map(|card| card.key).collect();
+        all.into_iter().filter(|card| !placed.contains(&card.key) && show_card(card, &prefs))
+            .map(|card| (card.detail, card.key, card.name)).collect::<Vec<_>>()
+    });
     view! {
         <section class="board" aria-label=move || t("ui.board.label")>
             <div class="board-cards" data-row="dashboard">{group(0, "values")}{group(1, "history")}</div>
         </section>
         {move || edit_chart.get().map(|(key, initial)| view! {
-            <ChartEditor creating=key.is_none() initial=initial options=history_choices value_options=value_choices
+            <ChartEditor creating=key.is_none() initial=initial options=series value_options=value_series
                 on_preview=on_preview
                 on_reset=Callback::new(move |()| { edit_chart.set(None); update_layout(|d| *d = d.reset()); })
-                tiles={
-                    let all = cards.get_untracked();
-                    let placed = arrange(&rows.get_untracked(), &all, &defaults.get_untracked(), &read_layout());
-                    let visible: std::collections::BTreeSet<_> = placed.into_iter().map(|c| c.key).collect();
-                    let prefs = read_layout();
-                    all.into_iter().filter(|c| !visible.contains(&c.key) && untrack(|| show_card(c, &prefs))).map(|c| (c.detail, c.key, c.name)).collect()
-                }
+                tiles=tiles.into()
                 on_tile_defaults=Callback::new(move |key: String| {
                     let prefs = read_layout();
                     let series = prefs.chart_series.get(&key).or_else(|| prefs.custom.get(&key)).cloned()

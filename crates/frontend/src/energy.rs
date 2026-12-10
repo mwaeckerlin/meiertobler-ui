@@ -1100,7 +1100,9 @@ fn period_form(index: usize, period: &TariffPeriod, editable: bool, draft: RwSig
                 let filled = |p: &TariffPeriod| p.template.as_ref().is_some_and(|t| !t.product.is_empty());
                 let before = filled(p);
                 change(p);
-                if !before && filled(p) {
+                if !before && filled(p)
+                    && !baseline.with_untracked(|saved| saved.periods.iter().any(|period| period.valid_from == p.valid_from))
+                {
                     tariffs::start_at_validity(p, &taken);
                 }
             }
@@ -1611,7 +1613,13 @@ impl EnergyForm {
         let started = crate::state::generation();
         let answer = get::<SettingsAnswer>("/api/energy/settings").await?;
         if !crate::state::is_current(started) || self.answer.try_get_untracked().is_none() { return Ok(()); }
-        let matches = energy::validate_all(sent.clone()).is_ok_and(|expected| expected == answer.settings);
+        let matches = energy::validate_all(sent.clone()).is_ok_and(|mut expected| {
+            // The acknowledgement contains the stored settings, without the editor's proposed dates.
+            for period in &mut expected.periods {
+                period.date_proposed = false;
+            }
+            expected == answer.settings
+        });
         self.baseline.set(sent);
         if !matches {
             let newer = editable(answer.settings.clone());

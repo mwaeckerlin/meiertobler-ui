@@ -5,6 +5,9 @@ use web_sys::{Element, HtmlElement, PointerEvent};
 type Destination = (String, String, bool);
 type ActiveDrag = StoredValue<Option<Drag>, LocalStorage>;
 
+#[derive(Clone, Copy)]
+pub(crate) struct BoardDrag(pub RwSignal<bool>);
+
 #[derive(Copy, Clone, PartialEq)]
 enum Scope { Board, Series }
 
@@ -29,12 +32,14 @@ struct Drag {
     scope: Scope,
     scroll_area: Option<HtmlElement>,
     page: Option<HtmlElement>,
-    grid_width: i32,
+    page_height: Option<i32>,
+    row_grids: Vec<(HtmlElement, i32)>,
     pointer: i32,
     point: (i32, i32),
     grab: (f64, f64),
     translation: (f64, f64),
     scroll: (f64, f64),
+    wheel_during_drag: bool,
     target: Option<Element>,
     frame: Option<AnimationFrameRequestHandle>,
 }
@@ -49,6 +54,30 @@ impl Drag {
             |area| (f64::from(area.scroll_left()), f64::from(area.scroll_top())))
     }
 
+    fn keep_scroll_reachable(&mut self) {
+        let (Some(area), Some(floor)) = (&self.scroll_area, self.page_height) else { return };
+        if self.wheel_during_drag { return; }
+        let scroll_top = self.scroll.1 as i32;
+        let height = area.scroll_height();
+        let limit = height - area.client_height();
+        let current = area.scroll_top();
+        // Keep a held card under the pointer when a repaint shifts the viewport off the bottom.
+        let shortfall = if scroll_top == limit && current < limit {
+            area.set_scroll_top(scroll_top);
+            scroll_top - area.scroll_top()
+        } else if scroll_top > limit && current == limit {
+            scroll_top - limit
+        } else {
+            return;
+        };
+        if shortfall <= 0 { return; }
+        let floor = floor.max(height) + shortfall;
+        if area.style().set_property("--board-drag-page-height", &format!("{floor}px")).is_ok() {
+            self.page_height = Some(floor);
+            area.set_scroll_top(scroll_top);
+        }
+    }
+
     fn inside(&self, point: (i32, i32)) -> bool {
         let contains = |element: &HtmlElement| {
             let rect = element.get_bounding_client_rect();
@@ -59,25 +88,27 @@ impl Drag {
     }
 
     fn hold_rows(&mut self) {
-        if self.grid_width != self.grid.client_width() {
-            let style = self.grid.style();
+        for (grid, previous_width) in &mut self.row_grids {
+            let width = grid.client_width();
+            if *previous_width == width { continue; }
+            let style = HtmlElement::style(grid);
             let _ = style.remove_property("--board-drag-rows");
             let rows = match self.scope {
                 // CSSOM rounds fractional tracks. On long lists, restoring that
                 // rounded string changes both row heights and the scroll limit.
-                Scope::Series => self.grid.query_selector_all(self.scope.selector()).ok().map(|items| {
+                Scope::Series => grid.query_selector_all(self.scope.selector()).ok().map(|items| {
                     (0..items.length()).filter_map(|index| {
                         let row = items.get(index)?.dyn_into::<Element>().ok()?;
                         Some(format!("{}px", row.get_bounding_client_rect().height()))
                     }).collect::<Vec<_>>().join(" ")
                 }),
-                Scope::Board => window().get_computed_style(&self.grid).ok().flatten()
+                Scope::Board => window().get_computed_style(grid).ok().flatten()
                     .and_then(|computed| computed.get_property_value("grid-template-rows").ok()),
             };
             if let Some(rows) = rows {
                 let _ = style.set_property("--board-drag-rows", &rows);
             }
-            self.grid_width = self.grid.client_width();
+            *previous_width = grid.client_width();
         }
     }
 
@@ -178,7 +209,9 @@ impl Drag {
         let style = self.slot.style();
         let _ = style.remove_property("--board-drag-x");
         let _ = style.remove_property("--board-drag-y");
-        let _ = self.grid.style().remove_property("--board-drag-rows");
+        for (grid, _) in &self.row_grids {
+            let _ = HtmlElement::style(grid).remove_property("--board-drag-rows");
+        }
         if let Some(page) = &self.page {
             let _ = page.style().remove_property("--board-drag-page-height");
         }
@@ -199,7 +232,9 @@ fn next_frame(active: ActiveDrag) {
             });
             let edge = ((bottom - top) / 8).clamp(0, 64);
             let step = if y < top + edge { y - top - edge } else if y > bottom - edge { y - bottom + edge } else { 0 };
-            if step != 0 {
+            if step == 0 {
+                drag.keep_scroll_reachable();
+            } else {
                 let amount = (f64::from(step) / 3.0).clamp(-24.0, 24.0);
                 if let Some(area) = &drag.scroll_area { area.scroll_by_with_x_and_y(0.0, amount); }
                 else { window().scroll_by_with_x_and_y(0.0, amount); }
@@ -220,6 +255,7 @@ fn next_frame(active: ActiveDrag) {
 pub(crate) fn ChartGrip(key: String, #[prop(into)] label: Signal<String>, on_move: Callback<Destination>) -> impl IntoView {
     let handle = NodeRef::<leptos::html::Button>::new();
     let active: ActiveDrag = StoredValue::new_local(None);
+    let board_drag = use_context::<BoardDrag>();
     let reorder = move |destination| {
         let in_list = handle.get_untracked().is_some_and(|b| b.closest("li[data-chosen-series]").ok().flatten().is_some());
         on_move.run(destination);
@@ -227,24 +263,36 @@ pub(crate) fn ChartGrip(key: String, #[prop(into)] label: Signal<String>, on_mov
             if let Some(button) = handle.get_untracked() && button.is_connected() { let _ = button.focus(); }
         }); }
     };
-    let clear = move || {
+    let clear = move |destination: Option<Destination>| {
         if let Some(Some(mut drag)) = active.try_update_value(Option::take) {
             drag.clear();
             if let Some(button) = handle.get_untracked()
                 && button.has_pointer_capture(drag.pointer) { let _ = button.release_pointer_capture(drag.pointer); }
+            if let Some(destination) = destination { reorder(destination); }
+            if drag.scope == Scope::Board && let Some(BoardDrag(dragging)) = board_drag {
+                let _ = dragging.try_set(false);
+            }
         }
     };
     let escape = window_event_listener(leptos::ev::keydown, move |event| {
-        if event.key() == "Escape" && active.with_value(Option::is_some) { clear(); event.prevent_default(); }
+        if event.key() == "Escape" && active.with_value(Option::is_some) { clear(None); event.prevent_default(); }
     });
-    let blur = window_event_listener(leptos::ev::blur, move |_| clear());
-    on_cleanup(move || { escape.remove(); blur.remove(); clear(); });
+    let blur = window_event_listener(leptos::ev::blur, move |_| clear(None));
+    let wheel = window_event_listener(leptos::ev::wheel, move |_| {
+        active.try_update_value(|drag| {
+            if let Some(drag) = drag { drag.wheel_during_drag = true; }
+        });
+    });
+    on_cleanup(move || { escape.remove(); blur.remove(); wheel.remove(); clear(None); });
 
     let down = move |ev: PointerEvent| {
         if !ev.is_primary() || ev.button() != 0 { return; }
         let Some(button) = handle.get_untracked() else { return };
         let Some((scope, slot, grid)) = Scope::from_handle(&button) else { return };
-        if grid.query_selector("[data-dragging]").ok().flatten().is_some() || button.set_pointer_capture(ev.pointer_id()).is_err() { return; }
+        let dragging = board_drag.filter(|_| scope == Scope::Board).map(|BoardDrag(dragging)| dragging);
+        if dragging.is_some_and(|dragging| dragging.get_untracked())
+            || grid.query_selector("[data-dragging]").ok().flatten().is_some()
+            || button.set_pointer_capture(ev.pointer_id()).is_err() { return; }
         ev.prevent_default();
         let rect = slot.get_bounding_client_rect();
         let point = (ev.client_x(), ev.client_y());
@@ -252,8 +300,8 @@ pub(crate) fn ChartGrip(key: String, #[prop(into)] label: Signal<String>, on_mov
         let page = if scope == Scope::Board {
             board_scroll_area.clone().or_else(|| document().document_element().and_then(|root| root.dyn_into::<HtmlElement>().ok()))
         } else { None };
-        if let Some(page) = &page {
-            let height = page.scroll_height();
+        let page_height = page.as_ref().map(|page| page.scroll_height());
+        if let (Some(page), Some(height)) = (&page, page_height) {
             let _ = page.style().set_property("--board-drag-page-height", &format!("{height}px"));
         }
         let scroll_area = if scope == Scope::Series {
@@ -261,15 +309,24 @@ pub(crate) fn ChartGrip(key: String, #[prop(into)] label: Signal<String>, on_mov
                 .filter(|area| area.scroll_height() > area.client_height())
                 .or_else(|| grid.closest("dialog").ok().flatten().and_then(|element| element.dyn_into::<HtmlElement>().ok()))
         } else { board_scroll_area };
+        let mut row_grids = vec![(grid.clone(), -1)];
+        // A change in the readings grid can move every row in the history grid.
+        if scope == Scope::Board
+            && let Some(sibling) = grid.previous_element_sibling().or_else(|| grid.next_element_sibling())
+            && sibling.matches(".board-group:not([hidden])").unwrap_or(false)
+            && let Ok(other) = sibling.dyn_into::<HtmlElement>() {
+            row_grids.push((other, -1));
+        }
         let mut drag = Drag {
-            slot, grid, scope, scroll_area, page, grid_width: -1, pointer: ev.pointer_id(), point,
+            slot, grid, scope, scroll_area, page, page_height, row_grids, pointer: ev.pointer_id(), point,
             grab: (f64::from(point.0) - rect.left(), f64::from(point.1) - rect.top()),
-            translation: (0.0, 0.0), scroll: window_scroll(), target: None, frame: None,
+            translation: (0.0, 0.0), scroll: window_scroll(), wheel_during_drag: false, target: None, frame: None,
         };
         drag.scroll = drag.position();
         drag.hold_rows();
         let _ = drag.slot.set_attribute("data-dragging", "");
         active.set_value(Some(drag));
+        if let Some(dragging) = dragging { dragging.set(true); }
         next_frame(active);
     };
     let motion = move |ev: PointerEvent| active.update_value(|drag| {
@@ -288,11 +345,10 @@ pub(crate) fn ChartGrip(key: String, #[prop(into)] label: Signal<String>, on_mov
             if point != drag.point || drag.target.is_none() { drag.point = point; drag.follow(); drag.mark_target(); }
             Some(drag.destination(key.get_value()))
         }).flatten() else { return };
-        clear();
-        if let Some(destination) = destination { reorder(destination); }
+        clear(destination);
     };
     let cancel = move |ev: PointerEvent| {
-        if active.with_value(|drag| drag.as_ref().is_some_and(|d| d.pointer == ev.pointer_id())) { clear(); }
+        if active.with_value(|drag| drag.as_ref().is_some_and(|d| d.pointer == ev.pointer_id())) { clear(None); }
     };
     let keyboard = move |ev: leptos::ev::KeyboardEvent| {
         let direction = match ev.key().as_str() {

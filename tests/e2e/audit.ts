@@ -214,7 +214,7 @@ export async function tickProblems (page: Page): Promise<string[]> {
     for (const figure of Array.from(document.querySelectorAll('figure.chart'))) {
       const title = figure.querySelector('h3')?.textContent ?? '?'
       const groups: Record<string, string[]> = { x: [], y: [], timeline: [] }
-      for (const tick of Array.from(figure.querySelectorAll('svg text.tick:not(.unit)'))) {
+      for (const tick of Array.from(figure.querySelectorAll('svg text.tick:not(.unit, .axis-label)'))) {
         const axis = tick.getAttribute('text-anchor') === 'end' ? 'y' : 'x'
         groups[axis].push((tick.textContent ?? '').trim())
       }

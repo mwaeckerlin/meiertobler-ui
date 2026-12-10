@@ -192,16 +192,32 @@ test('F28 arriving chart histories preserve the hovered last row until a long dr
       const y = Math.min(775, Math.round(b.y + b.height * .8))
       await page.mouse.move(x,y)
       await expect(last).toHaveAttribute('data-drop-target','after')
-      const at = (await last.boundingBox())!
       const toolbar = page.locator('.overview .page-head')
       await expect(toolbar.locator('.source')).toBeVisible()
+      const paintDrag = () => page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+      const viewport = () => page.locator('.app-main').evaluate(el => {
+        const { top, right, bottom, left, width, height } = el.getBoundingClientRect()
+        return {
+          scrollTop: el.scrollTop,
+          scrollHeight: el.scrollHeight,
+          clientHeight: el.clientHeight,
+          rect: { top, right, bottom, left, width, height },
+          overflowAnchor: getComputedStyle(el).getPropertyValue('overflow-anchor'),
+        }
+      })
+      // The pointer has left the scroll edge. Let the drag's animation frame settle.
+      await paintDrag()
+      const at = (await last.boundingBox())!
       const headerHeight = (await toolbar.boundingBox())!.height
-      const scrollBefore = await mainScrollTop(page)
+      const before = await viewport()
       release()
       await expect(source.locator('path.series[d*="L"]').first()).toBeAttached()
+      await paintDrag()
       const updated = (await last.boundingBox())!
-      expect(await mainScrollTop(page)).toBe(scrollBefore)
-      expect(Math.abs(at.y - updated.y)).toBeLessThan(2)
+      const after = await viewport()
+      const geometry = JSON.stringify({ before, after, targetBefore: at, targetAfter: updated })
+      expect(after.scrollTop, geometry).toBe(before.scrollTop)
+      expect(Math.abs(at.y - updated.y), geometry).toBeLessThan(2)
       expect(Math.abs(headerHeight - (await toolbar.boundingBox())!.height)).toBeLessThan(2)
       expect(await page.evaluate(({x,y}) => document.elementFromPoint(x,y)?.closest('[data-card]')?.getAttribute('data-card'), {x,y})).toBe('chart:timeline')
       await expect(last).toHaveAttribute('data-drop-target','after')

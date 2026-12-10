@@ -549,6 +549,8 @@ pub fn OperatingPage() -> impl IntoView {
         if dirty() {
             saved.set(false);
             timer.set_value(set_timeout_with_handle(save, std::time::Duration::from_millis(700)).ok());
+        } else if failure.with_untracked(|failure| failure.as_ref().is_some_and(|f| f.code() == "settings_refused")) {
+            clear_refusals();
         }
     };
     view! {

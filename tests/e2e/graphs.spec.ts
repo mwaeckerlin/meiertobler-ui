@@ -124,11 +124,19 @@ async function readableCharts (page: Page, minimum = 3): Promise<void> {
         const textBox = text.getBBox()
         if (Math.abs(size - expected) > 0.5) errors.push(`${title}: ${text.textContent}: size ${size}, expected ${expected}`)
         if (textBox.x < -1 || textBox.x + textBox.width > svg.viewBox.baseVal.width + 1) errors.push(`${title}: ${text.textContent}: outside viewBox`)
+        if (text.classList.contains('axis-label') && (textBox.y < -1 || textBox.y + textBox.height > svg.viewBox.baseVal.height + 1)) {
+          errors.push(`${title}: ${text.textContent}: above or below viewBox`)
+        }
       }
       return errors
     }))
     expect(findings).toEqual([])
   }).toPass({ timeout: 30_000 })
+}
+
+async function enableTimelineSignals (): Promise<void> {
+  await fake('values', 'POST', { unit: 'controller', id: 2053, value: true })
+  await fake('values', 'POST', { unit: 'controller', id: 2703, value: 1 })
 }
 
 async function commonCharts (page: Page): Promise<void> {
@@ -159,7 +167,7 @@ async function commonCharts (page: Page): Promise<void> {
       drawn: figure.querySelectorAll('.timeline-rows .timeline-row:not(.timeline-axis)').length,
       folded: figure.querySelectorAll('details.unchanged dt').length
     }))
-    expect(counts.table).toBeGreaterThanOrEqual(8)
+    expect(counts.table).toBeGreaterThanOrEqual(9)
     expect(counts.drawn + counts.folded, `rows of bars and folded rows: ${JSON.stringify(counts)}`).toBe(counts.table)
   }).toPass({ timeout: 30_000 })
   // Reset makes the simulator refuse 1106. A reading from an earlier session still belongs on the timeline.
@@ -254,6 +262,7 @@ test('F7 F8 an unavailable controller mode appears on the timeline only after a 
 
 for (const variant of ['postgres', 'mariadb', 'mysql'] as Variant[]) {
   test(`F7 F8 graphs from the recorder history in ${variant}`, async ({ page }) => {
+    await enableTimelineSignals()
     await loggedIn(page, variant)
     await commonCharts(page)
     await expect(page.locator('.overview .page-head .source')).toHaveCount(0)
@@ -488,14 +497,13 @@ test.describe(() => {
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     await shows('−5.5', '42.0')
     await chooseLanguage(page, 'fr')
-    await expect(axes.nth(0)).toContainText('Axe horizontal')
-    await expect(axes.nth(1)).toContainText('Axe vertical')
+    await expect(axes).toHaveText(['Température de départ (°C)', 'Température extérieure (°C)'])
     await reader.press('Home')
     await shows('−5,5', '42,0')
     // The numerical outdoor-temperature scale still has to fit after the width
     // of the vertical scale and the enlarged glyphs have been accounted for.
     const plot = figure.locator('svg.plot')
-    const xLabels = plot.locator('text.tick').filter({ hasNotText: /^$/ })
+    const xLabels = plot.locator('.gridlines text.tick').filter({ hasNotText: /^$/ })
     const xAxis = async () => xLabels.evaluateAll(labels => {
       const baseline = Math.max(...labels.map(el => Number(el.getAttribute('y'))))
       return labels.filter(el => Number(el.getAttribute('y')) === baseline).map(el => {
@@ -511,6 +519,11 @@ test.describe(() => {
       const labels = await xAxis()
       return labels.length > 0 && labels.every((label, i) => i === 0 || label.left >= labels[i-1].right + 1)
     }, {message:'adjacent outdoor-temperature labels have separate space at 320 px and 200% font size'}).toBe(true)
+    await reader.press('Home')
+    const lastPoint = figure.locator('circle.dot').last()
+    await lastPoint.evaluate(point => point.scrollIntoView({ block: 'center' }))
+    await lastPoint.hover()
+    await shows('2,5', '31,5')
   })
 })
 
@@ -851,6 +864,7 @@ async function checkEnergyChartLayout (page: Page, day: string): Promise<void> {
 
 
 test('F7 F9 graphs without recorder show the values since the page opened', async ({ page }) => {
+  await enableTimelineSignals()
   await loggedIn(page, 'live')
   await expect(page.locator('.source[data-recorder="inactive"]')).toHaveText('Live seit Seitenaufruf')
   await expect(page.getByRole('button', { name: '7 Tage' })).toHaveCount(0)

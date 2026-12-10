@@ -124,7 +124,9 @@ test('F27 the status panel names every group with its rows and leads to the page
   await expect(status).toHaveAttribute('aria-expanded', 'true')
   const panel = page.locator('.popover:not([hidden]) .status-panel')
   await expect(panel).toBeVisible()
-  await expect(panel.locator('section > h2')).toHaveText(['Störungen', 'Verbindung zum SmartGuard', 'Aufzeichnung', 'Stromnetz'])
+  const groups = panel.locator('section > h2')
+  const expectedGroups = ['Störungen', 'Verbindung zum SmartGuard', 'Aufzeichnung']
+  await expect(groups).toHaveText(expectedGroups)
   const rows = (index: number): Locator => panel.locator('section').nth(index).locator('p.dot')
   await expect(rows(0)).toHaveText(['Keine Störung'])
   await expect(rows(0)).toHaveAttribute('data-state', 'ok')
@@ -133,8 +135,10 @@ test('F27 the status panel names every group with its rows and leads to the page
   // the variant without a database records nothing and says so
   await expect(rows(2)).toHaveText(['Für die Aufzeichnung ist keine Datenbank eingerichtet.'])
   await expect(rows(2)).toHaveAttribute('data-state', 'info')
-  await expect(rows(3)).toHaveText(['EVU-Sperre Status: Deaktiviert · keine EVU-Sperre gemeldet', 'Smart Grid Status: Kein Signal'])
-  for (const state of await rows(3).evaluateAll((ps) => ps.map((p) => p.getAttribute('data-state')))) expect(state).toBe('ok')
+  await fake('values', 'POST', { unit: 'controller', id: 2703, value: 1 })
+  await expect(groups).toHaveText([...expectedGroups, 'Stromnetz'])
+  await expect(rows(3)).toHaveText(['Smart Grid Status · Normalbetrieb'])
+  await expect(rows(3)).toHaveAttribute('data-state', 'ok')
   await expect(panel.locator('p.links a')).toHaveText(['Fehler', 'Einstellungen'])
   expect(await panel.locator('p.links a').evaluateAll((links) => links.map((a) => new URL((a as HTMLAnchorElement).href).pathname))).toEqual(['/errors', '/settings'])
   // Escape closes the panel; the link leads to its page and closes it too
@@ -209,12 +213,12 @@ test('F27 a running grid command has a button beside the status, from the first 
   await commands.click()
   await expect(page.locator('header.top button.status')).toHaveAttribute('aria-expanded', 'true')
   const grid = page.locator('.popover:not([hidden]) .status-panel section').nth(3).locator('p.dot')
-  await expect(grid.first()).toHaveText(`EVU-Sperre Status: Aktiviert · ${plain}`)
+  await expect(grid.first()).toHaveText(`EVU-Sperre Status · Aktiviert · ${plain}`)
   await expect(grid.first()).toHaveAttribute('data-state', 'info')
   await page.keyboard.press('Escape')
   // a Smart Grid signal that asks something of the heat pump has a button of its own
   await fake('values', 'POST', { unit: 'controller', id: 2703, value: 2 })
-  await expect(commands).toHaveText([/^EVU-Sperre bereits gemeldet: \d/, 'Smart Grid Status: Betriebsart «Push»'], { timeout: 30_000 })
+  await expect(commands).toHaveText([/^EVU-Sperre bereits gemeldet: \d/, 'Smart Grid Status · Betriebsart «Push»'], { timeout: 30_000 })
   // «Normalbetrieb» asks nothing: no button
   await fake('values', 'POST', { unit: 'controller', id: 2703, value: 1 })
   await expect(commands).toHaveCount(1, { timeout: 30_000 })
@@ -390,6 +394,7 @@ test('F28 outdoor temperature shows the recorded extrema of the selected period'
 
 test('F28 releasing the grip after a viewport resize uses the last visibly marked tile', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 1100 })
+  await activateGrid()
   await loggedIn(page, 'postgres')
   await resetView(page, 'postgres')
   await page.reload()
@@ -512,16 +517,30 @@ test('F28 a chart can be renamed, dragged next to another chart and moved back b
       el.closest('main')!.scrollBy({ top: el.getBoundingClientRect().top - header.bottom - toolbar.height - 16, behavior: 'instant' })
     })
     const button = first.locator('[data-chart-grip]')
-    const handle = (await button.boundingBox())!, dest = (await second.boundingBox())!
+    await button.hover()
+    const handle = (await button.boundingBox())!
     const start = { x: handle.x + handle.width / 2, y: handle.y + handle.height / 2 }
-    const end = { x: dest.x + dest.width * 0.75, y: dest.y + 24 }
-    expect(await second.evaluate((slot, p) => slot.contains(document.elementFromPoint(p.x, p.y)), end)).toBe(true)
+    const targetPoint = () => second.evaluate(slot => {
+      const box = slot.getBoundingClientRect()
+      const toolbar = document.querySelector('.overview .page-head')!.getBoundingClientRect()
+      const main = slot.closest('main')!.getBoundingClientRect()
+      const x = Math.round(box.left + box.width * 0.75)
+      const y = Math.round(Math.max(box.top + 24, toolbar.bottom + 12))
+      if (y >= Math.min(main.bottom, window.innerHeight) - 64 || y >= box.bottom - 4) return null
+      return slot.contains(document.elementFromPoint(x, y)) ? { x, y } : null
+    })
     const touch = await page.context().newCDPSession(page)
     try {
       await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true })
       await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [start] })
       await expect(first).toHaveAttribute('data-dragging', '')
-      await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [end] })
+      let end = await targetPoint()
+      if (!end) {
+        const edge = await page.locator('main.app-main').evaluate(main => Math.min(main.getBoundingClientRect().bottom, window.innerHeight) - 16)
+        await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: start.x, y: edge }] })
+        await expect.poll(async () => (end = await targetPoint()) !== null).toBe(true)
+      }
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [end!] })
       await expect(second).toHaveAttribute('data-drop-target', 'after')
       await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
       await expect.poll(order).toEqual([orderNow[1],orderNow[0],...orderNow.slice(2)])
@@ -535,6 +554,7 @@ test('F28 a chart can be renamed, dragged next to another chart and moved back b
 
 test('F28 cards can be moved, removed and restored, and added readings and charts survive a reload', async ({ page }) => {
   await activateGrid()
+  await fake('values', 'POST', { unit: '1/1', id: 1002, value: 32 })
   await loggedIn(page, 'postgres')
   await resetView(page, 'postgres')
   await page.reload()
@@ -803,11 +823,11 @@ test('F29 beginners see outdoor, each active circuit flow and hot water as curre
   expect(await keysOf(page)).toEqual(BEGINNER)
   for (const unit of ['1/1', '1/2']) {
     const tile = card(page, `circuit:${unit}`)
-    const flow = tile.locator('.metric-pair').first()
-    await expect(flow.locator('dt')).toHaveText('Vorlauftemperatur')
-    const reading = flow.locator(':scope > dd')
+    const flow = tile.locator(`.metric-pair[data-series="${unit}/1001"]`)
+    await expect(flow.locator(':scope > dt')).toHaveText('Vorlauftemperatur')
+    const reading = flow.locator(':scope > dd > .metric-quantity')
     await expect(reading).toHaveText(/\d+[.,]\d+\s*°C/)
-    await expect(reading.getByRole('link')).toHaveCount(0)
+    await expect(flow.getByRole('link')).toHaveCount(0)
     await expect(card(page, `chart:circuit:${unit}`).locator(`li[data-series="${unit}/1001"]`)).toBeVisible()
   }
   await expect(card(page, 'circuit:1/3')).toHaveCount(0)
@@ -831,10 +851,10 @@ test('F29 beginners see outdoor, each active circuit flow and hot water as curre
   await boardDrawn(page, STANDARD.length)
   expect(await keysOf(page)).toEqual(STANDARD.map(({ cards }) => ({ cards })))
   await expect(lineChart(page, 'Aussen und Wärmepumpe').locator('[data-chart-menu]')).toHaveAttribute('aria-expanded', 'false')
-  // a value card of a part not in use is a choice at «Profi» only
+  // A unit out of service stays out of the available cards at «Profi» too.
   await page.getByRole('button', { name: 'Kachel hinzufügen', exact: true }).click()
   await page.getByRole('button', { name: 'Messwerte und Vorlagen' }).click()
-  await expect(page.getByRole('dialog').locator('option[value^="value:1/3/"]').first()).toBeAttached()
+  await expect(page.getByRole('dialog').locator('option[value^="value:1/3/"]')).toHaveCount(0)
 })
 
 test('F29 the first overview opens directly on the user’s cards', async ({ page }) => {
@@ -1123,7 +1143,8 @@ test('F20 F33 language and level change immediately from settings and from the a
   await expect(card.locator('[data-board-action="configure"]')).toHaveText('Edit')
   await expect(card.locator('[data-board-action="remove"]')).toHaveText('Remove')
   await card.locator('[data-chart-table]').click()
-  await expect(card.locator('[data-chart-series]')).toHaveAccessibleName('Close')
+  await expect(card.locator('[data-chart-download]')).toHaveAccessibleName('Download CSV')
+  await expect(card.getByRole('button', { name: 'Close', exact: true })).toHaveCount(0)
 })
 
 // F30 chart labels and folding
@@ -1329,8 +1350,7 @@ test('F30 the chart menu names limits far outside the measured values until «Al
   await page.clock.setFixedTime(new Date(start))
   await fake('values', 'POST', { unit: '1/1', id: 1001, value: 30 })
   await loggedIn(page, 'live')
-  await boardDrawn(page, STANDARD.length)
-  const chart = lineChart(page, '50 FBH Haus: Vorlauf, Rücklauf, Sollwerte und Grenzen')
+  const chart = card(page, 'chart:circuit:1/1')
   await openChartMenu(chart)
   const flow = chart.locator('label.series-row[data-series="1/1/1001"] .series-value')
   await expect(chart.locator('label.series-row[data-series="1/1/5222"] .series-value')).toHaveText(/45/, { timeout: 60_000 })
@@ -1367,11 +1387,9 @@ test('F30 the chart menu names limits far outside the measured values until «Al
   ] as const) {
     const format = `${family || 'default'}, ${percent}%, ${width}px`
     await page.setViewportSize({ width, height: 900 })
-    const result = await chart.evaluate(async (element, { font, zoom, keys }) => {
+    const result = await chart.evaluate((element, { font, zoom, keys }) => {
       document.body.style.fontFamily = font
       document.documentElement.style.fontSize = zoom + '%'
-      element.getBoundingClientRect()
-      await document.fonts.ready
       const card = element.getBoundingClientRect()
       const heights = Object.fromEntries([...element.querySelectorAll('line.series.ref.dashed')].map(line => {
         if (line.getAttribute('y1') !== line.getAttribute('y2')) throw Error('reference is not horizontal')
@@ -1424,8 +1442,7 @@ test('F30 the room setpoints are off until switched on, named in the chart menu,
   await page.clock.setFixedTime(new Date(start))
   for (const id of [5201, 5202]) await fake('panel', 'POST', { unit: '1/1', id, value: 17.5 })
   await loggedIn(page, 'live')
-  await boardDrawn(page, STANDARD.length)
-  const chart = lineChart(page, '50 FBH Haus: Vorlauf, Rücklauf, Sollwerte und Grenzen')
+  const chart = card(page, 'chart:circuit:1/1')
   await openChartMenu(chart)
   const room = chart.locator('p.facts[data-facts="other"]')
   // An enabled setpoint appears as a curve, a reference line or an off-scale entry.
@@ -1476,7 +1493,6 @@ test('F30 the room setpoints are off until switched on, named in the chart menu,
   const restarted = start + 5 * 60_000
   await page.clock.setFixedTime(new Date(restarted))
   await page.reload()
-  await boardDrawn(page, STANDARD.length)
   await openChartMenu(chart)
   await expect(chart.locator('label.series-row[data-series="1/1/5201"] input[role="switch"]')).toBeChecked()
   await recordSetpoints(restarted)
@@ -1496,14 +1512,22 @@ test('F30 the chart table uses the viewport, downloads its rows and restores foc
   const box = (await panel.boundingBox())!
   expect(box.width).toBeGreaterThan(1200)
   expect(box.height).toBeGreaterThan(820)
+  const csvButton = panel.getByRole('button', { name: 'CSV herunterladen' })
+  await expect(csvButton).toBeFocused()
   const download = page.waitForEvent('download')
-  await panel.getByRole('button', { name: 'CSV herunterladen' }).click()
+  await csvButton.click()
   const csv = await download
   expect(csv.suggestedFilename()).toBe('chart.csv')
   expect(readFileSync((await csv.path())!, 'utf8')).toMatch(/^"Zeit",/)
-  await panel.getByRole('button', { name: 'Schliessen' }).press('Space')
+  await expect(panel.getByRole('button', { name: 'Schliessen', exact: true })).toHaveCount(0)
+  await page.keyboard.press('Escape')
   await expect(panel).toBeHidden()
   await expect(chart.locator('[data-chart-menu]')).toBeFocused()
+  await openChartTable(chart)
+  const reopened = (await panel.boundingBox())!
+  expect(reopened.x).toBeGreaterThan(1)
+  await page.mouse.click(reopened.x / 2, reopened.y + reopened.height / 2)
+  await expect(panel).toBeHidden()
 })
 
 test('F30 a live reading keeps the focused table button ready for the next key at 320 CSS pixels', async ({ page }) => {
@@ -1598,10 +1622,18 @@ for (const width of [1280, 320]) {
         'the displayed table button receives the native pointer press').toBe(true)
       await page.mouse.move(start.x, start.y)
       await page.mouse.down()
-      // Leave the button with the pointer still held, then scroll the page over its gutter.
-      // A fully visible popup may have no scrollable space above its first option.
-      await page.mouse.move(2, 2)
-      const pageOffset = () => page.locator('main').evaluate(el => el.scrollTop)
+      // Leave the button while held and wheel over the scrolling content, below the fixed header.
+      const main = page.locator('main.app-main')
+      const gutter = await main.evaluate(el => {
+        const bounds = el.getBoundingClientRect()
+        const x = Math.round(bounds.left + 2)
+        const y = Math.round(bounds.top + bounds.height / 2)
+        const hit = document.elementFromPoint(x, y)
+        return { x, y, hitsMain: hit?.closest('main') === el && !hit.closest('.popover') }
+      })
+      expect(gutter.hitsMain, 'the wheel hits the scrollable content outside the chart menu').toBe(true)
+      await page.mouse.move(gutter.x, gutter.y)
+      const pageOffset = () => main.evaluate(el => el.scrollTop)
       const scrollBefore = await pageOffset()
       await page.mouse.wheel(0, scrollBefore > 180 ? -180 : 180)
       await expect.poll(pageOffset).not.toBe(scrollBefore)
@@ -1631,31 +1663,42 @@ for (const width of [1280, 320]) {
       expect(await summary.evaluate((el, point) => el.contains(document.elementFromPoint(point.x, point.y)), point)).toBe(true)
       await page.mouse.up()
       await expect(table.getByRole('columnheader')).toHaveCount(9)
-      const back = chart.locator('[data-chart-series]')
-      await back.focus()
+      const csvButton = chart.locator('[data-chart-download]')
+      await csvButton.focus()
       await page.keyboard.down('Space')
       // The chart must also keep the focused button until the native Space activation on keyup.
       const afterKeyDown = page.waitForRequest(request => request.url().endsWith('/api/units/1/1/datapoints/5203'))
       releaseNextSetpoint()
       await afterKeyDown
       await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+      const download = page.waitForEvent('download')
       await page.keyboard.up('Space')
-      await expect(table).toBeHidden()
+      expect((await download).suggestedFilename()).toBe('chart.csv')
+      await expect(csvButton).toBeFocused()
+      await expect(table).toBeVisible()
       await expect(room).toContainText(/17\.5.*21\.0/)
-      await openChartTable(chart)
       await expect(table.getByRole('columnheader')).toHaveCount(9)
       let opened!: { x: number, y: number, width: number, height: number }
       await expect(async () => {
-        const box = await back.boundingBox()
+        const box = await csvButton.boundingBox()
         expect(box).not.toBeNull()
         opened = box!
         const middle = { x: opened.x + opened.width / 2, y: opened.y + opened.height / 2 }
         await page.mouse.move(middle.x, middle.y)
-        expect(await back.evaluate((button, p) => button.contains(document.elementFromPoint(p.x, p.y)), middle)).toBe(true)
+        expect(await csvButton.evaluate((button, p) => button.contains(document.elementFromPoint(p.x, p.y)), middle)).toBe(true)
       }).toPass()
+      const activation = await chart.evaluateHandle(tile => {
+        const witness = { clicked: false }
+        tile.addEventListener('click', event => {
+          if ((event.target as Element).closest('[data-chart-download]')) witness.clicked = true
+        })
+        return witness
+      })
       await page.mouse.down()
       await page.mouse.move(opened.x + opened.width / 2, opened.y - 4)
       await page.mouse.up()
+      expect(await activation.evaluate(witness => witness.clicked)).toBe(false)
+      await activation.dispose()
       await expect(table.getByRole('columnheader')).toHaveCount(9)
     } finally {
       hold = false
@@ -1802,6 +1845,8 @@ test('F32 the 1720px dashboard keeps legacy small tiles and their loading labels
   }
   try {
     await page.goto(base('postgres'))
+    const gridLock = card(page, 'grid').locator('.metric-pair[data-series="controller/2053"] > dd')
+    await expect(gridLock).toHaveText(/^Aktiviert(?:\s|$)/, { useInnerText: true })
     await expect(card(page, 'outdoor').locator('.card-body > .card')).toHaveAttribute('data-state', 'ok')
     await expect(card(page, 'pump:1007/1').locator('.card-body > .card')).toHaveAttribute('data-state', 'loading')
     const pump = card(page, 'pump:1007/1')
@@ -1815,15 +1860,16 @@ test('F32 the 1720px dashboard keeps legacy small tiles and their loading labels
   await page.setViewportSize({ width: 320, height: 800 })
   await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
   const pool = card(page, 'circuit:1/1')
-  const reading = pool.locator('.metric-pair dd').first()
-  await expect(reading).toBeVisible()
-  const fits = await reading.evaluate(value => {
-    const tile = value.closest('.slot')!.getBoundingClientRect()
+  await expect(pool.locator('.metric-pair dd').first()).toBeVisible()
+  await expect.poll(() => pool.evaluate(slot => {
+    const value = slot.querySelector('.metric-pair dd')
+    if (!slot.isConnected || !value) return false
+    const tile = slot.getBoundingClientRect()
     const text = document.createRange()
     text.selectNodeContents(value)
-    return Array.from(text.getClientRects()).every(r => r.left >= tile.left - 1 && r.right <= tile.right + 1)
-  })
-  expect(fits, 'the pool reading stays in its tile at twice the phone text size').toBe(true)
+    const lines = Array.from(text.getClientRects()).filter(rect => rect.width > 0)
+    return lines.length > 0 && lines.every(rect => rect.left >= tile.left - 1 && rect.right <= tile.right + 1)
+  }), 'the pool reading stays in its tile at twice the phone text size').toBe(true)
 })
 
 test('F28 F30 a chart stays in its tile when it is moved after changing its visible curves', async ({ page }) => {
@@ -1946,15 +1992,18 @@ test('F32 charts, energy and settings fit a 320 px screen at double text size', 
   try {
     await loggedIn(live, 'live')
     await live.evaluate(() => { document.documentElement.style.fontSize = '200%' })
-    const note = card(live, 'cost').locator('.context')
-    await expect(note).toHaveText(german['energy.inactive_no_database'])
-    const fit = await note.evaluate(element => {
+    const cost = card(live, 'cost')
+    const message = german['energy.inactive_no_database']
+    await expect(cost.locator('.context')).toHaveText(message)
+    await expect.poll(() => cost.evaluate((slot, expected) => {
+      const note = slot.querySelector('.context')
+      if (!slot.isConnected || !note || note.textContent?.trim() !== expected) return false
       const range = document.createRange()
-      range.selectNodeContents(element)
-      const card = element.closest('.slot')!.getBoundingClientRect()
-      return [...range.getClientRects()].every(r => r.left >= card.left - 1 && r.right <= card.right + 1)
-    })
-    expect(fit, 'the recorder hint fits the cost card').toBe(true)
+      range.selectNodeContents(note)
+      const card = slot.getBoundingClientRect()
+      const text = [...range.getClientRects()].filter(rect => rect.width > 0)
+      return text.length > 0 && text.every(r => r.left >= card.left - 1 && r.right <= card.right + 1)
+    }, message), 'the recorder hint fits the cost card').toBe(true)
     expect(await live.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
   } finally {
     await live.close()
@@ -1968,6 +2017,14 @@ for (const width of [1280, 1920, 400]) {
     for (const { path, section, ready } of WIDE_PAGES) {
       await page.goto(`${base('postgres')}${path}`)
       await ready(page)
+      if (path === '/') {
+        const history = page.locator('.board-cards[data-row="dashboard"] > .plot-grid[data-card-group="history"]')
+        await expect(history.locator(':scope > .slot')).toHaveCount(12, { timeout: 60_000 })
+        await expect.poll(
+          () => history.locator('figure.chart svg.plot[data-drawing]').count(),
+          { timeout: 60_000 }
+        ).toBeGreaterThanOrEqual(10)
+      }
       // one step per page: the overview draws its charts anew with every round
       const geometry = await page.evaluate((selector) => {
         const viewport = document.documentElement.clientWidth

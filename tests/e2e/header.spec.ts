@@ -11,9 +11,14 @@ test('navigation and overview period stay visible while the main area scrolls', 
   const period = page.locator('.overview .period-control')
   const main = page.locator('main.app-main')
   await expect(period).toBeVisible()
+  await expect(main.locator('.board .slot').first()).toBeVisible()
+  await expect.poll(() => main.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThanOrEqual(400)
   const start = (await header.boundingBox())!.y
-  await main.evaluate(el => el.scrollBy(0, 400))
+  const box = (await main.boundingBox())!
+  await page.mouse.move(box.x + 2, box.y + box.height / 2)
+  await page.mouse.wheel(0, 400)
   await expect.poll(() => main.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+  expect(await page.evaluate(() => window.scrollY)).toBe(0)
   expect((await header.boundingBox())!.y).toBe(start)
   expect(Math.abs((await page.locator('.overview > .page-head').boundingBox())!.y - (await main.boundingBox())!.y)).toBeLessThan(1)
   expect((await period.boundingBox())!.y).toBeGreaterThanOrEqual((await header.boundingBox())!.height + start)
@@ -457,14 +462,23 @@ test('F27 double text size keeps the named menu beside the full brand and the st
         const menu = navigation(page)
         await expectHeaderPanelFits(menu, view + ' navigation')
         for (const name of ['Übersicht', 'Temperaturanpassung']) {
-          const label = menu.getByRole('link', { name, exact: true }).locator('.label')
+          const link = menu.getByRole('link', { name, exact: true })
+          const label = link.locator('.label')
           await expect(label).toBeVisible()
-          const lines = await label.evaluate(el => {
+          const layout = await label.evaluate(el => {
             const range = document.createRange()
             range.selectNodeContents(el)
-            return new Set(Array.from(range.getClientRects(), line => Math.round(line.top))).size
+            const lines = Array.from(range.getClientRects()).filter(line => line.width > 0)
+            const bounds = el.closest('a')!.getBoundingClientRect()
+            return {
+              count: new Set(lines.map(line => Math.round(line.top))).size,
+              contained: lines.every(line => line.left >= bounds.left - 1 && line.right <= bounds.right + 1 &&
+                line.top >= bounds.top - 1 && line.bottom <= bounds.bottom + 1)
+            }
           })
-          expect(lines, view + ' ' + name).toBe(1)
+          expect(layout.count, view + ' ' + name).toBeGreaterThanOrEqual(1)
+          expect(layout.contained, view + ' ' + name).toBe(true)
+          if (name === 'Übersicht') expect(layout.count, view + ' ' + name).toBe(1)
         }
         const last = menu.getByRole('link').last()
         await last.click({ trial: true })

@@ -98,7 +98,11 @@ test('F16 F18 sign-in through Authentik opens the overview below the base path',
   await expect(page.locator('tr[data-datapoint="5201"] .reading')).toContainText('°C')
   await page.goto(`${app()}unit/1/2`)
   await settled(page)
-  await expect(page.locator('tr[data-datapoint="1002"] .reading')).toContainText('Kein Messwert')
+  const missingSensor = page.locator('tr[data-datapoint="1002"]')
+  await expect(missingSensor).toHaveCount(0)
+  await page.goto(`${app()}unit/1/2#dp-1002`)
+  await expect(page).toHaveURL(/\/meiertobler\/unit\/1\/2#dp-1002$/)
+  await expect(missingSensor.locator('.reading')).toContainText('Kein Messwert')
 })
 
 test('F16 a user outside the group Home is refused by Authentik', async ({ page }) => {

@@ -21,8 +21,14 @@ const MR: f64 = 16.0;
 const MT: f64 = 42.0;
 const UNIT_BASELINE: f64 = 20.0;
 const MB: f64 = 30.0;
-/// The heating curve names its axes in wrapping HTML above and below the drawing.
-const MB_SCATTER: f64 = MB + 20.;
+// SVG text bounds can span 22 units at the chart font size. Reserve a full
+// row for each set of tick labels and for each wrapped line of an axis name.
+const AXIS_TEXT_ROW: f64 = 26.0;
+const SCATTER_Y_TICK_OFFSET: f64 = 4.0;
+const SCATTER_X_TICK_OFFSET: f64 = SCATTER_Y_TICK_OFFSET + AXIS_TEXT_ROW;
+const MB_SCATTER: f64 = MB + AXIS_TEXT_ROW + 2.0;
+const AXIS_NAME_MARGIN: f64 = 4.0;
+const AXIS_NAME_BOTTOM: f64 = 8.0;
 /// The width of a character of the labels at the size of their text (`--size-tick`, 0.875rem,
 /// 14 viewBox units), in viewBox units: the estimate where no browser measures the text.
 const CHAR: f64 = 7.6;
@@ -260,13 +266,19 @@ fn drawing_kind(w: f64) -> &'static str {
 }
 
 /// Keeps an x-axis tick inside both edges of the plot; inner ticks remain centred.
-fn x_label_place(x: f64, label: &str, right: f64) -> (f64, &'static str) {
+fn x_label_place(x: f64, label: &str, right: f64, w: f64) -> (f64, &'static str) {
     let half = text_width(label, false) / 2.0;
     // Leave room between the first time label and the lowest value on the vertical axis.
     let left = ML + 4.0;
-    if x - half < left { (left, "start") }
+    if 2.0 * half > right - left { (centered_tick(x, half, w), "middle") }
+    else if x - half < left { (left, "start") }
     else if x + half > right { (right, "end") }
     else { (x, "middle") }
+}
+
+/// A centred tick may use the margins outside the plot.
+fn centered_tick(x: f64, half: f64, w: f64) -> f64 {
+    x.max(half + 2.0).min(w - half - 2.0)
 }
 
 /// The time axis reserves room for the formatted dates within the actual plot width.
@@ -593,13 +605,27 @@ pub(crate) fn focus_menu(anchor: NodeRef<leptos::html::Button>, table: bool) {
         use wasm_bindgen::JsCast;
         if let Some(current) = document().active_element()
             && current.tag_name() != "BODY" && previous.as_ref() != Some(&current) { return; }
-        let selector = if table { ".table:not([hidden]) [data-chart-series]" } else { ".chart-config:not([hidden]) :is(input:not(:disabled), button:not(:disabled))" };
-        let target = anchor.try_get_untracked().flatten().and_then(|button| button.closest(".slot[data-card], figure").ok().flatten())
-            .and_then(|card| card.query_selector(".chart-options .popover:not([hidden])").ok().flatten())
-            .and_then(|panel| panel.query_selector(selector).ok().flatten())
-            .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok());
+        let Some(panel) = anchor.try_get_untracked().flatten().and_then(|button| button.closest(".slot[data-card], figure").ok().flatten())
+            .and_then(|card| card.query_selector(".chart-options .popover:not([hidden])").ok().flatten()) else { return };
+        let target = if table {
+            table_focus_target(&panel)
+        } else {
+            panel.query_selector(".chart-config:not([hidden]) :is(input:not(:disabled), button:not(:disabled))").ok().flatten()
+                .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
+        };
         if let Some(target) = target { let _ = target.focus(); }
     });
+}
+
+/// The table itself remains a focus target without rows for a CSV download.
+pub(crate) fn table_focus_target(scope: &web_sys::Element) -> Option<web_sys::HtmlElement> {
+    use wasm_bindgen::JsCast;
+    let table = scope.query_selector("[data-chart-table-content]:not([hidden])").ok()??;
+    if table.closest("[hidden]").ok()?.is_some() { return None; }
+    let target = if table.query_selector("tbody td").ok()?.is_some() {
+        table.query_selector("[data-chart-download]").ok()?.unwrap_or(table)
+    } else { table };
+    target.dyn_into::<web_sys::HtmlElement>().ok()
 }
 
 /// Download the same rows that are displayed in the chart's table.
@@ -632,11 +658,10 @@ pub(crate) fn download_table(event: leptos::ev::MouseEvent) {
     link.click();
 }
 
-pub(crate) fn chart_table_tools(close: impl Fn(leptos::ev::MouseEvent) + 'static) -> AnyView {
+pub(crate) fn chart_table_tools() -> AnyView {
     view! {
         <div class="chart-table-tools">
-            <button type="button" data-chart-download="" aria-label=t("ui.chart.csv") title=t("ui.chart.csv") on:click=download_table>{icon(Icon::Download)}</button>
-            <button type="button" data-chart-series="" aria-label=t("ui.popover.close") title=t("ui.popover.close") on:click=close>{icon(Icon::Close)}</button>
+            <button type="button" data-chart-download="" aria-label=move || t("ui.chart.csv") title=move || t("ui.chart.csv") on:click=download_table>{icon(Icon::Download)}</button>
         </div>
     }.into_any()
 }
@@ -724,7 +749,6 @@ impl ChartMenu {
     pub(crate) fn panel(&self, options: AnyView, table: Option<AnyView>) -> AnyView {
         let dismiss = self.clone();
         let switch = self.clone();
-        let back = self.clone();
         if let Some(card) = self.board {
             let rows = table.unwrap_or_else(|| view! { <p class="empty">{t("ui.chart.no_data")}</p> }.into_any());
             return view! { {in_card_menu(card.options, options)}{in_card_menu(card.table, rows)} }.into_any();
@@ -740,8 +764,8 @@ impl ChartMenu {
                         {options}
                         {has_table.then(|| view! { <button type="button" class="menu-item" data-chart-table="" on:click=move |_| switch.set(true, true)>{t("ui.chart.table")}</button> })}
                     </div>
-                    <div class="table" hidden=move || !mode.get()>
-                        {chart_table_tools(move |_| back.set(false, false))}
+                    <div class="table" role="group" data-chart-table-content="" tabindex="-1" aria-label=t("ui.chart.table") hidden=move || !mode.get()>
+                        {chart_table_tools()}
                         {table}
                     </div>
                 </crate::popover::Popover>
@@ -757,6 +781,39 @@ fn svg_text(class: &'static str, x: f64, y: f64, anchor: Option<&'static str>, t
         Some(title) => view! { <g><text class=class x={at(x)} y={at(y)} text-anchor=anchor>{text}</text><title>{title}</title></g> }.into_any(),
         None => view! { <text class=class x={at(x)} y={at(y)} text-anchor=anchor>{text}</text> }.into_any(),
     }
+}
+
+/// Wrap a full axis name, preferring spaces before breaking a word wider than the drawing.
+fn axis_name_lines(mut name: &str, width: f64) -> Vec<&str> {
+    let mut lines = Vec::new();
+    while !name.is_empty() {
+        if text_width(name.trim_end(), false) <= width {
+            lines.push(name);
+            break;
+        }
+        let mut fits = 0;
+        let mut space = None;
+        for (index, character) in name.char_indices() {
+            let end = index + character.len_utf8();
+            if text_width(name[..end].trim_end(), false) > width { break; }
+            fits = end;
+            if character.is_whitespace() && index > 0 { space = Some(end); }
+        }
+        let end = space.unwrap_or(fits.max(name.chars().next().map_or(0, char::len_utf8)));
+        let (line, rest) = name.split_at(end);
+        lines.push(line);
+        name = rest;
+    }
+    lines
+}
+
+fn axis_name(lines: Vec<&str>, x: f64, y: f64, anchor: &'static str) -> AnyView {
+    view! { <text class="tick axis-label" x={at(x)} y={at(y)} text-anchor=anchor>
+        {lines.into_iter().enumerate().map(|(index, line)| {
+            let line = line.to_owned();
+            view! { <tspan x={at(x)} y={at(y + index as f64 * AXIS_TEXT_ROW)}>{line}</tspan> }
+        }).collect_view()}
+    </text> }.into_any()
 }
 
 /// A series colour marker: a solid/dashed line, or a filled swatch for a stacked part.
@@ -1176,7 +1233,7 @@ pub fn LineChart(
                         .iter()
                         .map(|t| {
                             let label = tick(*t, x_step, span);
-                            let (x, anchor) = x_label_place(scale.x(*t), &label, plot_right);
+                            let (x, anchor) = x_label_place(scale.x(*t), &label, plot_right, w);
                             view! { <text class="tick" x={at(x)} y={at(h - 10.0)} text-anchor=anchor>{label}</text> }
                         })
                         .collect_view()}
@@ -1307,8 +1364,8 @@ fn bar_drawing(title: String, unit: String, bars: Vec<(String, f64)>, series: us
                                 }>
                                 <path class=format!("fill s{series}") d=bar_path(x, y, width, H - MB) />
                                 {(i % every == 0).then(|| {
-                                    let (at_x, anchor) = x_label_place(x + width / 2.0, label, w - MR);
-                                    svg_text("tick", at_x, H - 10.0, Some(anchor), label.clone())
+                                    let at_x = centered_tick(x + width / 2.0, text_width(label, false) / 2.0, w);
+                                    svg_text("tick", at_x, H - 10.0, Some("middle"), label.clone())
                                 })}
                             </g>
                         }
@@ -1394,7 +1451,7 @@ fn scatter_drawing(title: String, x_unit: String, y_unit: String, points: Vec<(f
     let candidates: Vec<_> = x_ticks.iter().map(|&value| {
         let label = number(value, x_decimals);
         let half = text_width(&label, false) / 2.;
-        let x = scale.x(value).max(half + 2.).min(w - half - 2.);
+        let x = centered_tick(scale.x(value), half, w);
         (label, x, half)
     }).collect();
     let mut x_labels = Vec::new();
@@ -1474,6 +1531,19 @@ fn scatter_drawing(title: String, x_unit: String, y_unit: String, points: Vec<(f
         }
     });
     let column_heading = |name: &str| if unit.is_empty() { name.to_string() } else { format!("{name} ({unit})") };
+    let x_name = column_heading(&x_unit);
+    let y_name = column_heading(&y_unit);
+    let x_lines = axis_name_lines(&x_name, w - 2.0 * AXIS_NAME_MARGIN);
+    let y_lines = axis_name_lines(&y_name, w - 2.0 * AXIS_NAME_MARGIN);
+    let name_width = |lines: &[&str]| lines.iter().map(|line| text_width(line.trim_end(), false)).fold(0.0, f64::max);
+    let x_center = centered_tick((ML + w - MR) / 2.0, name_width(&x_lines) / 2.0, w);
+    let y_start = ML.min(w - name_width(&y_lines) - AXIS_NAME_MARGIN);
+    let above_plot = y_lines.len().saturating_sub(1) as f64 * AXIS_TEXT_ROW;
+    let below_plot = x_lines.len().saturating_sub(1) as f64 * AXIS_TEXT_ROW;
+    let x_tick_y = H - MB_SCATTER + SCATTER_X_TICK_OFFSET;
+    let x_name_y = x_tick_y + AXIS_TEXT_ROW + above_plot;
+    let y_name_y = MT + SCATTER_Y_TICK_OFFSET - AXIS_TEXT_ROW;
+    let h = x_name_y + AXIS_NAME_BOTTOM + below_plot;
     view! {
         <figure class="chart" data-chart=id>
             {menu.heading(&title)}
@@ -1483,9 +1553,10 @@ fn scatter_drawing(title: String, x_unit: String, y_unit: String, points: Vec<(f
             <svg class="plot scatter-plot" on:pointerleave=move |event: web_sys::PointerEvent| {
                 // Touch leaves the element as soon as the finger lifts. Keep the tapped pair.
                 if event.pointer_type() == "mouse" { selected_time.set(None); }
-            } on:pointercancel=move |_| selected_time.set(None) font-size="14" viewBox=format!("0 0 {w} {H}") data-drawing=drawing_kind(w) role="img" aria-label=title.clone()>
-                {svg_text("tick axis-label", ML, MT - 13., Some("start"), column_heading(&y_unit))}
-                {svg_text("tick axis-label", (ML + w - MR) / 2., H - 4., Some("middle"), column_heading(&x_unit))}
+            } on:pointercancel=move |_| selected_time.set(None) font-size="14" viewBox=format!("0 0 {w} {h}") data-drawing=drawing_kind(w) role="img" aria-label=title.clone()>
+                {axis_name(y_lines, y_start, y_name_y, "start")}
+                {axis_name(x_lines, x_center, x_name_y, "middle")}
+                <g transform=format!("translate(0,{})", at(above_plot))>
                 <rect class="plot-ground" x={at(ML)} y={at(MT)} width={at(w - MR - ML)} height={at(H - MB_SCATTER - MT)} />
                 <g class="gridlines">
                     {y_ticks
@@ -1494,13 +1565,13 @@ fn scatter_drawing(title: String, x_unit: String, y_unit: String, points: Vec<(f
                             let y = scale.y(*v);
                             view! {
                                 <line x1={at(ML)} x2={at(w - MR)} y1={at(y)} y2={at(y)} />
-                                <text class="tick" x={at(ML - 6.0)} y={at(y + 4.0)} text-anchor="end">{number(*v, y_decimals)}</text>
+                                <text class="tick" x={at(ML - 6.0)} y={at(y + SCATTER_Y_TICK_OFFSET)} text-anchor="end">{number(*v, y_decimals)}</text>
                             }
                         })
                         .collect_view()}
                     {x_labels.into_iter()
                         .map(|(label,x,_)| {
-                            view! { <text class="tick" x={at(*x)} y={at(H - MB_SCATTER + 17.0)} text-anchor="middle">{label.clone()}</text> }
+                            view! { <text class="tick" x={at(*x)} y={at(x_tick_y)} text-anchor="middle">{label.clone()}</text> }
                         })
                         .collect_view()}
                     <line class="axis" x1={at(ML)} x2={at(w - MR)} y1={at(H - MB_SCATTER)} y2={at(H - MB_SCATTER)} />
@@ -1518,6 +1589,7 @@ fn scatter_drawing(title: String, x_unit: String, y_unit: String, points: Vec<(f
                 {move || selected_time.get().map(|_| { let (_, x, y) = sample(); view! {
                     <circle class="scatter-selection" cx={at(scale.x(x))} cy={at(scale.y(y))} r="7" />
                 } })}
+                </g>
             </svg>
             {readout}
             </div>
@@ -1830,7 +1902,7 @@ fn stacked_drawing(title: String, unit: String, labels: Vec<String>, stacks: Vec
                 })
                 .collect_view();
             let label = (i % every == 0).then(|| {
-                let (at_x, anchor) = x_label_place(x + width / 2.0, &labels[i], plot_right);
+                let (at_x, anchor) = x_label_place(x + width / 2.0, &labels[i], plot_right, w);
                 svg_text("tick", at_x, h - 10.0, Some(anchor), labels[i].clone())
             });
             view! { <g class="bar" data-column=i.to_string()>{parts}{label}</g> }

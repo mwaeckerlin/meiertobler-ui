@@ -3,7 +3,7 @@ use crate::board::SeriesOption;
 use crate::board_move::ChartGrip;
 use crate::icons::{Icon, icon};
 use crate::text::{abbreviated, t, tf};
-use crate::view::CardDisplay;
+use crate::view::{CardDisplay, Level, level};
 use leptos::{html, prelude::*};
 use std::collections::{BTreeMap, BTreeSet};
 use wasm_bindgen::JsCast;
@@ -97,7 +97,7 @@ pub fn ChartEditor(
     options: Signal<Vec<SeriesOption>>,
     value_options: Signal<Vec<SeriesOption>>,
     #[prop(optional_no_strip)] on_preview: Option<Callback<Vec<String>>>,
-    #[prop(optional)] tiles: Vec<(String, String, String)>,
+    tiles: Signal<Vec<(String, String, String)>>,
     #[prop(optional)] on_add_tile: Option<Callback<(String, CardDisplay, bool)>>,
     #[prop(optional)] on_tile_defaults: Option<Callback<String, (CardDisplay, bool, Vec<String>)>>,
     #[prop(optional)] on_reset: Option<Callback<()>>,
@@ -126,18 +126,30 @@ pub fn ChartEditor(
     let tile_series = RwSignal::new(Vec::<String>::new());
     let active_display = move || if tile_mode.get() { tile_display.get() } else { display.get() };
     let history_options = options;
+    let can_choose = |row: &SeriesOption| !row.inactive && (!row.no_reading || level() == Level::Expert);
     let offers_extrema = move || {
         let keys = if tile_mode.get() { tile_series } else { chosen };
         active_display() == CardDisplay::Values && keys.with(|keys|
-            history_options.with(|rows| rows.iter().any(|row| row.numeric && keys.contains(&row.key))))
+            history_options.with(|rows| rows.iter().any(|row| can_choose(row) && row.numeric && keys.contains(&row.key))))
     };
-    let options = Signal::derive(move || if display.get() == CardDisplay::Values {
-        value_options.get()
-    } else {
-        history_options.get()
+    let active_options = move || if display.get() == CardDisplay::Values { value_options } else { history_options };
+    let options = Signal::derive(move || active_options().with(|rows| rows.iter()
+        .filter(|row| can_choose(row)).cloned().collect::<Vec<_>>()));
+    let tile_options = Memo::new(move |_| tiles.with(|all| {
+        let mut grouped = BTreeMap::<String, Vec<(String, String)>>::new();
+        for (part, key, name) in all {
+            grouped.entry(part.clone()).or_default().push((key.clone(), name.clone()));
+        }
+        grouped
+    }));
+    let tile_available = move || tile_key.with(|key| {
+        !key.is_empty() && tiles.with(|all| all.iter().any(|(_, candidate, _)| candidate == key))
     });
-    let mut tile_options = BTreeMap::<String, Vec<(String, String)>>::new();
-    for (part, key, name) in tiles { tile_options.entry(part).or_default().push((key, name)); }
+    let tile_can_add = move || tile_available() && tile_series.with(|keys| {
+        if keys.is_empty() { return true; }
+        let options = if tile_display.get() == CardDisplay::Values { value_options } else { history_options };
+        options.with(|rows| !keys.iter().all(|key| rows.iter().any(|row| row.inactive && &row.key == key)))
+    });
     let terms = Memo::new(move |_| query.get().to_lowercase().split_whitespace().map(str::to_owned).collect::<Vec<_>>());
     let dialog = NodeRef::<html::Dialog>::new();
     let title_input = NodeRef::<html::Input>::new();
@@ -159,8 +171,13 @@ pub fn ChartEditor(
         let mut rows = BTreeMap::new();
         let other = if display.get() == CardDisplay::Values { history_options } else { value_options };
         other.with(|all| chosen.with(|selected| {
-            for item in all.iter().filter(|o| selected.contains(&o.key)) { rows.insert(item.key.clone(), item.clone()); }
+            for item in all.iter().filter(|row| can_choose(row) && selected.contains(&row.key)) {
+                rows.insert(item.key.clone(), item.clone());
+            }
         }));
+        active_options().with(|all| {
+            for item in all.iter().filter(|row| row.inactive) { rows.remove(&item.key); }
+        });
         options.with(|all| rows.extend(all.iter().map(|o| (o.key.clone(), o.clone()))));
         rows
     });
@@ -298,11 +315,18 @@ pub fn ChartEditor(
     let dismiss = move || {
         if confirm_reset.get_untracked() { show_reset(false); } else { close(); }
     };
+    let backdrop_pressed = StoredValue::new(false);
+    let outside_dialog = move |x: i32, y: i32| dialog.get_untracked().is_some_and(|node| {
+        let bounds = node.get_bounding_client_rect();
+        let (x, y) = (f64::from(x), f64::from(y));
+        x < bounds.left() || x >= bounds.right() || y < bounds.top() || y >= bounds.bottom()
+    });
     let submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         if creating && tile_mode.get_untracked() {
+            if !untrack(tile_can_add) { return; }
             let key = tile_key.get_untracked();
-            if let Some(add) = on_add_tile.filter(|_| !key.is_empty()) {
+            if let Some(add) = on_add_tile {
                 if let Some(node) = dialog.get_untracked() { node.close(); }
                 add.run((key, tile_display.get_untracked(), tile_extrema.get_untracked()));
             }
@@ -357,6 +381,19 @@ pub fn ChartEditor(
     };
     view! {
         <dialog class="chart-editor" node_ref=dialog aria-label=dialog_name
+            on:pointerdown=move |event: web_sys::PointerEvent| {
+                if event.is_primary() {
+                    backdrop_pressed.set_value(event.button() == 0 && outside_dialog(event.client_x(), event.client_y()));
+                }
+            }
+            on:pointercancel=move |_| backdrop_pressed.set_value(false)
+            on:click=move |event: web_sys::MouseEvent| {
+                let pressed = backdrop_pressed.get_value();
+                backdrop_pressed.set_value(false);
+                if event.detail() > 0 && pressed && outside_dialog(event.client_x(), event.client_y()) {
+                    dismiss();
+                }
+            }
             on:cancel=move |ev: web_sys::Event| { ev.prevent_default(); dismiss(); }
             on:keydown=move |ev: web_sys::KeyboardEvent| {
                 if ev.key() == "Enter" && ev.target().is_some_and(|el| el.dyn_ref::<web_sys::HtmlInputElement>().is_some_and(|input| matches!(input.type_().as_str(), "text" | "search"))) {
@@ -370,9 +407,7 @@ pub fn ChartEditor(
                 }
             }>
             <form on:submit=submit>
-                <header class="chart-editor-heading"><h2>{heading}</h2>
-                    <button type="button" aria-label=t("ui.editor.close") on:click=move |_| close()>{icon(Icon::Close)}</button>
-                </header>
+                <header class="chart-editor-heading"><h2>{heading}</h2></header>
                 {(creating && on_add_tile.is_some()).then(|| view! {
                     <div class="chart-kinds" role="group" aria-label=t("ui.board.add_tile")>
                         <button type="button" aria-pressed=move || (!tile_mode.get()).to_string() on:click=move |_| tile_mode.set(false)>{t("ui.board.custom")}</button>
@@ -388,9 +423,12 @@ pub fn ChartEditor(
                         tile_series.set(defaults.2);
                         tile_key.set(key);
                     }>
-                        <option value="" selected disabled>{t("ui.board.choose")}</option>
-                        {tile_options.into_iter().map(|(part, choices)| view! {
-                            <optgroup label=part>{choices.into_iter().map(|(key, name)| view! { <option value=key>{name}</option> }).collect_view()}</optgroup>
+                        <option value="" prop:selected=move || !tile_available() disabled>{t("ui.board.choose")}</option>
+                        {move || tile_options.get().into_iter().map(|(part, choices)| view! {
+                            <optgroup label=part>{choices.into_iter().map(|(key, name)| {
+                                let selected = key.clone();
+                                view! { <option value=key prop:selected=move || tile_key.with(|key| key == &selected)>{name}</option> }
+                            }).collect_view()}</optgroup>
                         }).collect_view()}
                     </select>
                 </label>
@@ -403,7 +441,7 @@ pub fn ChartEditor(
                         }
                     } on:blur=move |_| { stop_timer(); changed(); } />
                 </label>
-                <fieldset class="chart-editor-display" hidden=move || tile_mode.get() && tile_key.with(String::is_empty)>
+                <fieldset class="chart-editor-display" hidden=move || tile_mode.get() && !tile_available()>
                     <legend>{t("ui.editor.display")}</legend>
                     <div class="chart-editor-display-options">
                         <label><input type="radio" name="chart-display" value="values"
@@ -459,7 +497,7 @@ pub fn ChartEditor(
                                 </div>
                             </Show>
                         })}
-                        <button type="submit" class="primary" disabled=move || if tile_mode.get() { tile_key.with(String::is_empty) } else { visible.with(Vec::is_empty) }>{move || if tile_mode.get() || active_display() == CardDisplay::Values { t("ui.board.add_one") } else { t("ui.editor.add") }}</button>
+                        <button type="submit" class="primary" disabled=move || if tile_mode.get() { !tile_can_add() } else { visible.with(Vec::is_empty) }>{move || if tile_mode.get() || active_display() == CardDisplay::Values { t("ui.board.add_one") } else { t("ui.editor.add") }}</button>
                     </footer>
                 })}
             </form>

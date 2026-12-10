@@ -103,7 +103,8 @@ test('F28 readings and charts have one card heading with the same menu and movem
       await expect(table.locator('tbody')).toContainText('Aussentemperatur')
       await expect(table.locator('tbody')).toContainText(/\d[.,]\d\s*°C/)
     }
-    await panel.locator('[data-chart-series]').click()
+    await expect(panel.getByRole('button', { name: 'Schliessen' })).toHaveCount(0)
+    await page.keyboard.press('Escape')
     await expect(menu).toHaveAttribute('aria-expanded', 'false')
     await menu.click()
     const remove = slot.locator('[data-board-action="remove"]')
@@ -192,7 +193,7 @@ test('F28 the pump table reads live values only while open and opens again with 
   await expect(wattage).toHaveText('31')
   await fake('values', 'POST', { unit: '1007/1', id: 1050, value: 34 })
   await expect(wattage).toHaveText('34', { timeout: 60_000 })
-  await pump.locator('[data-chart-series]').click()
+  await page.keyboard.press('Escape')
   await expect(table).toHaveCount(0)
   await menu.click()
   await pump.locator('[data-chart-table]').click()
@@ -374,6 +375,8 @@ test('F28 an open card menu keeps its focus when the heating unit list is refres
 
 test('F28 a dragged circuit remains attached to the pointer through a heating unit refresh', async ({ page }) => {
   await page.setViewportSize({ width: 1720, height: 1440 })
+  // Keep the grid card present while the initial status readings and discovery arrive.
+  await fake('values', 'POST', { unit: 'controller', id: 2703, value: 1 })
   await duringDiscovery(page, async (start, finish) => {
     const source = card(page, 'circuit:1/1')
     const target = card(page, 'circuit:1/2')
@@ -416,6 +419,7 @@ test('F28 a dragged circuit remains attached to the pointer through a heating un
 test('F28 a held reading follows the pointer within its group through a live update, cancellation and reload', async ({ page, browserName }) => {
   const touch = browserName === 'chromium'
   await page.setViewportSize(touch ? { width: 430, height: 1000 } : { width: 1280, height: 1000 })
+  await fake('values', 'POST', { unit: 'controller', id: 1115, value: 7.4 })
   await loggedIn(page, 'postgres')
   await page.goto(base('postgres') + '/system')
   const first = ['outdoor', 'hot_water', 'cost', 'chart:outdoor']
@@ -424,7 +428,13 @@ test('F28 a held reading follows the pointer within its group through a live upd
     data: { level: 'standard', layout: { chosen: true, order: { dashboard: first } } }
   })).ok()).toBe(true)
 
-  await fake('values', 'POST', { unit: 'controller', id: 1115, value: 8.6 })
+  await page.goto(base('postgres'))
+  await overviewReady(page)
+  const source = card(page, 'outdoor')
+  const targetCard = card(page, 'hot_water')
+  const neighbor = card(page, 'cost')
+  const grip = source.locator('[data-chart-grip]')
+  await expect(source.locator('.metric-number')).toHaveText('7.4')
   const reading = '**/api/units/controller/datapoints/1115'
   let release!: () => void
   let loaded!: () => void
@@ -432,8 +442,10 @@ test('F28 a held reading follows the pointer within its group through a live upd
   const received = new Promise<void>(done => { loaded = done })
   await page.route(reading, async route => {
     const response = await route.fetch()
-    loaded()
-    await blocked
+    if (response.ok() && (await response.json()).reading?.value === 8.6) {
+      loaded()
+      await blocked
+    }
     await route.fulfill({ response })
   })
   const cdp = touch ? await page.context().newCDPSession(page) : null
@@ -450,12 +462,9 @@ test('F28 a held reading follows the pointer within its group through a live upd
     else { if (cancel) await page.keyboard.press('Escape'); await page.mouse.up() }
   }
   try {
-    await page.goto(base('postgres'))
+    await fake('values', 'POST', { unit: 'controller', id: 1115, value: 8.6 })
     await received
-    const source = card(page, 'outdoor')
-    const targetCard = card(page, 'hot_water')
-    const neighbor = card(page, 'cost')
-    const grip = source.locator('[data-chart-grip]')
+    await expect(source.locator('.metric-number')).toHaveText('7.4')
     await expect(grip).toBeVisible()
     const original = await order(page)
     expect(original.slice(0, 3)).toEqual(first.slice(0, 3))
@@ -555,12 +564,13 @@ test('current measurement rows align values and give status and numbers the same
   const edges = metrics.flatMap(row => row.edge === null ? [] : [row.edge])
   expect(edges.length).toBeGreaterThan(1)
   expect(Math.max(...edges) - Math.min(...edges)).toBeLessThanOrEqual(1)
-  const figures = ['outdoor', 'hot_water', 'cost'].map(key => card(page, key).locator('.reading-feature > .value'))
+  const figureKeys = ['outdoor', 'hot_water', 'cost']
+  const figures = figureKeys.map(key => card(page, key).locator('.reading-feature > .value'))
   for (const figure of figures) await expect(figure.locator('.metric-number')).toBeVisible()
   await expect(figures[2]).toHaveText(/^[\d.,’']+\s+(?:CHF|kWh)$/)
   await expect(figures[0].locator('.metric-number')).toHaveText(/[-−]12[.,]3/)
   await expect(card(page, 'outdoor').locator('.temperature-range')).toContainText(/[-−]17[.,]2/)
-  for (const width of [320, 1170]) {
+  for (const width of [320, 1170, 1720]) {
     await page.setViewportSize({ width, height: 900 })
     const sizes = await Promise.all(figures.map(figure => figure.evaluate(el => {
       const number = el.querySelector('.metric-number')!
@@ -568,23 +578,54 @@ test('current measurement rows align values and give status and numbers the same
       return [parseFloat(getComputedStyle(number).fontSize), parseFloat(getComputedStyle(unit).fontSize)]
     })))
     expect(Math.max(...sizes.flat()) - Math.min(...sizes.flat())).toBeLessThan(.25)
-    for (const figure of figures) {
+    for (const [index, figure] of figures.entries()) {
       const offset = await figure.evaluate(el => {
         const parent = el.parentElement!
         const area = parent.getBoundingClientRect()
-        const current = el.getBoundingClientRect()
+        const value = el.getBoundingClientRect()
+        const current = el.querySelector('.metric-quantity')!.getBoundingClientRect()
         const range = parent.querySelector(':scope > .temperature-range')?.getBoundingClientRect()
-        const stacked = range && range.top >= current.bottom - 1
-        const right = range && !stacked ? range.left - parseFloat(getComputedStyle(parent).columnGap) : area.right
+        const stacked = range && range.top >= value.bottom - 1
+        const gap = parseFloat(getComputedStyle(parent).columnGap)
+        const right = range && !stacked ? range.left - gap : area.right
+        const featureTop = range ? Math.min(value.top, range.top) : value.top
+        const featureBottom = range ? Math.max(value.bottom, range.bottom) : value.bottom
         return {
           x: Math.abs(current.left + current.right - area.left - right) / 2,
-          y: stacked ? 0 : Math.abs(current.top + current.bottom - area.top - area.bottom) / 2,
-          within: current.left >= area.left - 1 && current.right <= right + 1
+          y: Math.abs(featureTop + featureBottom - area.top - area.bottom) / 2,
+          within: current.left >= area.left - 1 && current.right <= right + 1,
+          rangeWithin: !range || (range.left >= area.left - 1 && Math.abs(range.right - area.right) <= 1),
+          hasRange: Boolean(range),
+          yAlignment: range && !stacked ? Math.abs(value.top + value.bottom - range.top - range.bottom) / 2 : 0,
+          stacked: Boolean(stacked),
+          fitsTogether: !range || Math.ceil(current.width + range.width + gap) <= Math.floor(area.width),
+          valueWidth: current.width,
+          availableWidth: right - area.left
         }
       })
-      expect(offset.x).toBeLessThanOrEqual(2)
-      expect(offset.y).toBeLessThanOrEqual(2)
-      expect(offset.within).toBe(true)
+      const cardAtWidth = `${figureKeys[index]} at ${width} px`
+      expect(offset.x, cardAtWidth).toBeLessThanOrEqual(2)
+      expect(offset.y, cardAtWidth).toBeLessThanOrEqual(2)
+      expect(offset.within, `${cardAtWidth}, ${offset.valueWidth} px in ${offset.availableWidth} px`).toBe(true)
+      expect(offset.rangeWithin, cardAtWidth).toBe(true)
+      if (figureKeys[index] === 'outdoor') {
+        expect(offset.hasRange, cardAtWidth).toBe(true)
+        expect(offset.yAlignment, cardAtWidth).toBeLessThanOrEqual(2)
+        if (width === 1720 || offset.fitsTogether) expect(offset.stacked, cardAtWidth).toBe(false)
+      }
     }
+  }
+  await page.setViewportSize({ width: 320, height: 900 })
+  await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
+  for (const [index, figure] of figures.entries()) {
+    await expect.poll(() => figure.evaluate(el => {
+      const card = el.closest('.dashboard-card')?.getBoundingClientRect()
+      const quantity = el.querySelector('.metric-quantity')
+      if (!card || !quantity) return false
+      const text = document.createRange()
+      text.selectNodeContents(quantity)
+      const lines = Array.from(text.getClientRects()).filter(rect => rect.width > 0)
+      return lines.length > 0 && lines.every(rect => rect.left >= card.left - 1 && rect.right <= card.right + 1)
+    }), `${figureKeys[index]} fits with doubled text on a 320 px screen`).toBe(true)
   }
 })

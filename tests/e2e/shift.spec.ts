@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
-import { base, card, cardRows, chooseLevel, deviceValue, fake, loggedIn, openEditor, openMenu, posts, reset, username, type Variant } from './stack'
+import { base, card, cardRows, chooseLevel, deviceValue, fake, loggedIn, openEditor, openMenu, openPage, posts, reset, username, type Variant } from './stack'
 import { clippedFindings, contrastFindings } from './audit'
 
 test.beforeEach(async () => { await reset() })
@@ -210,7 +210,7 @@ const EXPERT_ROWS = ['Vorlauftemperatur', 'Raumtemperatur SOLL Heizen', 'Raumtem
 /** The values of the rows of a circuit card, each without its plain line. */
 const circuitValues = async (page: Page, unit: string): Promise<string[]> => (await cardRows(card(page, `circuit:${unit}`))).map((r) => r.value)
 
-test('F22 F28 the overview shows the state of every circuit in use, and links to its readings and settings', async ({ page }) => {
+test('F22 F28 the overview shows the state of every circuit in use and the navigation opens its readings and temperature adjustments', async ({ page }) => {
   await loggedIn(page, 'live')
   await expect(page.locator('section.board .slot[data-card^="circuit:"]')).toHaveCount(2)
   const circuit = circuitCard(page, '1/1')
@@ -252,11 +252,16 @@ test('F22 F28 the overview shows the state of every circuit in use, and links to
   await expect.poll(circuitStatus, { timeout: 30_000 }).toEqual({ name: 'Betriebsstatus', value: 'Heizen', small: '' })
   await expect(radiators).toHaveAttribute('data-state', 'ok')
 
-  await page.locator('header').getByRole('link', { name: 'Temperaturanpassung', exact: true }).click()
+  for (const unit of ['1/1', '1/2']) {
+    await expect(card(page, `circuit:${unit}`).locator('a[href]')).toHaveCount(0)
+  }
+
+  await openPage(page, 'Temperaturanpassung')
   await expect(page).toHaveURL(/\/temperature$/)
   await expect(page.getByRole('heading', { level: 1, name: 'Temperaturanpassung' })).toBeVisible()
   await expect(page.locator('#shift-1-1')).toBeVisible()
-  await page.goto(`${base('live')}/unit/1/1`)
+  await openPage(page, '50 FBH Haus')
+  await expect(page).toHaveURL(/\/unit\/1\/1$/)
   // the operating mode is changed there: «Bearbeiten» opens its choice
   await openEditor(page.locator('tr[data-datapoint="5004"]'))
   await expect(page.locator('tr[data-datapoint="5004"] select')).toBeVisible()
@@ -266,10 +271,12 @@ test('F22 F32 the circuit cards stay inside their cards at 400 px', async ({ pag
   await page.setViewportSize({ width: 400, height: 900 })
   await loggedIn(page, 'live')
   await chooseLevel(page, 'expert')
-  await expect(circuitCard(page, '1/1').locator('dt')).toHaveText(EXPERT_ROWS)
+  const circuit = circuitCard(page, '1/1')
+  await expect(circuit.locator('.reading-rows > .metric-pair > dt')).toHaveText(EXPERT_ROWS)
   await expect.poll(() => circuitValues(page, '1/1'), { timeout: 30_000 })
-    .toEqual([expect.stringMatching(/^\d+\.\d °C$/), '17.5 °C', 'Bereitschaft', '0.0 K', 'Normalbetrieb'])
+    .toEqual([expect.stringMatching(/^\d+\.\d °C$/), '17.5 °C', '0.0 K', 'Bereitschaft', 'Normalbetrieb'])
+  await expect(circuit.locator('.metric-pair[data-series="1/1/1001"] .temperature-range dt')).toHaveText(['↓Min.', '↑Max.'])
   expect(await clippedFindings(page, 'section.board')).toEqual([])
-  const box = await circuitCard(page, '1/1').boundingBox()
+  const box = await circuit.boundingBox()
   expect((box?.x ?? 0) + (box?.width ?? 0), 'the card stays inside the window').toBeLessThanOrEqual(400.5)
 })

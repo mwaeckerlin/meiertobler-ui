@@ -769,9 +769,14 @@ button.action[aria-expanded="true"] { color: var(--accent); }
 .board-group:has(> .slot[data-dragging]) {
   overflow: clip;
   cursor: grabbing;
+}
+.board-cards:has(> .board-group > .slot[data-dragging]) > .board-group {
   grid-template-rows: var(--board-drag-rows, none);
 }
-.board-group:has(> .slot[data-dragging]) > .slot:not([data-dragging]) { max-block-size: 100%; overflow: clip; }
+.board-cards:has(> .board-group > .slot[data-dragging]) > .board-group > .slot:not([data-dragging]) {
+  max-block-size: 100%;
+  overflow: clip;
+}
 @container card-board (min-width: 41rem) {
   .board-group[data-card-group="values"] { --board-columns: 2; }
 }

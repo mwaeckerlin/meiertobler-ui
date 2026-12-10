@@ -237,6 +237,16 @@ pub(crate) fn inactive_datapoint(unit: Unit, id: u32) -> bool {
     value.and_then(|reading| reading.number()).is_some_and(|number| inactive_indicator(unit, id, number))
 }
 
+pub(crate) async fn read_inactive_datapoints() -> Result<BTreeMap<String, i64>, Failure> {
+    get("/api/units/inactive").await
+}
+
+/// A newer device reading takes precedence over the recorded inventory.
+pub(crate) fn confirmed_inactive(unit: Unit, id: u32, recorded_at: Option<i64>) -> bool {
+    inactive_datapoint(unit, id)
+        || recorded_at.is_some_and(|at| last_known(unit, id).is_none_or(|(_, read_at)| read_at < at as f64))
+}
+
 /// These codes record a missing sensor or a signal at rest.
 pub(crate) fn inactive_indicator(unit: Unit, id: u32, value: f64) -> bool {
     value == 0.0 && ((unit == Unit::Controller && matches!(id, LOCK | GRID))
@@ -386,12 +396,13 @@ pub fn status() -> Status {
     let (lock_value, lock_state, lock_plain) = lock_line();
     let (grid_value, grid_state, commanding) = grid_line();
     let name = |id: u32| Catalogue::embedded().find(Unit::Controller, id).map(datapoint_name).unwrap_or_default();
+    let grid_text = format!("{} · {grid_value}", name(GRID));
     let mut grid_rows = Vec::new();
     if !inactive_datapoint(Unit::Controller, LOCK) {
         grid_rows.push(StatusRow { state: lock_state, text: format!("{} · {lock_value}{}", name(LOCK), lock_plain.clone().map(|p| format!(" · {p}")).unwrap_or_default()) });
     }
     if !inactive_datapoint(Unit::Controller, GRID) {
-        grid_rows.push(StatusRow { state: grid_state, text: format!("{} · {grid_value}", name(GRID)) });
+        grid_rows.push(StatusRow { state: grid_state, text: grid_text.clone() });
     }
     if let Some(notice) = operator_notice() {
         grid_rows.push(StatusRow { state: "info", text: notice });
@@ -401,7 +412,7 @@ pub fn status() -> Status {
         commands.push(StatusRow { state: "info", text: lock_plain.clone().unwrap_or_default() });
     }
     if commanding {
-        commands.push(StatusRow { state: "info", text: tf("grid.command", &[("value", grid_value.clone())]) });
+        commands.push(StatusRow { state: "info", text: grid_text });
     }
     let (state, text) = match (offline, fault_state) {
         (Some((state, label, _)), _) => (state, t(label)),

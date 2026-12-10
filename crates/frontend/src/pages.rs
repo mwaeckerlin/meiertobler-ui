@@ -143,7 +143,7 @@ fn DeviceStatus(config: Option<UnitConfig>, failure: Option<Failure>, #[prop(opt
     move || {
         let (state, label) = match (&config, &failure) {
             (Some(c), _) if c.enabled => ("success", t("unit.enabled")),
-            (Some(_), _) => ("warning", t("unit.disabled")),
+            (Some(_), _) => ("warning", t("system.disabled_units")),
             (_, Some(e)) if crate::state::offline_target().is_some() && e.is_connection_loss() => ("quiet", t("value.no_reading")),
             (_, Some(e)) => ("error", crate::format::failure_text(e)),
             _ if loading => ("loading", t("unit.config_loading")),
@@ -447,7 +447,7 @@ pub fn SystemPage() -> impl IntoView {
         let request = inventory_request.get_untracked().wrapping_add(1);
         inventory_request.set(request);
         spawn_local(async move {
-            let result = get::<std::collections::BTreeMap<String, i64>>("/api/units/inactive").await;
+            let result = crate::status::read_inactive_datapoints().await;
             if inventory_request.try_get_untracked() != Some(request) { return }
             match result {
                 Ok(snapshot) => { recorded.set(snapshot); inventory_error.set(None); }
@@ -493,11 +493,8 @@ pub fn SystemPage() -> impl IntoView {
         let rows = discovery.enabled().into_iter().flat_map(|unit| {
             catalogue.datapoints_of(unit)
                 .filter(move |dp| {
-                    if let Some(at) = recorded.with(|entries| entries.get(&catalogue::graphs::Series::new(unit, dp.id).key()).copied())
-                        && crate::state::last_known(unit, dp.id).is_none_or(|(_, read_at)| read_at < at as f64) {
-                        return true;
-                    }
-                    crate::status::inactive_datapoint(unit, dp.id)
+                    let at = recorded.with(|entries| entries.get(&catalogue::graphs::Series::new(unit, dp.id).key()).copied());
+                    crate::status::confirmed_inactive(unit, dp.id, at)
                 })
                 .map(move |dp| view! {
                     <tr data-unit=unit.key() data-datapoint=dp.id>

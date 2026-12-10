@@ -195,33 +195,63 @@ test('F34 System spaces its export and equipment panels by the same gutter as th
   await systemPage(page, 'postgres')
   await expect(page.locator('.system .document dl')).toHaveCount(2)
   await expect(page.locator('.system .recorder [data-field="last_round"]')).toBeVisible()
-  for (const width of [390, 840, 1280, 1720]) {
+  const formats = [
+    { width: 390, sideBySide: false, choiceRows: 4 },
+    { width: 840, sideBySide: false, choiceRows: 2 },
+    { width: 1280, sideBySide: false, choiceRows: 2 },
+    { width: 1720, sideBySide: true, choiceRows: 2 },
+    { width: 3440, sideBySide: true, choiceRows: 1 }
+  ]
+  for (const { width, sideBySide, choiceRows } of formats) {
     await page.setViewportSize({ width, height: 900 })
-    const gaps = await page.locator('section.system').evaluate((system) => {
-      const bounds = (selector: string) => system.querySelector(selector)!.getBoundingClientRect()
-      const exportBox = bounds('.export')
-      const identity = bounds('[data-document="system.identity"]')
-      const versions = bounds('[data-document="system.versions"]')
-      const recorder = bounds('.recorder')
-      const equipment = [identity, versions, recorder]
-      const sections = [...system.querySelectorAll(':scope > section')].map(node => node.getBoundingClientRect())
-      const gaps = [document.documentElement.clientWidth - exportBox.right, exportBox.top - bounds('h1').bottom,
-        Math.min(...equipment.map(box => box.top)) - exportBox.bottom, sections[1].top - Math.max(...equipment.map(box => box.bottom))]
-      for (let i = 2; i < sections.length; i++) gaps.push(sections[i].top - sections[i - 1].bottom)
-      for (const box of equipment) {
-        const right = equipment.filter(other => Math.abs(other.top - box.top) < 1 && other.left > box.left).sort((a, b) => a.left - b.left)[0]
-        if (right) gaps.push(right.left - box.right)
-        const below = equipment.filter(other => Math.abs(other.left - box.left) < 1 && other.top > box.top).sort((a, b) => a.top - b.top)[0]
-        if (below) gaps.push(below.top - box.bottom)
+    const layout = await page.locator('section.system').evaluate(system => {
+      const bounds = (selector: string) => {
+        const { left, right, top, bottom } = system.querySelector(selector)!.getBoundingClientRect()
+        return { left, right, top, bottom }
       }
+      const main = system.closest('main')!
+      const left = main.getBoundingClientRect().left + main.clientLeft
       const choices = [...system.querySelectorAll('.export-choices label')].slice(0, 4).map(label => label.getBoundingClientRect())
-      return { edge: exportBox.left, gaps, columns: new Set(equipment.map(box => Math.round(box.left))).size,
-        choiceRows: new Set(choices.map(box => Math.round(box.top))).size }
+      return {
+        left,
+        right: left + main.clientWidth,
+        title: bounds(':scope > h1'),
+        exportBox: bounds(':scope > .export'),
+        facts: bounds(':scope > .system-facts'),
+        units: bounds(':scope > .system-units'),
+        models: bounds(':scope > .system-models'),
+        catalogue: bounds(':scope > .system-catalogue'),
+        equipment: ['[data-document="system.identity"]', '[data-document="system.versions"]', '.recorder'].map(bounds),
+        choiceRows: new Set(choices.map(box => Math.round(box.top))).size
+      }
     })
-    expect(gaps.columns, `equipment columns at ${width}px`).toBe(width === 390 ? 1 : width === 840 ? 2 : 3)
-    expect(gaps.edge).toBeGreaterThan(0)
-    if (width === 1720) expect(gaps.choiceRows, 'all four export areas fit on a single line').toBe(1)
-    for (const gap of gaps.gaps) expect(Math.abs(gap - gaps.edge), `${width}px: gap ${gap}, page edge ${gaps.edge}`).toBeLessThan(1)
+    const { exportBox, facts, units, models, catalogue, equipment } = layout
+    const edge = exportBox.left - layout.left
+    const gaps = [exportBox.top - layout.title.bottom, layout.right - catalogue.right]
+    expect(edge, `${width}px: page gutter`).toBeGreaterThan(0)
+    expect(layout.choiceRows, `${width}px: rows of export choices`).toBe(choiceRows)
+    for (const [index, panel] of equipment.entries()) {
+      expect(panel.left, `${width}px: device information shares one column`).toBeCloseTo(facts.left)
+      expect(panel.right).toBeCloseTo(facts.right)
+      if (index > 0) gaps.push(panel.top - equipment[index - 1].bottom)
+    }
+    if (sideBySide) {
+      expect(facts.top).toBeCloseTo(exportBox.top)
+      expect(units.top).toBeCloseTo(models.top)
+      expect(units.left).toBeCloseTo(exportBox.left)
+      expect(models.left).toBeCloseTo(facts.left)
+      expect(catalogue.left).toBeCloseTo(facts.left)
+      expect(catalogue.top - models.bottom).toBeGreaterThanOrEqual(edge - 1)
+      gaps.push(facts.left - exportBox.right, models.left - units.right, units.top - Math.max(exportBox.bottom, facts.bottom))
+    } else {
+      const panels = [exportBox, facts, units, models, catalogue]
+      for (const [index, panel] of panels.entries()) {
+        expect(panel.left, `${width}px: System sections stack in one column`).toBeCloseTo(exportBox.left)
+        expect(panel.right).toBeCloseTo(exportBox.right)
+        if (index > 0) gaps.push(panel.top - panels[index - 1].bottom)
+      }
+    }
+    for (const gap of gaps) expect(Math.abs(gap - edge), `${width}px: gap ${gap}, page edge ${edge}`).toBeLessThan(1)
   }
 })
 

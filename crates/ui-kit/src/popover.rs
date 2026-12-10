@@ -23,8 +23,8 @@ fn rem(window: &web_sys::Window) -> f64 {
 }
 
 /// Puts the panel below the anchor, aligned to its start; above it where there is no room below;
-/// moved inside the window where it would reach beyond an edge. A panel taller than the window
-/// starts at its top margin and scrolls inside, so all its content stays reachable.
+/// moved inside the visible area where it would reach beyond an edge. A panel opened from the
+/// page keeps the navigation and any notice above the page clear.
 fn place(anchor: &HtmlElement, panel: &HtmlElement) {
     let Some(window) = web_sys::window() else { return };
     let Some(root) = window.document().and_then(|d| d.document_element()) else { return };
@@ -36,12 +36,15 @@ fn place(anchor: &HtmlElement, panel: &HtmlElement) {
     // the whole content, also the part a smaller panel scrolls away, with the border
     let height = panel.scroll_height() as f64 + (panel.offset_height() - panel.client_height()) as f64;
     let left = rect.left().min(view_width - width - margin).max(margin);
+    let top_margin = anchor.closest(".app-main").ok().flatten().map_or(margin, |main| {
+        (main.get_bounding_client_rect().top() + margin).clamp(margin, (view_height - unit - margin).max(margin))
+    });
     let below = rect.bottom() + gap;
     let above = rect.top() - gap - height;
-    let last_top = (view_height - height - margin).max(margin);
+    let last_top = (view_height - height - margin).max(top_margin);
     // Scrolling can move the anchor beyond either edge while its panel remains open.
-    let top = if below + height <= view_height - margin { below.max(margin) }
-              else if above >= margin { above.min(last_top) }
+    let top = if below + height <= view_height - margin { below.max(top_margin) }
+              else if above >= top_margin { above.min(last_top) }
               else { last_top };
     let style = panel.style();
     let _ = style.set_property("--popover-left", &format!("{:.3}rem", left / unit));
@@ -86,6 +89,7 @@ pub fn Popover(
     });
     Effect::new(move |_| {
         let Some(element) = body.get() else { return };
+        let Some(opener) = anchor.get() else { return };
         if WATCHED.with(|w| w.borrow().contains_key(&id)) {
             return;
         }
@@ -96,6 +100,7 @@ pub fn Popover(
         });
         if let Ok(observer) = web_sys::ResizeObserver::new(callback.as_ref().unchecked_ref()) {
             observer.observe(&element);
+            if let Ok(Some(main)) = opener.closest(".app-main") { observer.observe(&main); }
             WATCHED.with(|w| w.borrow_mut().insert(id, (observer, callback)));
         }
     });
@@ -181,16 +186,23 @@ pub fn Popover(
             return;
         }
         let target = event.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok());
-        let inside = |element: Option<web_sys::Element>| match (element, target.as_ref()) {
+        let inside = |element: Option<&web_sys::Element>| match (element, target.as_ref()) {
             (Some(element), Some(node)) => element.contains(Some(node)),
             _ => false,
         };
         let anchor_element = anchor.get_untracked().map(|a| a.unchecked_into::<web_sys::Element>());
         let panel_element = panel.get_untracked().map(|p| p.unchecked_into::<web_sys::Element>());
-        if !inside(anchor_element) && !inside(panel_element) {
-            // Let the browser focus the pressed element. Focusing the anchor here can
-            // scroll the target out from under the pointer before it is released.
-            return_focus.set_value(false);
+        // A top-layer backdrop can report the panel itself as the target.
+        let backdrop = top_layer && panel_element.as_ref().zip(target.as_ref()).is_some_and(|(element, node)| {
+            if !element.is_same_node(Some(node)) { return false; }
+            let rect = element.get_bounding_client_rect();
+            let (x, y) = (f64::from(event.client_x()), f64::from(event.client_y()));
+            x < rect.left() || x >= rect.right() || y < rect.top() || y >= rect.bottom()
+        });
+        if backdrop || (!inside(anchor_element.as_ref()) && !inside(panel_element.as_ref())) {
+            // Backdrop presses have no control to focus. Otherwise let the browser
+            // focus the pressed element without scrolling it out from under the pointer.
+            return_focus.set_value(backdrop);
             on_dismiss.run(());
         }
     });

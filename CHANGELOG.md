@@ -1,3 +1,15 @@
+- 2026-12-10 **1.0.17**
+    - On narrow reading cards, minimum and maximum move below the main reading. At large font sizes their labels and values wrap inside the card.
+    - Reading rows can stack their labels and values at large font sizes. Numeric values and their trailing units stay within the card.
+    - Heating-curve axis values and names have separate lines, including when a name wraps at large font sizes. Time and date labels stay inside their drawings, including on narrow screens.
+    - Dashboard cards keep their positions while being dragged, including when new readings change which cards are available.
+    - Close chart tables and the tile editor with Escape or by clicking outside. Escape returns keyboard focus to the control that opened them.
+    - A failed view save leaves its retry button accessible below the navigation, including when a chart menu is open. When large text leaves very little space, the period controls scroll with the page so the charts stay reachable.
+    - The tile editor shows available datapoints and keeps recorded history selectable. The System page lists confirmed unavailable datapoints and parts «Nicht in Betrieb».
+    - Restoring a saved tariff value clears its validation message and field marking.
+    - Saving a new tariff from a template confirms the stored start date without treating the date proposal as a conflict.
+    - Restore the native tests for recorded extrema and shared circuit consumption after the overview’s value format changed. The local frontend check now compiles these tests.
+
 - 2026-12-10 **1.0.16**
     - The overview keeps readings and charts in separate groups. Cards in each group have equal dimensions and keep their saved order. Reading cards share one layout for a large current value, readings in rows and minimum and maximum for the selected period.
     - A common card heading uses the same typography and spacing for readings and charts. Personal component names appear in card titles, and units follow their values, including CHF.

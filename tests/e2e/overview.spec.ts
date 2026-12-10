@@ -48,7 +48,8 @@ test('the overview arrows request the previous history window and the date menu 
   const requested = (offset: number) => page.waitForRequest(request => {
     const url = new URL(request.url())
     const end = Number(url.searchParams.get('to'))
-    return url.pathname.endsWith('/api/history') && Math.abs(end - Date.now() / 1000 - offset * 86_400) < 60
+    return url.pathname.endsWith('/api/history') && !url.searchParams.has('whole_intervals') &&
+      Math.abs(end - Date.now() / 1000 - offset * 86_400) < 60
   })
   await expect(endDate).toHaveText(day(0))
   await controls.getByRole('button', { name: '7 Tage' }).click()
@@ -60,10 +61,17 @@ test('the overview arrows request the previous history window and the date menu 
   })
   await controls.getByRole('button', { name: 'Früher' }).click()
   const window = new URL((await previous).url()).searchParams
-  expect(Number(window.get('to')) - Number(window.get('from'))).toBe(7 * 86_400 + 1)
-  const { report } = await (await energy).json()
-  expect(report.rows[0].start).toBe(Number(window.get('from')))
-  expect(report.rows.at(-1).end).toBe(Number(window.get('to')) - 1)
+  const from = Number(window.get('from'))
+  const to = Number(window.get('to'))
+  expect(to - from).toBe(7 * 86_400)
+  const answer = await energy
+  expect(answer.ok()).toBe(true)
+  const costs = new URL(answer.url()).searchParams
+  expect(Number(costs.get('since'))).toBe(from)
+  expect(Number(costs.get('until'))).toBe(to)
+  const { report } = await answer.json()
+  expect(report.rows[0].start).toBe(from)
+  expect(report.rows.at(-1).end).toBe(to)
   await expect(endDate).toHaveText(day(-7))
   const current = requested(0)
   await endDate.click()
@@ -99,20 +107,28 @@ test('F28 F30 the first daily energy report preserves a press on the chart menu 
     const list = card(page, 'chart:circuit:1/1')
     const summary = list.locator('[data-chart-menu]')
     const daily = card(page, 'chart:energy_day').getByRole('heading', { name: 'Energie pro Tag' })
-    await cardsReady(page)
+    const cost = card(page, 'cost').locator('.card-body > .card')
+    await expect(page.locator('header.top .status[data-state="ok"]')).toBeVisible({ timeout: 60_000 })
+    await expect(list.locator('svg.plot')).toBeVisible({ timeout: 60_000 })
+    await expect(page.locator('.slot:not([data-card="cost"]) .card[data-state="loading"]')).toHaveCount(0, { timeout: 60_000 })
     await received
+    await expect(cost).toHaveAttribute('data-state', 'loading')
     await expect(summary).toHaveAttribute('aria-expanded', 'false')
     await expect(daily).toHaveCount(0)
     await summary.scrollIntoViewIfNeeded()
     const box = (await summary.boundingBox())!
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
     await page.mouse.down()
+    await expect(list).toHaveAttribute('data-chart-press', '')
     const delivered = page.waitForResponse(response => isDailyReport(new URL(response.url())))
     release()
     const response = await delivered
-    expect((await response.json()).active).toBe(true)
-    // Let the new report reach the overview and the browser paint it before releasing the mouse.
-    await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+    expect(response.ok()).toBe(true)
+    const { active, report } = await response.json()
+    expect(active).toBe(true)
+    expect(report).toBeTruthy()
+    await expect(cost).toHaveAttribute('data-state', /^(ok|warning)$/)
+    await expect(daily).toHaveCount(0)
     await page.mouse.up()
     await expect(daily).toBeVisible()
     await expect(list.getByRole('switch', { name: /Vorlauftemperatur IST/ })).toBeVisible({ timeout: 5000 })
@@ -128,7 +144,7 @@ for (const [source, action] of [['grid reading', 'open'], ['grid reading', 'drag
   test(`F30 a ${source} during a chart press at 430 pixels lets the user ${action}`, async ({ page }) => {
     await page.setViewportSize({ width: 430, height: 932 })
     await page.emulateMedia({ colorScheme: 'dark' })
-    if (source === 'fault') await fake('values', 'POST', { unit: 'controller', id: 1004, value: true })
+    if (source === 'grid reading') await fake('status', 'POST', { unit: 'controller', id: 1106 })
     const hourly = (url: URL) => url.pathname === '/api/energy/report' && url.searchParams.has('until')
     const match = (url: URL) => source === 'cost report' ? hourly(url) : url.pathname === `/api/units/controller/datapoints/${source === 'fault' ? 1004 : 1106}`
     let release!: () => void
@@ -137,20 +153,33 @@ for (const [source, action] of [['grid reading', 'open'], ['grid reading', 'drag
     const received = new Promise<void>(resolve => { ready = resolve })
     await page.route(match, async route => {
       const response = await route.fetch()
+      if (source === 'grid reading' && (response.ok() || (await response.json()).code !== 'device_not_available')) {
+        await route.fulfill({ response })
+        return
+      }
+      if (source === 'fault' && (!response.ok() || (await response.json()).reading?.value !== true)) {
+        await route.fulfill({ response })
+        return
+      }
       ready()
       await held
       await route.fulfill({ response })
     })
     try {
       await loggedIn(page, 'postgres')
-      await received
-      const operatingMode = card(page, 'grid').getByText('Betriebsart von SmartGuard', { exact: true })
+      if (source === 'cost report') await received
+      const grid = card(page, 'grid')
+      const operatingMode = grid.locator('.metric-pair').filter({ has: page.getByText('Betriebsart von SmartGuard', { exact: true }) })
       const costs = card(page, 'cost').locator('.card-body > .card')
       const alarm = page.locator('.overview .alarm')
-      if (source === 'grid reading') await expect(operatingMode).toBeVisible()
+      if (source === 'grid reading') await expect(operatingMode.locator('dd')).toHaveText('Automatikbetrieb')
       if (source === 'cost report') await expect(costs).toHaveAttribute('data-state', 'loading')
-      if (source === 'fault') await expect(alarm).toHaveCount(0)
       const series = card(page, 'chart:circuit:1/1')
+      if (source === 'fault') {
+        await expect(page.locator('header.top .status[data-state="ok"]')).toBeVisible({ timeout: 60_000 })
+        await expect(series.locator('svg.plot')).toBeVisible({ timeout: 60_000 })
+        await expect(alarm).toHaveCount(0)
+      }
       const summary = series.locator('[data-chart-menu]')
       await expect(summary).toHaveAttribute('aria-expanded', 'false')
       await summary.scrollIntoViewIfNeeded()
@@ -161,17 +190,28 @@ for (const [source, action] of [['grid reading', 'open'], ['grid reading', 'drag
       await expect(series).toHaveAttribute('data-chart-press', '')
       const pressed = (await summary.boundingBox())!
       expect(Math.abs(pressed.y - box.y)).toBeLessThan(1)
-      const delivery = page.waitForResponse(response => match(new URL(response.url())))
+      if (source === 'grid reading') {
+        await fake('status', 'POST', { unit: 'controller', id: 1106, status: 416 })
+        await received
+      }
+      if (source === 'fault') {
+        await fake('values', 'POST', { unit: 'controller', id: 1004, value: true })
+        await received
+        await expect(alarm).toHaveCount(0)
+      }
+      const delivery = page.waitForResponse(response => match(new URL(response.url())) &&
+        (source !== 'grid reading' || !response.ok()))
       release()
       const response = await delivery
       if (source === 'grid reading') {
         expect((await response.json()).code).toBe('device_not_available')
-        await expect(operatingMode).toHaveCount(0)
+        await expect(grid).toHaveCount(0)
       } else if (source === 'cost report') {
         expect(response.ok()).toBe(true)
         await expect(costs).toContainText(/CHF|kWh/)
       } else {
         expect(response.ok()).toBe(true)
+        expect((await response.json()).reading.value).toBe(true)
         await expect(alarm).toBeVisible()
       }
       await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
@@ -414,23 +454,27 @@ test('F30 the state timeline draws only the rows that changed, folds the others,
   // nothing changed since the page opened: every state stands in the fold, no row of bars
   await expect(figure.locator('.timeline-rows')).toHaveCount(0)
   const all = await timelineTableNames(figure)
-  expect(all.length).toBeGreaterThanOrEqual(8)
+  expect(all.length).toBeGreaterThanOrEqual(7)
+  expect(all).not.toContain('EVU-Sperre Status')
+  expect(all).not.toContain('Smart Grid Status')
   await expect(figure.locator('details.unchanged summary')).toHaveText(`Unverändert im Zeitraum: ${all.length} Zustände`)
   await expect(figure.locator('details.unchanged dt')).toHaveText(all)
   await expect(figure.locator('details.unchanged dd').first()).not.toHaveText('')
+  // The lock enters the chart once it has an active reading, with both recorded intervals.
+  await fake('values', 'POST', STATE_CHANGES[0])
+  await expect(figure.locator('.timeline-rows .timeline-row:not(.timeline-axis)')).toHaveCount(1, { timeout: 60_000 })
+  await expect(figure.locator('.timeline-rows .timeline-row:not(.timeline-axis)')).toHaveAttribute('data-row', 'EVU-Sperre Status')
+  await expect(figure.locator('.timeline-rows .timeline-row[data-row="EVU-Sperre Status"] .bar-text')).toHaveText(['Deaktiviert', 'Aktiviert'])
   const table = figure.locator('.chart-options .table')
   const lockHeading = table.getByRole('rowheader').filter({ has: page.getByText('EVU-Sperre Status', { exact: true }) }).first()
   const definition = lockHeading.locator('.abbr-definitions')
   await expect(definition).toBeVisible()
   await expect(definition).toHaveText('EVU = Energieversorgungsunternehmen')
-  // the lock signal changes: its row leaves the fold and is drawn, the table keeps every row
-  await fake('values', 'POST', STATE_CHANGES[0])
-  await expect(figure.locator('.timeline-rows .timeline-row:not(.timeline-axis)')).toHaveCount(1, { timeout: 60_000 })
-  await expect(figure.locator('.timeline-rows .timeline-row:not(.timeline-axis)')).toHaveAttribute('data-row', 'EVU-Sperre Status')
-  await expect(figure.locator('.timeline-rows .timeline-row[data-row="EVU-Sperre Status"] .bar-text')).toHaveText(['Deaktiviert', 'Aktiviert'])
-  await expect(figure.locator('details.unchanged summary')).toHaveText(`Unverändert im Zeitraum: ${all.length - 1} Zustände`)
-  await expect(figure.locator('details.unchanged dt')).toHaveText(all.filter((name) => name !== 'EVU-Sperre Status'))
-  expect(await timelineTableNames(figure), 'the table keeps every row').toEqual(all)
+  await expect(figure.locator('details.unchanged summary')).toHaveText(`Unverändert im Zeitraum: ${all.length} Zustände`)
+  await expect(figure.locator('details.unchanged dt')).toHaveText(all)
+  const names = await timelineTableNames(figure)
+  expect(names).toContain('EVU-Sperre Status')
+  expect(names.filter(name => name !== 'EVU-Sperre Status'), 'the table keeps every existing row').toEqual(all)
 })
 
 test('F7 the ticks of every axis differ from each other', async ({ page }) => {
@@ -552,14 +596,16 @@ test('F3 F28 current readings, circuit settings and full values fit their cards 
   await loggedIn(page, 'postgres')
   await cardsReady(page)
   const cards = page.locator('.overview .slot .card-body > .card')
-  const circuitLink = cards.locator('.actions a').first()
+  const setpoint = card(page, 'circuit:1/2').locator('.metric-pair[data-series="1/2/5201"]')
   for (const [width, percent] of [[320, 200], [390, 100], [1280, 100]]) {
     await page.setViewportSize({ width, height: 900 })
     await page.evaluate(size => {
       document.documentElement.style.fontSize = size + '%'
       document.body.style.fontFamily = '"DejaVu Sans", sans-serif'
     }, percent)
-    await expect(circuitLink).toBeVisible()
+    await expect(setpoint.locator('dt')).toBeVisible()
+    await expect(setpoint.locator('dd .metric-quantity')).toBeVisible()
+    await expect(cards.locator('a')).toHaveCount(0)
     await expect(cards.locator('.metric-quantity').first()).toBeVisible()
     const pageWidth = await page.evaluate(() => document.documentElement.scrollWidth)
     expect(pageWidth, `${width} px, ${percent}% text: the page fits the window`).toBeLessThanOrEqual(width + 1)
@@ -569,7 +615,7 @@ test('F3 F28 current readings, circuit settings and full values fit their cards 
       range.selectNodeContents(card)
       return card.scrollWidth > card.clientWidth + 1 || Array.from(range.getClientRects())
         .some(rect => rect.width > 0 && (rect.left < bounds.left - 1 || rect.right > bounds.right + 1))
-    }).map(card => card.parentElement?.getAttribute('data-card')))
+    }).map(card => card.closest('.slot')?.getAttribute('data-card')))
     expect(overflow, `${width} px, ${percent}% text`).toEqual([])
   }
 })

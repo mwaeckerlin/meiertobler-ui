@@ -22,7 +22,7 @@ fn control_key(element: &Element) -> Option<String> {
     if let Some(key) = element.get_attribute("data-inspector") { return Some(format!("reading/{key}")); }
     if element.has_attribute("data-chart-menu") { return Some("options".into()); }
     element.closest(".chart-options").ok().flatten()?;
-    for key in ["data-chart-table", "data-chart-series"] {
+    for key in ["data-chart-table", "data-chart-download", "data-chart-table-content"] {
         if element.has_attribute(key) { return Some(key.to_owned()); }
     }
     if let Some(action) = element.get_attribute("data-board-action") { return Some(format!("card/{action}")); }
@@ -74,13 +74,20 @@ pub(crate) fn restoring() -> bool { RESTORING.get() }
 fn restore() {
     let Some(saved) = FOCUS.with_borrow(Clone::clone) else { return };
     let Some(document) = saved.previous.owner_document() else { return };
-    if saved.previous.is_connected() || !document.active_element().is_some_and(|e| e.tag_name() == "BODY") { return; }
+    let table_control = matches!(saved.control.as_str(), "data-chart-download" | "data-chart-table-content");
+    if (saved.previous.is_connected() && !table_control)
+        || !document.active_element().is_some_and(|e| e.tag_name() == "BODY") { return; }
     let Ok(cards) = document.query_selector_all("[data-card]") else { return };
     let Some(card) = (0..cards.length()).filter_map(|i| cards.item(i)?.dyn_into::<Element>().ok())
         .find(|element| element.get_attribute("data-card").as_deref() == Some(&saved.card)) else { return };
-    let Ok(controls) = card.query_selector_all("[data-inspector], [data-chart-menu], .chart-options :is(button, input, a[href])") else { return };
-    if let Some(target) = (0..controls.length()).filter_map(|i| controls.item(i)?.dyn_into::<HtmlElement>().ok())
-        .find(|element| element.closest("[hidden]").ok().flatten().is_none() && control_key(element).as_deref() == Some(&saved.control)) {
+    let target = if table_control {
+        crate::charts::table_focus_target(&card)
+    } else {
+        let Ok(controls) = card.query_selector_all("[data-inspector], [data-chart-menu], .chart-options :is(button, input, a[href])") else { return };
+        (0..controls.length()).filter_map(|i| controls.item(i)?.dyn_into::<HtmlElement>().ok())
+            .find(|element| element.closest("[hidden]").ok().flatten().is_none() && control_key(element).as_deref() == Some(&saved.control))
+    };
+    if let Some(target) = target {
         RESTORING.set(true);
         let _ = target.focus();
         RESTORING.set(false);

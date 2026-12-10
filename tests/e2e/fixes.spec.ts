@@ -1,7 +1,7 @@
 import { test, expect, type Locator, type Page, type Route } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import {
-  accountMenu, base, browserView, card, cardMenu, closeAccountMenu, csrf, loggedIn, logout, navigation, openPage, overviewReady, password, reset, resetView, waitForSettingsSave, settled,
+  accountMenu, base, browserView, card, cardMenu, closeAccountMenu, csrf, fake, loggedIn, logout, navigation, openPage, overviewReady, password, reset, resetView, waitForSettingsSave, settled,
   openChartMenu, openChartTable, username, type Level, type Variant
 } from './stack'
 import { helpBlocks, helpParts } from './help'
@@ -523,15 +523,17 @@ test('F28 the answer of a store sent before a new sign-in reports nothing in the
 })
 
 test('F28 a second edit during a pending automatic save retains both changes, including after a retry', async ({ page }) => {
+  await fake('values', 'POST', { unit: 'controller', id: 2703, value: 1 })
   await loggedIn(page, 'postgres')
   await storeView(page, 'postgres', 'standard')
   await page.reload()
   await boardDrawn(page)
+  const grid = card(page, 'grid')
+  await expect(grid.getByText('Smart Grid Status', { exact: true })).toBeVisible()
   const first = await holdView(page, 'POST')
   await (await cardMenu(card(page, 'outdoor'))).locator('[data-board-action="remove"]').click()
   const delayed = await first.held
   expect(delayed.request().postDataJSON().layout.hidden).toEqual(['outdoor'])
-  const grid = card(page, 'grid')
   await grid.locator('.card-heading [data-board-action="rename"]').click()
   await grid.locator('[data-chart-title-input]').fill('Netzstatus')
   await grid.locator('[data-chart-title-input]').press('Enter')
@@ -972,8 +974,8 @@ test('F7 F30 a series with a recorded gap stays drawn, an equal series over the 
       case '1007/1/1008': return times.map((t, i) => ({ t, v: i === middle ? null : 20 }))
       // 20.5 °C over the whole day
       case '1007/1/1009': return times.map((t) => ({ t, v: 20.5 }))
-      // the lock signal «Deaktiviert» over the whole day
-      case 'controller/2053': return times.map((t) => ({ t, v: 0 }))
+      // An active lock over the whole day supplies an unchanged state.
+      case 'controller/2053': return times.map((t) => ({ t, v: 1 }))
       // the Smart Grid signal: one reading
       case 'controller/2703': return [{ t: times[middle], v: 2 }]
       default: return undefined
@@ -994,6 +996,7 @@ test('F7 F30 a series with a recorded gap stays drawn, an equal series over the 
   const timeline = card(page, 'chart:timeline')
   await expect(timeline.locator('details.unchanged > summary')).toHaveText('Unverändert im Zeitraum: 1 Zustände', { timeout: 60_000 })
   await expect(timeline.locator('details.unchanged dt')).toHaveText(['EVU-Sperre Status'])
+  await expect(timeline.locator('details.unchanged dd')).toHaveText(['Aktiviert'])
   // the state with one reading stays a drawn row, up to now, and a row of the table
   const single = timeline.locator('.timeline-row[data-row="Smart Grid Status"]')
   await expect(single).toHaveCount(1)

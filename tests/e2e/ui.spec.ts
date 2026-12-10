@@ -296,12 +296,14 @@ for (const width of [1280, 400]) {
 const unitPages = ['/controller', '/unit/1/1', '/unit/5/1', '/unit/1007/1']
 
 /** The widths of the header cells of every datapoint table of the page. */
-const columnWidths = (page: Page): Promise<number[][]> => page.locator('table.datapoints-table').evaluateAll((tables) => tables.map((table) => Array.from(table.querySelectorAll('thead th')).map((th) => Math.round(th.getBoundingClientRect().width))))
+const columnWidths = (page: Page) => page.locator('table.datapoints-table:visible').evaluateAll(tables => tables.map(table => ({
+  width: table.getBoundingClientRect().width,
+  columns: Array.from(table.querySelectorAll('thead th'), th => th.getBoundingClientRect().width)
+})))
 
 test('F3 the datapoint tables have one column layout, the same on every page and whatever their rows hold', async ({ page }) => {
   await loggedIn(page, 'live')
   await fake('status', 'POST', { unit: '5/1', id: 4801, status: 503 })
-  const layouts: Record<string, number[][]> = {}
   for (const path of unitPages) {
     await page.goto(`${base('live')}${path}`)
     await expect(page.locator('tr[data-datapoint]').first()).toBeVisible()
@@ -312,9 +314,17 @@ test('F3 the datapoint tables have one column layout, the same on every page and
       await expect(row.getByRole('rowheader')).toBeVisible()
       await expect(row.getByRole('alert')).toContainText(dictionary('de')['error.device_status'].replace('{status}', '503'))
     }
-    layouts[path] = await columnWidths(page)
-    expect(layouts[path].length, `the tables of ${path}`).toBeGreaterThanOrEqual(1)
-    expect(layouts[path], `the columns of ${path} while its rows load and when they have answered`).toEqual(loading)
+    const layout = await columnWidths(page)
+    expect(layout.length, `the tables of ${path}`).toBeGreaterThanOrEqual(1)
+    expect(layout, `the columns of ${path} while its rows load and when they have answered`).toEqual(loading)
+    // Tables can sit side by side or occupy the full row, with the same column proportions.
+    const proportions = [0.34, 0.38, 0.28]
+    for (const { width, columns } of layout) {
+      expect(columns).toHaveLength(proportions.length)
+      for (const [index, size] of columns.entries()) {
+        expect(Math.abs(size - width * proportions[index]), `${path}: width of column ${index + 1}`).toBeLessThanOrEqual(1)
+      }
+    }
     // every cell of every row stands under its header
     const misplaced = await page.locator('table.datapoints-table').evaluateAll((tables) => tables.flatMap((table) => {
       const heads = Array.from(table.querySelectorAll('thead th')).map((th) => th.getBoundingClientRect())
@@ -325,9 +335,6 @@ test('F3 the datapoint tables have one column layout, the same on every page and
     }))
     expect(misplaced, `cells beside their column on ${path}`).toEqual([])
   }
-  const [first, ...rest] = Object.values(layouts)
-  for (const table of first) expect(table).toEqual(first[0])
-  for (const layout of rest) for (const table of layout) expect(table, 'the same columns on every page').toEqual(first[0])
 })
 
 test('F3 the cells of a row stand on one line, and the lines of the rows span the whole table', async ({ page }) => {
@@ -431,8 +438,11 @@ test('F3 a boolean on an integer datapoint reads Ja or Nein, in the language of 
   // the datapoint with options keeps its option label, also without a note
   await page.goto(`${base('live')}/controller`)
   await settled(page)
-  await expect(page.locator('tr[data-datapoint="2053"] .reading')).toHaveText('Deaktiviert')
-  await expect(page.locator('tr[data-datapoint="2053"] .note')).toHaveCount(0)
+  const gridStatus = page.locator('tr[data-datapoint="2053"]')
+  await expect(gridStatus).toHaveCount(0)
+  await page.goto(`${base('live')}/controller#dp-2053`)
+  await expect(gridStatus.locator('.reading')).toHaveText('Deaktiviert')
+  await expect(gridStatus.locator('.note')).toHaveCount(0)
 })
 
 test('F10 the tab «Fehler» lists the datapoints the device did not answer, with a sentence for the reason, and the unit pages have no row for the unsupported ones',async ({ page }) => {

@@ -297,11 +297,13 @@ header.with-help > :is(h1, h2, h3) { display: inline; margin: 0; }
 /* the head of the overview: its title, the period and the arrangement in one line */
 .app-layout {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: [navigation] auto [notice] auto [content] minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr);
   block-size: 100dvh;
 }
-.app-main { overflow: auto; }
+.app-layout > header.top { grid-row: navigation; }
+.app-layout > .view-note { grid-row: notice; }
+.app-main { grid-row: content; overflow: auto; }
 .app-main:has(> :is(.overview, .energy-page)) { padding-block-start: 0; }
 :is(.overview, .energy-page) > .page-head {
   position: sticky;
@@ -309,6 +311,9 @@ header.with-help > :is(h1, h2, h3) { display: inline; margin: 0; }
   z-index: 5;
   padding-block: calc(var(--long) + var(--short)) var(--short);
   background: var(--page);
+}
+@container (max-width: 12rem) {
+  :is(.overview, .energy-page) > .page-head { position: static; }
 }
 @media print {
   .app-layout { display: block; block-size: auto; }
@@ -479,21 +484,16 @@ fieldset.period-control {
 .dashboard-card:has(.card-body > :is([data-state="warning"], [data-state="stale"])) { --reading-state: var(--state-warning); }
 .dashboard-card:has(.card-body > [data-state="error"]) { --reading-state: var(--state-error); }
 .overview .card-body > .reading-card { display: flex; flex-direction: column; min-block-size: 100%; }
-.overview .reading-feature { flex: 1 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; }
-.overview .reading-feature:has(> .temperature-range) { grid-template-columns: minmax(0, 1fr) max-content; column-gap: var(--short); }
-.overview .reading-feature > .value { grid-area: 1 / 1; justify-self: center; margin: 0; text-align: center; font-size: clamp(1.5rem, calc(18cqi - 1rem), 4rem); font-weight: 700; line-height: 1.15; overflow-wrap: anywhere; }
+.overview .reading-feature { flex: 1 0 auto; display: flex; flex-wrap: wrap; align-content: center; align-items: center; gap: var(--close) var(--short); }
+.overview .reading-feature > .value { flex: 1 0 max-content; max-inline-size: 100%; margin: 0; text-align: center; font-size: clamp(1.5rem, calc(18cqi - 1rem), 4rem); font-weight: 700; line-height: 1.15; overflow-wrap: anywhere; }
 .overview .reading-feature > .value .metric-unit { padding: 0; color: inherit; font: inherit; }
 .overview .metric-quantity { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .overview .metric-unit { color: var(--text-quiet); font-size: .8em; font-weight: 400; padding-inline-start: .15em; }
-.overview .reading-feature > .context { grid-column: 1 / -1; margin: 0; overflow-wrap: anywhere; }
-.overview .reading-feature > .temperature-range { grid-area: 1 / 2; place-self: center end; }
+.overview .reading-feature > .context { flex: 0 0 100%; margin: 0; overflow-wrap: anywhere; }
+.overview .reading-feature > .temperature-range { flex: none; margin-inline-start: auto; }
 .overview .reading-feature > .temperature-range dl { display: grid; grid-template-columns: auto auto; }
 .overview .reading-feature > .temperature-range dl > div { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; }
 .overview .reading-feature > .temperature-range dd { text-align: end; }
-@container dashboard-tile (max-width: 12rem) {
-  .overview .reading-feature:has(> .temperature-range) { grid-template-columns: minmax(0, 1fr); row-gap: var(--close); align-content: center; }
-  .overview .reading-feature > .temperature-range { grid-area: 2 / 1; justify-self: end; }
-}
 .overview .temperature-range {
   grid-column: 1 / -1;
   display: flex;
@@ -520,6 +520,15 @@ fieldset.period-control {
 .overview .metric-pair > dd { grid-column: 2; margin: 0; text-align: end; font-size: 1.25rem; font-weight: 700; white-space: normal; overflow-wrap: anywhere; }
 .overview .metric-pair .metric-unit { padding: 0; font: inherit; }
 .overview .metric-pair > dd > .temperature-range { justify-content: end; }
+@container dashboard-tile (max-width: 10rem) {
+  .overview .reading-card .metric-quantity { white-space: normal; }
+  .overview .reading-feature > .temperature-range { max-inline-size: 100%; }
+  .overview .reading-feature > .temperature-range dl { grid-template-columns: minmax(0, 1fr); }
+  .overview .reading-card > .reading-rows:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
+  .overview .metric-pair > dd { grid-column: 1; }
+  .overview .reading-feature > .temperature-range dl > div,
+  .overview .metric-pair .temperature-range dl > div { display: flex; flex-wrap: wrap; justify-content: end; }
+}
 .overview .reading-table :is(th:last-child, td) { text-align: end; font-variant-numeric: tabular-nums; }
 /* Arrange the heading by its own space at the reader's chosen text size. */
 @container overview-controls (max-width: 52rem) {

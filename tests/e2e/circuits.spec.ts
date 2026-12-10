@@ -213,7 +213,8 @@ test('device labels follow the installation across views, personal names survive
     await expect(chart.locator('h3')).toContainText('60: Anbau')
     await expect(page.locator('[data-card="chart:curve:1/2"] h3')).toHaveText('Ma courbe')
     await page.goto(root + '/energy')
-    await expect(page.locator('.energy-costs [data-consumer="circuit_1_2"] th')).toHaveText('60: Anbau')
+    const costs = page.getByRole('group', { name: '60: Anbau', exact: true })
+    await expect(costs.getByRole('spinbutton', { name: 'Heizgrenze (°C)', exact: true })).toBeVisible()
   } finally {
     expect((await saveView(before.layout ?? {}, before.level ?? 'standard')).ok()).toBeTruthy()
     await reset()

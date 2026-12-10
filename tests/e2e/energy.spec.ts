@@ -203,6 +203,12 @@ test('F23 F24 F33 the tariff settings take a city tariff, keep the fees, refuse 
   // the fee entered by hand stays, and the source of the tariff is named
   await expect(period.locator(`[data-field="period/${start}/fee/1/amount"] input`)).toHaveValue('2.7')
   await expect(period.getByRole('link', { name: 'Quelle' })).toHaveAttribute('href', /^https:\/\/stadtwerk\.winterthur\.ch\//)
+  const settingsUrl = `${base('postgres')}/api/energy/settings`
+  const storedPrice = async () => {
+    const { settings } = await (await page.request.get(settingsUrl)).json()
+    return settings.periods.find((entry: { valid_from: string }) => entry.valid_from === start)?.components[0]?.price
+  }
+  await expect.poll(storedPrice).toBe(14.25)
 
   // a time off the quarter hour is refused with its place, nothing is stored, and the draft stays
   const from = period.locator(`[data-field="period/${start}/window/1/from"] input`)
@@ -227,10 +233,22 @@ test('F23 F24 F33 the tariff settings take a city tariff, keep the fees, refuse 
   await from.fill('07:00')
   await price.fill('5000')
   await expect(editor(page).getByRole('alert')).toContainText('«5000» liegt nicht zwischen')
+  await expect(price).toHaveAttribute('aria-invalid', 'true')
+  expect(await storedPrice()).toBe(14.25)
+  const saves: string[] = []
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/settings') saves.push(request.url())
+  })
   await price.fill('14.25')
+  await expect(settingsState(page)).toHaveAttribute('data-state', 'clean')
+  await expect(editor(page).getByRole('alert')).toHaveCount(0)
+  await expect(price).not.toHaveAttribute('aria-invalid')
+  await price.fill('14.3')
   await waitForAutosave(page)
+  expect(await storedPrice()).toBe(14.3)
+  expect(saves).toHaveLength(1)
   await page.reload()
-  await expect(price).toHaveValue('14.25')
+  await expect(price).toHaveValue('14.3')
   await expect(period.locator('[data-fee]')).toHaveCount(2)
   await store(page, original)
 })
@@ -1537,6 +1555,7 @@ test('F24 circuit allocations, fixed fees and totals follow the recorded consume
     await inventories(shown)
     await page.goto(`${root}/settings#energy`)
     await expect.poll(async () => await page.locator('#energy [data-section="assignment"] [data-field^="assignment/"]').evaluateAll((fields) => fields.map((field) => field.getAttribute('data-field')))).toEqual([
+      'assignment/climate_station', 'assignment/heat_limit', 'assignment/cool_limit',
       'assignment/hot_water_rise', 'assignment/heater_buffer_kw', 'assignment/heater_hot_water_kw'
     ])
     await expect(page.locator('[data-field="assignment/hot_water_rise"] input')).toBeVisible()
@@ -1569,7 +1588,7 @@ test('F24 circuit allocations, fixed fees and totals follow the recorded consume
 })
 
 /** The report the page asks for next, by a part of its address, and the action that makes it ask. */
-async function reportOf (page: Page, address: string, action: () => Promise<void>): Promise<{ url: URL, report: { from: string, to: string, step: string, rows: Array<{ label: string, start: number, end: number }>, total: { start: number, end: number, forecast_seconds: number } } }> {
+async function reportOf (page: Page, address: string, action: () => Promise<void>): Promise<{ url: URL, report: { from: string, to: string, step: string, rows: Array<{ label: string, start: number, end: number }>, total: { start: number, end: number, projected_chf: number } } }> {
   const answer = page.waitForResponse((r) => r.url().includes('/api/energy/report?') && r.url().includes(address) && r.request().method() === 'GET')
   await action()
   const response = await answer
@@ -1609,7 +1628,9 @@ test('F26 keyboard navigation keeps distinct 24-hour windows on the 25-hour Swis
 
 test('F26 the day shows exactly the 24 hours up to now across midnight; «Früher» and «Später» move by 24 hours, and any other date shows its calendar day', async ({ page }) => {
   await loggedIn(page, 'postgres')
-  await store(page, tariff())
+  // A fixed fee keeps the circuit in the report while its recordings are unavailable.
+  const withFees = { ...tariff(), fee_allocation: { mode: 'fixed', shares: { circuit_1_1: 100 } } }
+  await store(page, withFees)
   await energyPage(page)
   const later = page.getByRole('button', { name: 'Später', exact: true })
   const earlier = page.getByRole('button', { name: 'Früher', exact: true })
@@ -1668,8 +1689,11 @@ test('F26 the day shows exactly the 24 hours up to now across midnight; «Frühe
   expect(past.report.rows[past.report.rows.length - 1].label).toBe(`${yesterday} 23:00`)
   const chosen = await reportOf(page, `from=${tomorrow}&to=${tomorrow}&step=hour`, async () => await date.fill(tomorrow))
   expect(chosen.report.rows[0].label).toBe(`${tomorrow} 00:00`)
+  expect(chosen.report.rows.at(-1)?.label).toBe(`${tomorrow} 23:00`)
+  expect(chosen.report.total.start).toBe(next.report.total.start)
+  expect(chosen.report.total.end).toBe(next.report.total.end)
   await expect(date).toHaveValue(tomorrow)
-  expect(chosen.report.total.forecast_seconds).toBeGreaterThan(0)
+  expect(chosen.report.total.projected_chf).toBeGreaterThan(0)
   // choosing today again shows the 24 hours up to now
   const latest = await reportOf(page, 'until=', async () => await page.getByRole('button', { name: 'Zu heute springen' }).click())
   await expect(endDate).toHaveText(zurichDay(0).split('-').reverse().join('.'))
@@ -1678,6 +1702,7 @@ test('F26 the day shows exactly the 24 hours up to now across midnight; «Frühe
   await endDate.click()
   for (const [day, hours] of [['2024-03-31', 23], ['2024-10-27', 25]] as const) {
     const calendar = await reportOf(page, `from=${day}&to=${day}`, async () => await date.fill(day))
+    await expect(page.locator('table.energy-costs')).toHaveAttribute('data-range', `${day} ${day}`)
     const link = row(page, 'circuit_1_1').getByRole('link')
     const destination = new URL((await link.getAttribute('href'))!, page.url())
     const response = historyPage.waitForResponse(r => new URL(r.url()).searchParams.has('whole_intervals') && r.ok())
@@ -1778,6 +1803,15 @@ test('F23 a tariff period just added keeps the proposed date until a 2026 templa
     await expect(period).toHaveCount(1)
     await expect(dateField).toHaveValue(today)
   }
+  const expectStoredTariff = async (date: string): Promise<void> => {
+    await expect.poll(async () => {
+      const response = await page.request.get(`${base('postgres')}/api/energy/settings`)
+      expect(response.ok()).toBe(true)
+      return (await response.json()).settings.periods
+    }).toMatchObject([{ valid_from: date, template: { city: 'Winterthur', product: 'KlimaGold' } }])
+    await waitForAutosave(page)
+    await expect(editor(page).locator('[data-energy="conflicts"]')).toHaveCount(0)
+  }
   // the untouched proposed date moves to the first day of the 2026 tariffs
   await added()
   // the choice of the town shows its whole label; the help of «Preise inklusive Mehrwertsteuer» stands beside its name, and the
@@ -1799,7 +1833,9 @@ test('F23 a tariff period just added keeps the proposed date until a 2026 templa
   await page.setViewportSize({ width: 1280, height: 720 })
   await choose()
   await expect(dateField).toHaveValue('2026-01-01')
-  // a date set to another day and back to today is the user's choice and stays; nothing was saved, so a reload starts again
+  await expectStoredTariff('2026-01-01')
+  // Start with an empty tariff list for the independently chosen date.
+  await store(page, none)
   await page.reload()
   await expect(page.getByRole('heading', { level: 2, name: 'Energiekosten' })).toBeVisible()
   await added()
@@ -1807,7 +1843,24 @@ test('F23 a tariff period just added keeps the proposed date until a 2026 templa
   await dateField.fill(today)
   await choose()
   await expect(dateField).toHaveValue(today)
-  // a stored period entered by hand on today's date keeps it when its first template is chosen
+  await expectStoredTariff(today)
+  // A period stored through the editor keeps today's date when a template is chosen without reloading.
+  await store(page, none)
+  await page.reload()
+  await expect(page.getByRole('heading', { level: 2, name: 'Energiekosten' })).toBeVisible()
+  await added()
+  await period.locator('[data-field$="/component/1/price"] input').fill('30')
+  await period.locator('[data-field$="/component/1/name"] input').fill('Energie')
+  await waitForAutosave(page)
+  const manualAnswer = await page.request.get(`${base('postgres')}/api/energy/settings`)
+  expect(manualAnswer.ok()).toBe(true)
+  expect((await manualAnswer.json()).settings.periods).toMatchObject([
+    { valid_from: today, template: null, components: [{ name: 'Energie', price: 30 }] }
+  ])
+  await choose()
+  await expect(dateField).toHaveValue(today)
+  await expectStoredTariff(today)
+  // A stored period loaded from the service keeps its date as well.
   const manual = tariff()
   manual.periods[0].valid_from = today
   await store(page, manual)
@@ -1816,6 +1869,7 @@ test('F23 a tariff period just added keeps the proposed date until a 2026 templa
   await expect(dateField).toHaveValue(today)
   await choose()
   await expect(dateField).toHaveValue(today)
+  await expectStoredTariff(today)
 })
 
 test('F24 projected energy is marked in the table and in both charts, and the totals add up for a day, a month, a year and a range', async ({ page }) => {
