@@ -418,13 +418,7 @@ pub fn Board(
     let move_chart = Callback::new(move |(from, to, after): (String, String, bool)| {
         if from == to { return; }
         let mut next = read_layout();
-        let mut order: Vec<_> = if dragging.get_untracked() {
-            groups.with_untracked(|groups| groups.iter().flatten().cloned().collect())
-        } else {
-            let mut shown = arrange(&rows.get_untracked(), &cards.get_untracked(), &defaults.get_untracked(), &next);
-            shown.sort_by_key(|card| next.card_display(&card.key) == CardDisplay::History);
-            shown.into_iter().map(|card| card.key).collect()
-        };
+        let mut order: Vec<_> = groups.with_untracked(|groups| groups.iter().flatten().cloned().collect());
         if !order.contains(&from) { return; }
         order.retain(|key| key != &from);
         let Some(index) = order.iter().position(|key| key == &to) else { return };

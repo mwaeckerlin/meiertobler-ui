@@ -461,6 +461,9 @@ test('F27 double text size keeps the named menu beside the full brand and the st
         await header.getByRole('button', { name: 'Menü', exact: true }).click()
         const menu = navigation(page)
         await expectHeaderPanelFits(menu, view + ' navigation')
+        await expect.poll(() => menu.evaluate(el => el.getBoundingClientRect().bottom - window.innerHeight), {
+          message: view + ' navigation fits below the header'
+        }).toBeLessThanOrEqual(1)
         for (const name of ['Übersicht', 'Temperaturanpassung']) {
           const link = menu.getByRole('link', { name, exact: true })
           const label = link.locator('.label')

@@ -1,3 +1,9 @@
+- 2026-12-10 **1.0.19**
+    - Reorder the same visible cards with the keyboard or by dragging. Cards that are temporarily unavailable keep their saved position.
+    - Hold the overview toolbar at its measured height during a drag so live updates keep the drop target in place.
+    - Keep the navigation panel within the visible area below the header when text is enlarged.
+    - Wait for the active grid reading before measuring the complete dashboard order in the circuit drag test.
+
 - 2026-12-10 **1.0.18**
     - Remove unused translations for the former energy report weather table and calibration details.
 

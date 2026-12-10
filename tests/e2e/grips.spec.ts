@@ -197,12 +197,16 @@ test('F28 arriving chart histories preserve the hovered last row until a long dr
       const paintDrag = () => page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
       const viewport = () => page.locator('.app-main').evaluate(el => {
         const { top, right, bottom, left, width, height } = el.getBoundingClientRect()
+        const bounds = (selector: string) => el.querySelector(selector)?.getBoundingClientRect().toJSON()
         return {
           scrollTop: el.scrollTop,
           scrollHeight: el.scrollHeight,
           clientHeight: el.clientHeight,
           rect: { top, right, bottom, left, width, height },
           overflowAnchor: getComputedStyle(el).getPropertyValue('overflow-anchor'),
+          toolbar: bounds('.overview .page-head'),
+          valuesGroup: bounds('.board-group[data-card-group="values"]'),
+          historyGroup: bounds('.board-group[data-card-group="history"]'),
         }
       })
       // The pointer has left the scroll edge. Let the drag's animation frame settle.

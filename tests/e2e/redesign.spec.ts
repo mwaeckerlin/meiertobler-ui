@@ -296,7 +296,7 @@ test('F28 F32 readings and charts keep their own persistent order within each gr
   await resetView(page, 'postgres')
   await page.reload()
   await overviewReady(page)
-  await expect(card(page, 'grid')).toHaveCount(0)
+  await expect.poll(() => boardRows(page)).toEqual(STANDARD)
   const original = (await boardRows(page))[0].cards
   const index = original.indexOf('chart:outdoor')
   expect(index).toBeGreaterThan(0)
@@ -313,16 +313,63 @@ test('F28 F32 readings and charts keep their own persistent order within each gr
   await expect.poll(storedOrder).toEqual(expected)
   await page.reload()
   await overviewReady(page)
-  await expect(card(page, 'grid')).toHaveCount(0)
-  expect((await boardRows(page))[0].cards).toEqual(expected)
+  await expect.poll(async () => (await boardRows(page))[0].cards).toEqual(expected)
   await card(page, 'chart:outdoor').locator('[data-chart-grip]').press('ArrowLeft')
   await expect.poll(storedOrder).toEqual(original)
+
+  const reading = '1/1/1002'
+  const unavailable = 'value:' + reading
+  await fake('values', 'POST', { unit: '1/1', id: 1002, value: 32 })
+  await expect.poll(async () => {
+    const inventory = await (await page.request.get(base('postgres') + '/api/units/inactive')).json()
+    return Object.hasOwn(inventory, reading)
+  }).toBe(false)
+  const saved = (await storedView(page, 'postgres')).layout!
+  const withUnavailable = [original[0], unavailable, ...original.slice(1)]
+  expect((await page.request.post(base('postgres') + '/api/view', {
+    headers: { 'x-csrf-token': await csrf(page, base('postgres')) },
+    data: { level: 'standard', layout: { ...saved, added: [unavailable], order: { dashboard: withUnavailable } } }
+  })).ok()).toBe(true)
+
+  const suppliesHistory = (url: URL) => url.pathname === '/api/history' && (url.searchParams.get('series') ?? '').split(',').includes(reading)
+  await page.route(suppliesHistory, async route => {
+    const response = await route.fetch()
+    const json = await response.json()
+    json.series[reading] = []
+    await route.fulfill({ response, json })
+  })
+  let start!: () => void, release!: () => void
+  const waiting = new Promise<void>(done => { start = done })
+  const held = new Promise<void>(done => { release = done })
+  await page.route('**/api/units/1/1/datapoints/1002', async route => {
+    const response = await route.fetch()
+    expect((await response.json()).reading.value).toBe(32)
+    start()
+    await held
+    await route.fulfill({ response })
+  })
+  try {
+    const history = page.waitForResponse(response => suppliesHistory(new URL(response.url())))
+    await page.reload()
+    expect((await (await history).json()).series[reading]).toEqual([])
+    await waiting
+    await expect(card(page, unavailable)).toHaveCount(0)
+    await expect.poll(async () => (await boardRows(page))[0].cards).toEqual(original)
+    await card(page, original[0]).locator('[data-chart-grip]').press('ArrowRight')
+    const moved = [original[1], unavailable, original[0], ...original.slice(2)]
+    await expect.poll(async () => (await storedView(page, 'postgres')).layout?.order?.dashboard).toEqual(moved)
+    expect((await storedView(page, 'postgres')).layout?.added).toContain(unavailable)
+    await expect.poll(async () => (await boardRows(page))[0].cards).toEqual(moved.filter(key => key !== unavailable))
+  } finally {
+    release()
+    await page.unrouteAll({ behavior: 'wait' })
+  }
 })
 
 test('F28 the overview shows the rows and cards of the level Standard in their default order and size', async ({ page }) => {
   await loggedIn(page, 'live')
   await boardDrawn(page, STANDARD.length)
-  expect(await boardRows(page)).toEqual(STANDARD)
+  await expect.poll(() => boardRows(page)).toEqual(STANDARD)
   await expect(page.locator('.page-head button.customize')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Kachel hinzufügen', exact: true })).toBeVisible()
   await expect(page.locator('.edit-bar')).toHaveCount(0)

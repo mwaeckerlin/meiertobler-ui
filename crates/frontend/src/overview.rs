@@ -1933,16 +1933,19 @@ pub fn Overview() -> impl IntoView {
     let deferred = StoredValue::new(false);
     let resume_drawings = Trigger::new();
     let toolbar = NodeRef::<leptos::html::Div>::new();
+    let hold_toolbar = move || {
+        if let Some(header) = toolbar.get_untracked() {
+            let style = web_sys::HtmlElement::style(&header);
+            let _ = style.remove_property("--drag-header-height");
+            let height = header.get_bounding_client_rect().height();
+            let _ = style.set_property("--drag-header-height", &format!("{height}px"));
+        }
+    };
     let hold_summary = move |event: web_sys::PointerEvent| {
         if !event.is_primary() || event.button() != 0 { return; }
         let Some(target) = event.target().and_then(|target| target.dyn_into::<web_sys::Element>().ok()) else { return };
         if target.closest(".slot .board-grip").ok().flatten().is_some() {
-            if let Some(header) = toolbar.get_untracked() {
-                let style = web_sys::HtmlElement::style(&header);
-                let _ = style.remove_property("--drag-header-height");
-                let height = header.get_bounding_client_rect().height();
-                let _ = style.set_property("--drag-header-height", &format!("{height}px"));
-            }
+            hold_toolbar();
             return;
         }
         let details = target.closest(CHART_CONTROL).ok().flatten();
@@ -2001,7 +2004,13 @@ pub fn Overview() -> impl IntoView {
         if event.key() == " " { finish_press(ChartPress::Space); }
     });
     let blur = window_event_listener(leptos::ev::blur, move |_| resume());
-    on_cleanup(move || { up.remove(); cancel.remove(); key_up.remove(); blur.remove(); });
+    let resize = window_event_listener(leptos::ev::resize, move |_| {
+        if toolbar.get_untracked().is_some_and(|header|
+            header.closest(".overview:has(.slot[data-dragging])").ok().flatten().is_some()) {
+            hold_toolbar();
+        }
+    });
+    on_cleanup(move || { up.remove(); cancel.remove(); key_up.remove(); blur.remove(); resize.remove(); });
     // Prepare the series once per history update. Each card picks its own drawing
     // from this index; its ResizeObserver independently measures the space available.
     let drawings = Memo::new_owning(move |previous| {

@@ -332,7 +332,7 @@ fieldset.range button { padding: 0.25rem 0.625rem; font-size: var(--size-small);
 /* Keep the pointer target still when live data replaces the history loading indicator. */
 .app-main:has(.overview .slot:is([data-chart-press], [data-dragging])) { overflow-anchor: none; }
 .overview:has(.slot[data-dragging]) { min-block-size: var(--board-drag-page-height, 0); }
-.overview:has(.slot[data-dragging]) .page-head { min-block-size: var(--drag-header-height, auto); }
+.overview:has(.slot[data-dragging]) .page-head { block-size: var(--drag-header-height, auto); }
 .overview .slot[data-chart-press] {
   position: relative;
   translate: var(--chart-press-shift, none);

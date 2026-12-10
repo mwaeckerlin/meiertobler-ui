@@ -218,7 +218,7 @@ test('F28 keyboard focus follows card removal and the dashboard reset confirmati
   await page.reload()
   await expect(card(page, 'chart:timeline')).toBeVisible()
   const keep = ['outdoor', 'hot_water', 'cost']
-  const hidden = (await order(page)).filter(key => !keep.includes(key))
+  const hidden = [...new Set(['grid', ...(await order(page)).filter(key => !keep.includes(key))])]
   const save = await page.request.post(base('postgres') + '/api/view', {
     headers: { 'x-csrf-token': await csrf(page, base('postgres')) },
     data: { level: 'standard', layout: { hidden, chosen: true } }
@@ -270,8 +270,8 @@ test('F28 dropping in the free end of a board row inserts after its last card an
   await page.setViewportSize({ width: 1720, height: 1440 })
   await loggedIn(page, 'postgres')
   const first = ['outdoor', 'hot_water', 'cost', 'chart:outdoor']
-  await expect(card(page, 'chart:outdoor')).toBeVisible()
-  const hidden = (await order(page)).filter(key => !first.includes(key))
+  await expect(card(page, 'chart:timeline')).toBeVisible()
+  const hidden = [...new Set(['grid', ...(await order(page)).filter(key => !first.includes(key))])]
   expect((await page.request.post(base('postgres') + '/api/view', {
     headers: { 'x-csrf-token': await csrf(page, base('postgres')) },
     data: { level: 'standard', layout: { chosen: true, hidden, order: { dashboard: first } } }
@@ -283,7 +283,7 @@ test('F28 dropping in the free end of a board row inserts after its last card an
   const grip = source.locator('[data-chart-grip]')
   await expect(card(page, 'chart:outdoor')).toBeVisible()
   const original = await order(page)
-  expect(original.slice(0, 4)).toEqual(first)
+  expect(original).toEqual(first)
   for (const outside of [true, false]) {
     const [board, handle, lastTile, next] = await Promise.all([box(grid), box(grip), box(last), box(card(page, first[3]))])
     const right = lastTile.x + lastTile.width
@@ -381,6 +381,9 @@ test('F28 a dragged circuit remains attached to the pointer through a heating un
     const source = card(page, 'circuit:1/1')
     const target = card(page, 'circuit:1/2')
     await expect(target).toBeVisible()
+    const gridStatus = card(page, 'grid').locator('.metric-pair[data-series="controller/2703"] > dd')
+    await expect(gridStatus).toHaveText('Normalbetrieb')
+    await expect(card(page, 'chart:timeline')).toBeVisible()
     const original = await order(page)
     const i = original.indexOf('circuit:1/1')
     expect(original[i + 1]).toBe('circuit:1/2')
@@ -425,11 +428,12 @@ test('F28 a held reading follows the pointer within its group through a live upd
   const first = ['outdoor', 'hot_water', 'cost', 'chart:outdoor']
   expect((await page.request.post(base('postgres') + '/api/view', {
     headers: { 'x-csrf-token': await csrf(page, base('postgres')) },
-    data: { level: 'standard', layout: { chosen: true, order: { dashboard: first } } }
+    data: { level: 'standard', layout: { chosen: true, hidden: ['grid'], order: { dashboard: first } } }
   })).ok()).toBe(true)
 
   await page.goto(base('postgres'))
   await overviewReady(page)
+  await expect(card(page, 'chart:timeline')).toBeVisible()
   const source = card(page, 'outdoor')
   const targetCard = card(page, 'hot_water')
   const neighbor = card(page, 'cost')

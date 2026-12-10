@@ -500,7 +500,8 @@ header.top:not([data-layout="wide"]) > nav.tabs {
   top: 100%;
   left: 0;
   right: 0;
-  max-height: calc(100vh - 4rem);
+  box-sizing: border-box;
+  max-block-size: calc(100dvh - 100%);
   overflow-y: auto;
   padding: var(--short) var(--gutter) var(--gap);
   background: var(--surface);
