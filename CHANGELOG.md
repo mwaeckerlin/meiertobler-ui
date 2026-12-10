@@ -1,3 +1,6 @@
+- 2026-12-10 **1.0.18**
+    - Remove unused translations for the former energy report weather table and calibration details.
+
 - 2026-12-10 **1.0.17**
     - On narrow reading cards, minimum and maximum move below the main reading. At large font sizes their labels and values wrap inside the card.
     - Reading rows can stack their labels and values at large font sizes. Numeric values and their trailing units stay within the card.
