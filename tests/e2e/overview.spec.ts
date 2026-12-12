@@ -86,10 +86,19 @@ test('the overview arrows request the previous history window and the date menu 
   await expect(controls.getByRole('button', { name: '7 Tage' })).toHaveAttribute('aria-pressed', 'true')
 })
 
-test('F28 F30 the first daily energy report preserves a press on the chart menu at phone width', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 })
+async function prepareCircuitChart (page: Page): Promise<Locator> {
   await loggedIn(page, 'postgres')
+  const chart = card(page, 'chart:circuit:1/1')
+  // A fresh database needs a recorded circuit reading before its chart can be opened.
+  await expect(chart.locator('svg.plot')).toBeVisible({ timeout: 90_000 })
   await page.goto(`${base('postgres')}/system`)
+  return chart
+}
+
+test('F28 F30 the first daily energy report preserves a press on the chart menu at phone width', async ({ page }) => {
+  test.setTimeout(180_000)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const list = await prepareCircuitChart(page)
   const saved = await page.request.post(`${base('postgres')}/api/view`, {
     headers: { 'x-csrf-token': await csrf(page, base('postgres')) },
     data: { level: 'standard', layout: { chosen: true, added: ['chart:energy_day'] } }
@@ -109,7 +118,6 @@ test('F28 F30 the first daily energy report preserves a press on the chart menu 
   })
   try {
     await page.goto(base('postgres'))
-    const list = card(page, 'chart:circuit:1/1')
     const summary = list.locator('[data-chart-menu]')
     const daily = card(page, 'chart:energy_day').getByRole('heading', { name: 'Energie pro Tag' })
     const cost = card(page, 'cost').locator('.card-body > .card')
@@ -151,6 +159,8 @@ for (const [source, action] of [['grid reading', 'open'], ['grid reading', 'drag
     await page.emulateMedia({ colorScheme: 'dark' })
     if (source !== 'cost report') await useHttpReadings(page)
     if (source === 'grid reading') await fake('status', 'POST', { unit: 'controller', id: 1106 })
+    if (source === 'cost report') test.setTimeout(180_000)
+    const series = source === 'cost report' ? await prepareCircuitChart(page) : card(page, 'chart:circuit:1/1')
     const hourly = (url: URL) => url.pathname === '/api/energy/report' && url.searchParams.has('until')
     const match = (url: URL) => source === 'cost report' ? hourly(url) : url.pathname === `/api/units/controller/datapoints/${source === 'fault' ? 1004 : 1106}`
     let release!: () => void
@@ -172,15 +182,19 @@ for (const [source, action] of [['grid reading', 'open'], ['grid reading', 'drag
       await route.fulfill({ response })
     })
     try {
-      await loggedIn(page, 'postgres')
-      if (source === 'cost report') await received
+      if (source === 'cost report') {
+        await page.goto(base('postgres'))
+        await received
+        await expect(series.locator('svg.plot')).toBeVisible({ timeout: 60_000 })
+      } else {
+        await loggedIn(page, 'postgres')
+      }
       const grid = card(page, 'grid')
       const operatingMode = grid.locator('.metric-pair').filter({ has: page.getByText('Betriebsart von SmartGuard', { exact: true }) })
       const costs = card(page, 'cost').locator('.card-body > .card')
       const alarm = page.locator('.overview .alarm')
       if (source === 'grid reading') await expect(operatingMode.locator('dd')).toHaveText('Automatikbetrieb')
       if (source === 'cost report') await expect(costs).toHaveCount(0)
-      const series = card(page, 'chart:circuit:1/1')
       if (source === 'fault') {
         await expect(page.locator('header.top .status[data-state="ok"]')).toBeVisible({ timeout: 60_000 })
         await expect(series.locator('svg.plot')).toBeVisible({ timeout: 60_000 })

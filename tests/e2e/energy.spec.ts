@@ -1676,7 +1676,7 @@ test('F23 F28 the overview shows each selected period as energy and cost shares'
     const order = await pies.evaluateAll(cards => cards.map(card => card.getAttribute('data-card')))
     expect(order).toEqual(keys)
     await chooseDay(dates[2])
-    await expect(card('cost').locator('.reading-feature > .value')).toHaveText(/^0[.,]00\s+CHF$/)
+    await expect(card('cost').locator('.reading-primary > .value')).toHaveText(/^0[.,]00\s+CHF$/)
     for (const [key, unit] of [[keys[0], '0.0 kWh'], [keys[1], '0.00 CHF']]) {
       await expect(card(key).locator('[data-card-sum="footer"] dd')).toHaveText(unit)
       await expect(card(key).locator('.pie-legend > li').first()).toContainText('Gesamte Anlage')

@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { base, card, csrf, fake, loggedIn, overviewReady, postgresSql, reset, resetView, useHttpReadings } from './stack'
+import { base, card, csrf, fake, loggedIn, overviewReady, postgresSql, reset, resetView, saveDashboardWithoutCost, useHttpReadings } from './stack'
 
 const order = (page: Page) => page.locator('.board-cards[data-row="dashboard"] .board-group > .slot').evaluateAll(slots =>
   slots.map(slot => slot.getAttribute('data-card')!))
@@ -192,6 +192,8 @@ test('F28 readings and charts have one card heading with the same menu and movem
 })
 
 test('F28 the pump table reads live values only while open and opens again with current readings', async ({ page }) => {
+  // The live stack queues device reads. Leave time for all three changes to reach the browser.
+  test.setTimeout(240_000)
   await fake('values', 'POST', { unit: '1007/1', id: 1050, value: 31 })
   await fake('values', 'POST', { unit: '1007/1', id: 1049, value: 10 })
   await loggedIn(page, 'live')
@@ -229,8 +231,8 @@ test('F28 the pump table reads live values only while open and opens again with 
   await pump.locator('[data-chart-table]').press('Enter')
   await expect(wattage).toHaveText('36')
   await fake('values', 'POST', { unit: '1007/1', id: 1049, value: 0 })
+  await expect(table.getByRole('row', { name: /Stromverbrauch/ })).toContainText('0 kW', { timeout: 60_000 })
   await expect(table.getByRole('rowheader')).toHaveText(names.slice(0, 2), { timeout: 60_000 })
-  await expect(table.getByRole('row', { name: /Stromverbrauch/ })).toContainText('0 kW')
 })
 
 test('F28 keyboard focus follows card removal and the dashboard reset confirmation', async ({ page }) => {
@@ -380,7 +382,11 @@ test('F28 dropping in the free end of a board row inserts after its last card an
 })
 
 /** Delay the real discovery request after the first cached unit list triggers a device probe. */
-async function duringDiscovery(page: Page, run: (start: () => Promise<void>, finish: () => Promise<void>) => Promise<void>) {
+async function duringDiscovery(
+  page: Page,
+  run: (start: () => Promise<void>, finish: () => Promise<void>) => Promise<void>,
+  openOverview = () => loggedIn(page, 'postgres')
+) {
   let discovery = 0
   let resume!: () => void
   const held = new Promise<void>(done => { resume = done })
@@ -404,7 +410,7 @@ async function duringDiscovery(page: Page, run: (start: () => Promise<void>, fin
     await route.fulfill({ response })
   })
   try {
-    await loggedIn(page, 'postgres')
+    await openOverview()
     await run(async () => {
       resume()
       await refreshing
@@ -445,6 +451,10 @@ test('F28 a dragged circuit remains attached to the pointer through a heating un
   // Keep the grid card present while the initial status readings and discovery arrive.
   await fake('values', 'POST', { unit: 'controller', id: 2703, value: 1 })
   await useHttpReadings(page)
+  await loggedIn(page, 'postgres')
+  await page.goto(base('postgres') + '/system')
+  await saveDashboardWithoutCost(page)
+  await page.goto('about:blank')
   await duringDiscovery(page, async (start, finish) => {
     const source = card(page, 'circuit:1/1')
     const target = card(page, 'circuit:1/2')
@@ -481,9 +491,12 @@ test('F28 a dragged circuit remains attached to the pointer through a heating un
     }
     const moved = [...original]
     moved.splice(i, 2, 'circuit:1/2', 'circuit:1/1')
-    await expect.poll(() => savedOrder(page)).toEqual(moved)
+    await expect.poll(async () => (await (await page.request.get(base('postgres') + '/api/view')).json()).layout)
+      .toMatchObject({ hidden: ['cost'], order: { dashboard: moved } })
     await page.reload()
     await expect.poll(() => order(page)).toEqual(moved)
+  }, async () => {
+    await page.goto(base('postgres'))
   })
 })
 
@@ -664,7 +677,7 @@ test('current measurement rows align values and give status and numbers the same
   expect(edges.length).toBeGreaterThan(1)
   expect(Math.max(...edges) - Math.min(...edges)).toBeLessThanOrEqual(1)
   const figureKeys = ['outdoor', 'hot_water', 'cost']
-  const figures = figureKeys.map(key => card(page, key).locator('.reading-feature > .value'))
+  const figures = figureKeys.map(key => card(page, key).locator('.reading-primary > .value'))
   for (const figure of figures) await expect(figure.locator('.metric-number')).toBeVisible()
   await expect(figures[2]).toHaveText(/^[\d.,’']+\s+(?:CHF|kWh)$/)
   await expect(figures[0].locator('.metric-number')).toHaveText(/[-−]12[.,]3/)
@@ -679,7 +692,7 @@ test('current measurement rows align values and give status and numbers the same
     expect(Math.max(...sizes.flat()) - Math.min(...sizes.flat())).toBeLessThan(.25)
     for (const [index, figure] of figures.entries()) {
       const offset = await figure.evaluate(el => {
-        const parent = el.parentElement!
+        const parent = el.closest('.reading-feature')!
         const area = parent.getBoundingClientRect()
         const value = el.getBoundingClientRect()
         const current = el.querySelector('.metric-quantity')!.getBoundingClientRect()
@@ -714,17 +727,22 @@ test('current measurement rows align values and give status and numbers the same
       }
     }
   }
-  await page.setViewportSize({ width: 320, height: 900 })
-  await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
-  for (const [index, figure] of figures.entries()) {
-    await expect.poll(() => figure.evaluate(el => {
-      const card = el.closest('.dashboard-card')?.getBoundingClientRect()
-      const quantity = el.querySelector('.metric-quantity')
-      if (!card || !quantity) return false
-      const text = document.createRange()
-      text.selectNodeContents(quantity)
-      const lines = Array.from(text.getClientRects()).filter(rect => rect.width > 0)
-      return lines.length > 0 && lines.every(rect => rect.left >= card.left - 1 && rect.right <= card.right + 1)
-    }), `${figureKeys[index]} fits with doubled text on a 320 px screen`).toBe(true)
+  for (const [width, scale] of [[400, '150%'], [320, '200%']] as const) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.evaluate(fontSize => { document.documentElement.style.fontSize = fontSize }, scale)
+    for (const [index, figure] of figures.entries()) {
+      await expect.poll(() => figure.evaluate(el => {
+        const card = el.closest('.dashboard-card')?.getBoundingClientRect()
+        const quantity = el.querySelector('.metric-quantity')
+        if (!card || !quantity) return false
+        const extrema = el.closest('.reading-feature')?.querySelector('.temperature-range')?.getBoundingClientRect()
+        const text = document.createRange()
+        text.selectNodeContents(quantity)
+        const lines = Array.from(text.getClientRects()).filter(rect => rect.width > 0)
+        return lines.length > 0 && lines.every(rect =>
+          rect.left >= card.left - 1 && rect.right <= card.right + 1
+          && (!extrema || rect.right <= extrema.left + 1 || rect.bottom <= extrema.top + 1))
+      }), `${figureKeys[index]} fits at ${width} px with ${scale} text`).toBe(true)
+    }
   }
 })

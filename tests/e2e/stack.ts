@@ -126,7 +126,13 @@ export const posts = async (): Promise<Received[]> => (await requests()).filter(
 export const deviceValue = async (unit: string, id: number): Promise<unknown> => (await fake(`values/${unit.replace('/', '-')}/${id}`)).value
 
 export async function login (page: Page, variant: Variant, secret = password()): Promise<void> {
-  await page.goto(base(variant))
+  const url = base(variant)
+  try {
+    await page.goto(url)
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.includes('net::ERR_NETWORK_CHANGED')) throw error
+    await page.goto(url)
+  }
   await page.getByLabel('Benutzername').fill(username())
   await page.getByLabel('Passwort').fill(secret)
   await page.getByRole('button', { name: 'Anmelden' }).click()
@@ -278,6 +284,16 @@ export async function resetView (page: Page, variant: Variant): Promise<void> {
     data: { level: 'standard', layout: {} }
   })
   expect(answer.status(), 'the view is put back').toBe(200)
+}
+
+/** Saves the standard dashboard with the report-dependent Energy card hidden. */
+export async function saveDashboardWithoutCost (page: Page): Promise<void> {
+  const root = base('postgres')
+  const answer = await page.request.post(`${root}/api/view`, {
+    headers: { 'x-csrf-token': await csrf(page, root) },
+    data: { level: 'standard', layout: { chosen: true, hidden: ['cost'] } }
+  })
+  expect(answer.status()).toBe(200)
 }
 
 /** The field in which a number is typed, in a datapoint row whose editor is open. */

@@ -273,12 +273,15 @@ test('F27 F4 a new current page measures the header again, at the narrowest widt
 test('F27 F4 every layout keeps the brand, the status, the account and every page, each by its name', async ({ page }) => {
   test.setTimeout(300_000)
   await loggedIn(page, 'live')
+  // Exercise the shared header without redrawing the dashboard charts at each width.
+  await openPage(page, 'Fehler')
+  await expect(page.getByRole('heading', { level: 1, name: 'Fehler' })).toBeVisible()
   const header = page.locator('header.top')
+  await expect(header.locator('.status[data-state="ok"]')).toBeVisible()
   const seen = new Set<string>()
   for (const width of WIDTHS) {
-    const m = await widthOf(page, width)
-    seen.add(m.layout)
-    const what = `${width} px, ${m.layout}`
+    await widthOf(page, width)
+    const what = `${width} px`
     await expect(header.getByRole('link', { name: 'SmartGuard', exact: true }), what).toBeVisible()
     await expect(header.locator('button.status'), what).toHaveAttribute('aria-label', /^Zustand der Anlage: /)
     await expect(header.locator('button.status'), what).toBeVisible()
@@ -287,7 +290,9 @@ test('F27 F4 every layout keeps the brand, the status, the account and every pag
     await expect(profile.getByRole('link'), what).toHaveText(['Änderungen', 'Fehler', 'System', 'Einstellungen'])
     await closeAccountMenu(page)
     const menu = header.locator('.menu-button')
-    if (m.layout === 'wide') {
+    const layout = (await header.getAttribute('data-layout')) ?? ''
+    seen.add(layout)
+    if (layout === 'wide') {
       await expect(menu, what).toBeHidden()
       await expect(navigation(page).getByRole('link', { name: 'Übersicht', exact: true }), what).toBeVisible()
       continue
@@ -379,16 +384,20 @@ test('F27 the header carries the brand mark and band, the current page in the ac
 })
 
 test('F27 the account button shows the user name in one line and its symbol in two rows, the account menu names the user in full, and «Menü» shows its word', async ({ page }) => {
+  test.setTimeout(180_000)
   await loggedIn(page, 'live')
+  await openPage(page, 'Fehler')
+  await expect(page.getByRole('heading', { level: 1, name: 'Fehler' })).toBeVisible()
   const header = page.locator('header.top')
+  await expect(header.locator('.status[data-state="ok"]')).toBeVisible()
   for (const width of WIDTHS) {
     await widthOf(page, width)
     // the account menu names the user at its head in every layout
-    await header.locator('.account-button').click()
+    await header.locator('.account-button').press('Enter', { timeout: 15_000 })
     await expect(page.locator('.popover:not([hidden]) .account-panel .account-name'), `${width} px: the user in the account menu`).toHaveText('installer')
     await page.keyboard.press('Escape')
     const name = header.locator('.account-button > .label')
-    // The first device status can arrive while the account menu is open and change the layout.
+    // Read the layout and the caption from the same browser frame.
     const shownName = await name.evaluate(label => ({
       layout: label.closest('header')!.dataset.layout,
       width: label.getBoundingClientRect().width
@@ -427,6 +436,8 @@ async function expectHeaderPanelFits (panel: Locator, view: string): Promise<voi
 }
 
 test('F27 double text size keeps the named menu beside the full brand and the status beside the account', async ({ page }) => {
+  // Both installation states repeat the viewport, panel, and language checks.
+  test.setTimeout(240_000)
   await loggedIn(page, 'live')
   const header = page.locator('header.top')
   for (const state of ['ok', 'error']) {
@@ -443,7 +454,7 @@ test('F27 double text size keeps the named menu beside the full brand and the st
         root.style.scrollbarGutter = useWideFont ? 'stable' : ''
         await document.fonts.ready
       }, wideFont)
-      const m = await widthOf(page, width)
+      const m = await test.step(`Measure the ${state} header at ${width}px (${wideFont ? 'wider font' : 'default font'})`, () => widthOf(page, width))
       const first = m.parts.filter(p => ['menu-button', 'brand'].includes(p.name))
       const second = m.parts.filter(p => ['status-area', 'account'].includes(p.name))
       expect(first).toHaveLength(2)

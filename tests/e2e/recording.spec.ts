@@ -123,7 +123,7 @@ test('F8 a recorder update reaches the overview and the controller table without
     })
     await controller.goto(`${root}/controller`)
     const value = controller.locator('#dp-1115 .reading')
-    const card = page.locator('.slot[data-card="outdoor"] .reading-feature > .value')
+    const card = page.locator('.slot[data-card="outdoor"] .reading-primary > .value')
     await expect(value).toBeVisible()
     await expect(card).toBeVisible()
     await expect.poll(() => frames.length).toBeGreaterThan(0)

@@ -1,3 +1,7 @@
+- 2026-12-12 **1.0.22**
+    - Keep large dashboard values within their column beside the maximum and minimum on narrow screens.
+    - Update CI browser timings from the full local runs so jobs group cases by their recorded durations.
+
 - 2026-12-12 **1.0.21**
     - Connect to a SmartGuard that requires HTTPS when its device address was entered with `http://`.
     - Open SmartGuard directly through the identity provider on installations that use only OpenID Connect.

@@ -1094,11 +1094,12 @@ button.action[aria-expanded="true"] { color: var(--accent); }
 /* slot 0 of a filled part: the reference ink, for a projection of every consumer together */
 .s0 { stroke: var(--reference); --fill: var(--reference); --on-fill: var(--on-fill-light); }
 .chart .fill { fill: var(--fill); stroke: none; }
-:is(.reading-feature > .value, .pie-feature > dd) {
+:is(.reading-primary > .value, .pie-feature > dd) {
   max-inline-size: 100%;
   margin: 0;
   text-align: center;
-  font-size: clamp(1.5rem, calc(18cqi - 1rem), 4rem);
+  /* Leave room for the extrema on narrow reading cards, using the same scale for all featured values. */
+  font-size: clamp(1.5rem, min(calc(18cqi - 1rem), calc((100cqi - 9rem) / 4.5)), 4rem);
   font-weight: 700;
   line-height: 1.15;
   font-variant-numeric: tabular-nums;
@@ -1117,7 +1118,6 @@ button.action[aria-expanded="true"] { color: var(--accent); }
 .pie-feature { display: flex; flex-direction: column; margin: 0 0 var(--gap); }
 .pie-feature > dd { order: -1; }
 .feature-caption { color: var(--text-muted); text-align: center; overflow-wrap: anywhere; }
-.reading-feature > .feature-caption { grid-column: 1; }
 .pie-legend { margin: 0; padding: 0; list-style: none; }
 .pie-legend li {
   display: grid;

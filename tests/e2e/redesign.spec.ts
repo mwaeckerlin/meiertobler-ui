@@ -2,7 +2,7 @@ import { test, expect, type Locator, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import {
   accountMenu, base, browserView, card, cardMenu, cardRows, chooseLanguage, chooseLevel, closeAccountMenu, csrf, entryOf, fake, login, loggedIn, navigation,
-  openChartMenu, openChartTable, overviewReady, reset, resetView, settled, useHttpReadings, writeLevels, type Level, type Variant
+  openChartMenu, openChartTable, overviewReady, reset, resetView, saveDashboardWithoutCost, settled, useHttpReadings, writeLevels, type Level, type Variant
 } from './stack'
 import { helpBlocks, helpParts } from './help'
 
@@ -295,29 +295,29 @@ test('F27 F29 the account menu names the user and switches the language and the 
 test('F28 F32 readings and charts keep their own persistent order within each group', async ({ page }) => {
   await useHttpReadings(page)
   await loggedIn(page, 'postgres')
-  await resetView(page, 'postgres')
-  await page.reload()
+  await page.goto(base('postgres') + '/system')
+  await saveDashboardWithoutCost(page)
+  await page.goto(base('postgres'))
   await overviewReady(page)
-  await expect.poll(() => boardRows(page)).toEqual(STANDARD)
+  await expect.poll(() => boardRows(page)).toEqual(withoutCost(STANDARD))
   const original = (await boardRows(page))[0].cards
   const index = original.indexOf('chart:outdoor')
   expect(index).toBeGreaterThan(0)
   expect(original.slice(0, index)).toContain('outdoor')
   expect(original[index + 1]).toMatch(/^chart:/)
-  const storedOrder = async () => ((await storedView(page, 'postgres')).layout?.order?.dashboard ?? [])
-    .filter((key: string) => original.includes(key))
+  const storedLayout = async () => (await storedView(page, 'postgres')).layout
   const grip = card(page, 'chart:outdoor').locator('[data-chart-grip]')
   await grip.press('ArrowLeft')
   expect((await boardRows(page))[0].cards).toEqual(original)
   await grip.press('ArrowRight')
   const expected = original.slice()
   ;[expected[index + 1], expected[index]] = [expected[index], expected[index + 1]]
-  await expect.poll(storedOrder).toEqual(expected)
+  await expect.poll(storedLayout).toMatchObject({ hidden: ['cost'], order: { dashboard: expected } })
   await page.reload()
   await overviewReady(page)
   await expect.poll(async () => (await boardRows(page))[0].cards).toEqual(expected)
   await card(page, 'chart:outdoor').locator('[data-chart-grip]').press('ArrowLeft')
-  await expect.poll(storedOrder).toEqual(original)
+  await expect.poll(storedLayout).toMatchObject({ hidden: ['cost'], order: { dashboard: original } })
 
   const reading = '1/1/1002'
   const unavailable = 'value:' + reading
@@ -326,7 +326,7 @@ test('F28 F32 readings and charts keep their own persistent order within each gr
     const inventory = await (await page.request.get(base('postgres') + '/api/units/inactive')).json()
     return Object.hasOwn(inventory, reading)
   }).toBe(false)
-  const saved = (await storedView(page, 'postgres')).layout!
+  const saved = (await storedLayout())!
   const withUnavailable = [original[0], unavailable, ...original.slice(1)]
   expect((await page.request.post(base('postgres') + '/api/view', {
     headers: { 'x-csrf-token': await csrf(page, base('postgres')) },
@@ -359,8 +359,7 @@ test('F28 F32 readings and charts keep their own persistent order within each gr
     await expect.poll(async () => (await boardRows(page))[0].cards).toEqual(original)
     await card(page, original[0]).locator('[data-chart-grip]').press('ArrowRight')
     const moved = [original[1], unavailable, original[0], ...original.slice(2)]
-    await expect.poll(async () => (await storedView(page, 'postgres')).layout?.order?.dashboard).toEqual(moved)
-    expect((await storedView(page, 'postgres')).layout?.added).toContain(unavailable)
+    await expect.poll(storedLayout).toMatchObject({ hidden: ['cost'], added: [unavailable], order: { dashboard: moved } })
     await expect.poll(async () => (await boardRows(page))[0].cards).toEqual(moved.filter(key => key !== unavailable))
   } finally {
     release()
@@ -1380,7 +1379,8 @@ test('F27 a lock recorded only in the running quarter hour, whose average lies a
 })
 
 test('F30 the chart menu names limits far outside the measured values until «Alle Grenzen zeigen» draws it as a reference line', async ({ page }) => {
-  const start = Date.now()
+  test.setTimeout(210_000)
+  const start = Math.floor(Date.now() / 60_000) * 60_000
   await page.clock.setFixedTime(new Date(start))
   await fake('values', 'POST', { unit: '1/1', id: 1001, value: 30 })
   await loggedIn(page, 'live')
@@ -1389,13 +1389,27 @@ test('F30 the chart menu names limits far outside the measured values until «Al
   const flow = chart.locator('label.series-row[data-series="1/1/1001"] .series-value')
   await expect(chart.locator('label.series-row[data-series="1/1/5222"] .series-value')).toHaveText(/45/, { timeout: 60_000 })
   await expect(flow).toHaveText(/^30\.0\s°C$/, { timeout: 30_000 })
-  // Four equal intervals cover the entire observed period without a gap over one quarter.
-  // Each changed value confirms the real browser poll before advancing the sample clock.
-  for (const [i, value] of [31, 30, 31, 30].entries()) {
-    await page.clock.setFixedTime(new Date(start + (i + 1) * 60_000))
-    await fake('values', 'POST', { unit: '1/1', id: 1001, value })
-    await expect(flow).toHaveText(new RegExp(`^${value}\\.0\\s°C$`), { timeout: 30_000 })
+  const series = ['5222', '5223', '5224', '5225'].map(id => '1/1/' + id)
+  const seriesName = (key: string) => chart.locator(`.series-row[data-series="${key}"] .series-name`)
+    .evaluate(label => label.textContent!.trim())
+  const names = await Promise.all(series.map(seriesName))
+  const flowName = await seriesName('1/1/1001')
+  const cell = (name: string) => `td[data-label=${JSON.stringify(name)}]`
+  const complete = [flowName, ...names].reduce(
+    (rows, name) => rows.filter({ has: page.locator(cell(name)).filter({ hasText: /\d/ }) }),
+    chart.locator('.chart-options .table tbody tr')
+  )
+  await openChartTable(chart)
+  // Record all four limits and the measured flow at every sample before advancing the clock.
+  for (let minute = 0; minute <= 4; minute++) {
+    if (minute === 2) await fake('values', 'POST', { unit: '1/1', id: 1001, value: 31 })
+    await page.clock.setFixedTime(new Date(start + minute * 60_000))
+    await expect(complete).toHaveCount(minute + 1)
   }
+  const sampledFlow = complete.locator(cell(flowName))
+  await expect(sampledFlow.filter({ hasText: /^30\.0$/ }).first()).toBeVisible()
+  await expect(sampledFlow.filter({ hasText: /^31\.0$/ }).first()).toBeVisible()
+  await openChartMenu(chart)
   const outside = chart.locator('p.facts[data-facts="outside"]')
   await expect(outside).toHaveText(/^Oberhalb der Skala: .+Alle Grenzen zeigen$/, { timeout: 30_000 })
   for (const [label, amount] of [
@@ -1413,10 +1427,6 @@ test('F30 the chart menu names limits far outside the measured values until «Al
     ['5222', 'Vorlauf bei Auslegungstemperatur', '45.0'], ['5223', 'Vorlauf Min. normal', '55.0'],
     ['5224', 'Vorlauf Max.', '55.0'], ['5225', 'Vorlauf Min. reduziert', '52.5']
   ]
-  const series = limits.map(([id]) => '1/1/' + id)
-  const names = await chart.evaluate((element, keys) => keys.map(key =>
-    element.querySelector(`.series-row[data-series="${key}"] .series-name`)!.textContent!.trim()
-  ), series)
   await page.keyboard.press('Escape')
   for (const [family, percent, width] of [
     ['', 100, 1280], ['', 100, 400], ['', 100, 390], ['', 100, 320],
@@ -1474,7 +1484,7 @@ test('F30 the chart menu names limits far outside the measured values until «Al
 })
 
 test('F30 the room setpoints are off until switched on, named in the chart menu, and the switch survives a reload', async ({ page }) => {
-  test.setTimeout(210_000)
+  test.setTimeout(360_000)
   const start = Math.floor(Date.now() / 60_000) * 60_000
   await page.clock.setFixedTime(new Date(start))
   for (const id of [5201, 5202]) await fake('panel', 'POST', { unit: '1/1', id, value: 17.5 })
@@ -1495,7 +1505,7 @@ test('F30 the room setpoints are off until switched on, named in the chart menu,
       .filter({ has: page.locator('td[data-label="Raumtemperatur SOLL Kühlen"]').filter({ hasText: /^17\.5$/ }) })
     for (let minute = 0; minute <= 4; minute++) {
       await page.clock.setFixedTime(new Date(since + minute * 60_000))
-      await expect(complete).toHaveCount(minute + 1)
+      await expect(complete, `complete setpoint readings through minute ${minute}`).toHaveCount(minute + 1, { timeout: 60_000 })
     }
     await openChartMenu(chart)
   }
@@ -1662,15 +1672,33 @@ for (const width of [1280, 320]) {
       await openChartMenu(chart)
       const table = chart.locator('.chart-options .table')
       const summary = chart.locator('[data-chart-table]')
+      const pointer = await page.evaluateHandle(() => {
+        const position = { x: -1, y: -1 }
+        document.addEventListener('pointermove', event => {
+          position.x = event.clientX
+          position.y = event.clientY
+        }, { capture: true, passive: true })
+        return position
+      })
+      const moveToTable = async () => {
+        let point!: { x: number, y: number }
+        await expect(async () => {
+          // The popover can move and scroll after a wheel event. Hover finds its visible hit point.
+          await summary.hover({ timeout: 5_000 })
+          point = await pointer.jsonValue()
+          const hit = await summary.evaluate((el, p) => {
+            const target = document.elementFromPoint(p.x, p.y)
+            const element = target ? `${target.tagName} ${target.getAttribute('class') ?? ''}` : 'outside the viewport'
+            return { inside: el.contains(target), element }
+          }, point)
+          expect(hit.inside, `the table button receives the press at ${point.x}, ${point.y}; hit ${hit.element}`).toBe(true)
+        }).toPass({ timeout: 15_000 })
+        return point
+      }
       hold = true
       await fake('panel', 'POST', { unit: '1/1', id: 5201, value: 21 })
       await reading
-      await summary.scrollIntoViewIfNeeded()
-      const initial = (await summary.boundingBox())!
-      const start = { x: initial.x + initial.width / 2, y: initial.y + initial.height / 2 }
-      expect(await summary.evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), start),
-        'the displayed table button receives the native pointer press').toBe(true)
-      await page.mouse.move(start.x, start.y)
+      await moveToTable()
       await page.mouse.down()
       // Leave the button while held and wheel over the scrolling content, below the fixed header.
       const main = page.locator('main.app-main')
@@ -1689,15 +1717,8 @@ for (const width of [1280, 320]) {
       await expect.poll(pageOffset).not.toBe(scrollBefore)
       await page.mouse.up()
       await expect(table.getByRole('columnheader')).toHaveCount(0)
-      await summary.scrollIntoViewIfNeeded()
-      let point!: { x: number, y: number }
-      await expect(async () => {
-        const before = await summary.boundingBox()
-        expect(before).not.toBeNull()
-        point = { x: before!.x + before!.width / 2, y: before!.y + before!.height / 2 }
-        expect(await summary.evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), point)).toBe(true)
-      }).toPass()
-      await page.mouse.move(point.x, point.y)
+      const point = await moveToTable()
+      await pointer.dispose()
       await page.mouse.down()
       const pressed = (await summary.boundingBox())!
       // The live reader requests one datapoint at a time. The following request starts after

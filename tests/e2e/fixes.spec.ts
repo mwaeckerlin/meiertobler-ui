@@ -1,4 +1,4 @@
-import { test, expect, type Locator, type Page, type Route } from '@playwright/test'
+import { test, expect, type Locator, type Page, type Request, type Route } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import {
   accountMenu, base, browserView, card, cardMenu, closeAccountMenu, csrf, fake, loggedIn, logout, navigation, openPage, overviewReady, password, reset, resetView, waitForSettingsSave, settled,
@@ -86,12 +86,12 @@ function viewStores (page: Page): () => number {
   return () => count
 }
 
-/** Holds the next request of `method` to /api/view until the case answers it; every other request passes. */
-async function holdView (page: Page, method: 'GET' | 'POST'): Promise<{ held: Promise<Route> }> {
+/** Holds the next request of `method` to `url` until the case answers it; every other request passes. */
+async function holdRequest (page: Page, url: string, method: 'GET' | 'POST'): Promise<{ held: Promise<Route> }> {
   let take: (route: Route) => void = () => {}
   const held = new Promise<Route>((resolve) => { take = resolve })
   let taken = false
-  await page.route('**/api/view', async (route) => {
+  await page.route(url, async (route) => {
     if (!taken && route.request().method() === method) {
       taken = true
       take(route)
@@ -101,6 +101,8 @@ async function holdView (page: Page, method: 'GET' | 'POST'): Promise<{ held: Pr
   })
   return { held }
 }
+
+const holdView = (page: Page, method: 'GET' | 'POST') => holdRequest(page, '**/api/view', method)
 
 /** Time for an answer that must change nothing to arrive and be handled by the page. */
 const handled = (page: Page): Promise<void> => page.waitForTimeout(2_000)
@@ -227,19 +229,36 @@ test('F27 a failed re-read of a fault input turns the status to «Störmeldungen
 test('F27 after a quick sign-out and sign-in one status poller reads the recorder once per interval', async ({ page }) => {
   await loggedIn(page, 'live')
   await overviewReady(page)
-  const interval = (await (await page.request.get(`${base('live')}/api/recorder`)).json()).interval_seconds as number
-  expect(interval, 'the recorder interval of the test stack').toBeGreaterThan(0)
-  // sign-out and sign-in within one interval: the poller of the first session still waits for its next round
+  const url = `${base('live')}/api/recorder`
+  const isRecorderRead = (request: Request) => request.method() === 'GET' && request.url() === url
+  const { held } = await holdRequest(page, url, 'GET')
+  const previous = await held
+  const previousAnswer = await previous.fetch()
+  expect(previousAnswer.ok()).toBe(true)
+  const interval = (await previousAnswer.json()).interval_seconds as number
+  expect(interval, 'the recorder interval of the live test stack').toBe(3)
+
+  // Keep the old poller awaiting its real response while the new session starts.
   await logout(page)
+  const firstRead = page.waitForRequest(isRecorderRead)
   await signIn(page)
+  expect((await (await firstRead).response())?.ok()).toBe(true)
   await overviewReady(page)
-  let polls = 0
-  page.on('request', (request) => { if (new URL(request.url()).pathname === '/api/recorder') polls++ })
-  const rounds = 5
-  await page.waitForTimeout(rounds * interval * 1000)
-  // one poller reads once per interval; two would read about twice as often
-  expect(polls, `reads of /api/recorder in ${rounds} intervals of ${interval} s`).toBeLessThanOrEqual(rounds + 1)
-  expect(polls, `reads of /api/recorder in ${rounds} intervals of ${interval} s`).toBeGreaterThanOrEqual(rounds - 2)
+
+  const reads: Request[] = []
+  const followingReads = page.waitForRequest((request) => {
+    if (!isRecorderRead(request)) return false
+    reads.push(request)
+    return reads.length === 4
+  }, { timeout: 60_000 })
+  await previous.fulfill({ response: previousAnswer })
+  await followingReads
+  for (const read of reads) expect((await read.response())?.ok()).toBe(true)
+  // The interval starts when the preceding round finishes, including its queued device reads.
+  const starts = reads.map(read => read.timing().startTime)
+  for (const [index, start] of starts.slice(1).entries()) {
+    expect(start - starts[index], `time between recorder reads ${index + 1} and ${index + 2}`).toBeGreaterThanOrEqual(interval * 1000 - 100)
+  }
 })
 
 test('F27 F29 «Mehr dazu» by keyboard puts the focus on the revealed text, Tab stays in the help, and Escape returns the focus to (i)', async ({ page }) => {
@@ -718,7 +737,7 @@ thresholdTest('F20 F30 a changed «Temperaturfühler zusammenfassen bis» applie
     const tank = (i: number): number => 45 + 2 * Math.sin(i / 10)
     if (key === '3/1/1001') return times.map((t, i) => ({ t, v: tank(i) }))
     if (key === '1007/1/1021') return times.map((t, i) => ({ t, v: tank(i) + 0.7 }))
-    return undefined
+    return []
   })
   await loggedIn(page, 'postgres')
   await resetThreshold()
@@ -736,7 +755,9 @@ thresholdTest('F20 F30 a changed «Temperaturfühler zusammenfassen bis» applie
     await page.evaluate(() => { (window as unknown as { kept: boolean }).kept = true })
   })
   await test.step('Change the threshold and wait for it to save', async () => {
-    await (await accountMenu(page)).getByRole('link', { name: 'Einstellungen', exact: true }).click()
+    const settings = (await accountMenu(page)).getByRole('link', { name: 'Einstellungen', exact: true })
+    await settings.press('Enter', { timeout: 15_000 })
+    await expect(page).toHaveURL(/\/settings\?all$/)
     const field = page.locator('.operating-field[data-setting="CHART_TOGETHER_THRESHOLD"]')
     await expect(field.locator('.form-label .name')).toHaveText('Temperaturfühler zusammenfassen bis')
     await expect(field.locator('.form-value > .unit')).toHaveText('Kelvin')

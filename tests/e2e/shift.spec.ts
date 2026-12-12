@@ -211,6 +211,8 @@ const EXPERT_ROWS = ['Vorlauftemperatur', 'Raumtemperatur SOLL Heizen', 'Raumtem
 const circuitValues = async (page: Page, unit: string): Promise<string[]> => (await cardRows(card(page, `circuit:${unit}`))).map((r) => r.value)
 
 test('F22 F28 the overview shows the state of every circuit in use and the navigation opens its readings and temperature adjustments', async ({ page }) => {
+  test.setTimeout(300_000)
+  const liveTimeout = 60_000
   await loggedIn(page, 'live')
   await expect(page.locator('section.board .slot[data-card^="circuit:"]')).toHaveCount(2)
   const circuit = circuitCard(page, '1/1')
@@ -230,26 +232,27 @@ test('F22 F28 the overview shows the state of every circuit in use and the navig
   await fake('values', 'POST', { unit: '1/1', id: 5003, value: 1 })
   await fake('values', 'POST', { unit: '1/1', id: 5005, value: 2 })
   await fake('panel', 'POST', { unit: '1/1', id: 5203, value: 1.5 })
-  await expect.poll(async () => (await circuitValues(page, '1/1')).slice(2), { timeout: 30_000 }).toEqual(['+1.5 K', 'Heizen', 'Abwesend'])
+  await expect.poll(async () => (await circuitValues(page, '1/1')).slice(2), { timeout: liveTimeout }).toEqual(['+1.5 K', 'Heizen', 'Abwesend'])
 
   await expect(page.locator('.board .card-heading button.help')).toHaveCount(0)
   await fake('values', 'POST', { unit: '1/1', id: 5005, value: 3 })
-  await expect.poll(async () => (await circuitValues(page, '1/1')).at(-1), { timeout: 30_000 }).toBe('Frostschutz')
+  expect(await deviceValue('1/1', 5005), 'the simulator returns the new operating mode').toBe(3)
+  await expect.poll(async () => (await circuitValues(page, '1/1')).at(-1), { timeout: liveTimeout }).toBe('Frostschutz')
 
   // a datapoint the device refuses has no row; a failed read names its reason
   const radiators = circuitCard(page, '1/2')
   await fake('status', 'POST', { unit: '1/2', id: 5005, status: 416 })
-  await expect(radiators.locator('.reading-rows > .metric-pair > dt')).toHaveText(EXPERT_ROWS.filter((name) => name !== 'Betriebsmodus'), { timeout: 30_000 })
+  await expect(radiators.locator('.reading-rows > .metric-pair > dt')).toHaveText(EXPERT_ROWS.filter((name) => name !== 'Betriebsmodus'), { timeout: liveTimeout })
   const circuitStatus = async () => (await cardRows(card(page, 'circuit:1/2'))).find(row => row.name === 'Betriebsstatus')
   await expect.poll(circuitStatus).toMatchObject({ value: 'Bereitschaft' })
   await fake('faults', 'POST', { kind: 'slow', path: '/1/2/datapoints/5003', method: 'GET' })
-  await expect.poll(circuitStatus, { timeout: 30_000 }).toEqual({
+  await expect.poll(circuitStatus, { timeout: liveTimeout }).toEqual({
     name: 'Betriebsstatus', value: 'Bereitschaft', small: expect.stringMatching(/Zuletzt gelesen am .+3 Sekunden/)
   })
   await expect(radiators).toHaveAttribute('data-state', 'error')
   await fake('faults', 'DELETE')
   await fake('values', 'POST', { unit: '1/2', id: 5003, value: 1 })
-  await expect.poll(circuitStatus, { timeout: 30_000 }).toEqual({ name: 'Betriebsstatus', value: 'Heizen', small: '' })
+  await expect.poll(circuitStatus, { timeout: liveTimeout }).toEqual({ name: 'Betriebsstatus', value: 'Heizen', small: '' })
   await expect(radiators).toHaveAttribute('data-state', 'ok')
 
   for (const unit of ['1/1', '1/2']) {

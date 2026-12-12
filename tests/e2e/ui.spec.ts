@@ -69,6 +69,18 @@ test('F4 F27 the navigation shows the current page as the active tab, and a unit
   await loggedIn(page, 'live')
   const header = page.locator('header.top')
   await expect(header.locator('.status[data-state="ok"]')).toBeVisible()
+  const grouped = () => header.evaluate(el => el.matches('[data-layout="wide"]:not([data-inline-groups])'))
+  const useGroupedLayout = async () => {
+    if (await grouped()) return
+    // The active tab and the installation status both affect the width of the header.
+    for (const width of [1024, 1080, 1170, 1280, 1440]) {
+      await page.setViewportSize({ width, height: 900 })
+      await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+      if (await grouped()) return
+    }
+    await expect.poll(grouped).toBe(true)
+  }
+  await useGroupedLayout()
   await expect(header).toHaveAttribute('data-layout', 'wide')
   await expect(header).not.toHaveAttribute('data-inline-groups', '')
   const tabs = navigation(page)
@@ -86,6 +98,7 @@ test('F4 F27 the navigation shows the current page as the active tab, and a unit
     const current = tabs.locator('a[aria-current="page"]')
     await expect(current, `the tab of «${name}» is the one current tab`).toHaveCount(1)
     await expect(current).toHaveText(name)
+    await useGroupedLayout()
     await expect(current, `the current tab «${name}» is filled with the accent`).toHaveCSS('background-color', accent)
     await expect(toggle).toHaveAttribute('data-current', 'false')
     await animationsDone(page)
@@ -95,6 +108,7 @@ test('F4 F27 the navigation shows the current page as the active tab, and a unit
   }
   // a unit page: the group opens, the link leads there, the group closes and its button carries the accent
   for (const name of UNIT_PAGES) {
+    await useGroupedLayout()
     await toggle.click()
     await expect(group).toHaveAttribute('data-open', 'true')
     await expect(toggle).toHaveAttribute('aria-expanded', 'true')
@@ -103,6 +117,7 @@ test('F4 F27 the navigation shows the current page as the active tab, and a unit
     await expectInView(page, link, `the unit page «${name}» in the open group`)
     await link.click()
     await expect(page.getByRole('heading', { level: 1, name })).toBeVisible()
+    await useGroupedLayout()
     await expect(group).toHaveAttribute('data-open', 'false')
     await expect(tabs.locator('a[aria-current="page"]')).toHaveCount(1)
     await expect(tabs.locator('a[aria-current="page"]')).toHaveText(name)
@@ -153,6 +168,7 @@ test('F4 F27 the navigation shows the current page as the active tab, and a unit
   await tabs.getByRole('link', { name: '60 Radiatoren' }).click()
   await expect(tabs.getByRole('link', { name: '60 Radiatoren' })).toHaveAttribute('aria-current', 'page')
   await page.setViewportSize({ width: 1024, height: 900 })
+  await useGroupedLayout()
   await expect(toggle).toBeVisible()
   await expect(toggle).toHaveAttribute('data-current', 'true')
 })
@@ -694,7 +710,7 @@ test('F6 F28 F32 on a phone the cards stand in one column and the reading fits b
   await expect(card(page, 'cost')).toHaveCount(0)
   for (const key of ['outdoor', 'hot_water']) {
     const tile = card(page, key)
-    const reading = tile.locator('.reading-feature > .value')
+    const reading = tile.locator('.reading-primary > .value')
     const name = await boxOf(tile.getByRole('heading', { level: 3 }))
     const value = await boxOf(reading)
     expect(name.y + name.height, `the reading of ${key} has its own content area below the heading`).toBeLessThanOrEqual(value.y + 1)

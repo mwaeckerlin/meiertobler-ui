@@ -684,9 +684,11 @@ fn reading_card(kind: &'static str, figure: Option<ReadingFigure>, rows: Option<
         view! {
             <Show when=move || value.with(|(_, state, _)| *state != "absent")>
             <div class="reading-feature" data-series=key.clone()>
-                <p class="value" aria-label=name.clone()>{move || metric_value(&value.get().0)}</p>
+                <div class="reading-primary">
+                    <p class="value" aria-label=name.clone()>{move || metric_value(&value.get().0)}</p>
+                    {show_feature_label.then(|| view!{ <span class="feature-caption">{reading_label(key.clone(), name.clone())}</span> })}
+                </div>
                 {extrema_view(source.clone(), ranges, false)}
-                {show_feature_label.then(|| view!{ <span class="feature-caption">{reading_label(key.clone(), name.clone())}</span> })}
                 {move || value.with(|(_, state, note)| reading_note(state, note.clone()))}
             </div>
             </Show>
@@ -739,8 +741,12 @@ fn reading_card(kind: &'static str, figure: Option<ReadingFigure>, rows: Option<
             }>
             {feature}
             {move || sum.filter(|(_, large)| *large).and_then(|(amount, _)| amount.get()).map(|amount| view! {
-                <div class="reading-feature" data-card-sum="large"><p class="value" aria-label=t("energy.total")>{metric_value(&amount)}</p>
-                    {show_feature_label.then(|| view! { <span class="feature-caption">{t("energy.total")}</span> })}</div>
+                <div class="reading-feature" data-card-sum="large">
+                    <div class="reading-primary">
+                        <p class="value" aria-label=t("energy.total")>{metric_value(&amount)}</p>
+                        {show_feature_label.then(|| view! { <span class="feature-caption">{t("energy.total")}</span> })}
+                    </div>
+                </div>
             })}
             {row_view}
             {move || sum.filter(|(_, large)| !*large).and_then(|(amount, _)| amount.get()).map(|amount| view! {
