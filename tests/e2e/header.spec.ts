@@ -435,12 +435,11 @@ async function expectHeaderPanelFits (panel: Locator, view: string): Promise<voi
   }), { message: view }).toEqual([])
 }
 
-test('F27 double text size keeps the named menu beside the full brand and the status beside the account', async ({ page }) => {
-  // Both installation states repeat the viewport, panel, and language checks.
-  test.setTimeout(240_000)
-  await loggedIn(page, 'live')
-  const header = page.locator('header.top')
-  for (const state of ['ok', 'error']) {
+for (const state of ['ok', 'error']) {
+  test(`F27 double text size keeps the named menu beside the full brand and the status beside the account (${state})`, async ({ page }) => {
+    test.setTimeout(240_000)
+    await loggedIn(page, 'live')
+    const header = page.locator('header.top')
     if (state === 'error') {
       await fake('values', 'POST', { unit: 'controller', id: 1004, value: true })
       await page.reload()
@@ -523,5 +522,5 @@ test('F27 double text size keeps the named menu beside the full brand and the st
         await page.keyboard.press('Escape')
       }
     }
-  }
-})
+  })
+}

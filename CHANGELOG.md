@@ -1,3 +1,7 @@
+- 2026-12-13 **1.0.26**
+    - Check the header at double text size in a separate browser case for each installation status.
+    - Supply recorded energy when checking dashboard card controls at double text size.
+
 - 2026-12-12 **1.0.25**
     - Measure live reading cards together after each viewport change in the dashboard browser test.
     - Leave more time for stack startup in each native browser CI job.

@@ -617,12 +617,7 @@ test('F28 a chart can be renamed, dragged next to another chart and moved back b
   }
 })
 
-test('F28 cards can be moved, removed and restored, and added readings and charts survive a reload', async ({ page }) => {
-  await activateGrid()
-  await fake('values', 'POST', { unit: '1/1', id: 1002, value: 32 })
-  await useHttpReadings(page)
-  await loggedIn(page, 'postgres')
-  await resetView(page, 'postgres')
+async function provideRecordedEnergy (page: Page): Promise<void> {
   const root = base('postgres')
   const until = Math.floor(Date.now() / 1000)
   const response = await page.request.get(`${root}/api/energy/report?since=${until - 86_400}&until=${until}&step=hour`)
@@ -638,6 +633,15 @@ test('F28 cards can be moved, removed and restored, and added readings and chart
     row.covered += covered
   }
   await page.route(url => url.pathname === '/api/energy/report' && url.searchParams.has('since'), route => route.fulfill({ json: answer }))
+}
+
+test('F28 cards can be moved, removed and restored, and added readings and charts survive a reload', async ({ page }) => {
+  await activateGrid()
+  await fake('values', 'POST', { unit: '1/1', id: 1002, value: 32 })
+  await useHttpReadings(page)
+  await loggedIn(page, 'postgres')
+  await resetView(page, 'postgres')
+  await provideRecordedEnergy(page)
   try {
     await page.reload()
     await boardDrawn(page, STANDARD.length)
@@ -2076,16 +2080,19 @@ test('F32 readings stay compact and chart legends and handles stay inside their 
 
 test('F32 charts, energy and settings fit a 320 px screen at double text size', async ({ page, browser }) => {
   await page.setViewportSize({ width: 320, height: 800 })
+  await useHttpReadings(page)
   await loggedIn(page, 'postgres')
+  await provideRecordedEnergy(page)
+  const cardControls = card(page, 'cost').locator('.card-heading > :is(.help, [data-chart-menu], [data-chart-grip])')
   for (const { path, ready } of WIDE_PAGES.filter(({ path }) => ['/', '/settings', '/energy'].includes(path))) {
     await page.goto(`${base('postgres')}${path}`)
     await ready(page)
     await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
+    if (path === '/') await expect(cardControls).toHaveCount(2, { timeout: 60_000 })
     const widths = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.clientWidth])
     expect(widths[0], path).toBe(widths[1])
     if (path === '/') {
-      const header = page.locator('.slot[data-card="cost"] > .card-heading')
-      const targets = await header.locator(':scope > :is(.help, [data-chart-menu], [data-chart-grip])').evaluateAll(controls =>
+      const targets = await cardControls.evaluateAll(controls =>
         controls.map(control => { const { left, right, width } = control.getBoundingClientRect(); return { left, right, width } }))
       expect(targets).toHaveLength(2)
       for (const [index, target] of targets.entries()) {
