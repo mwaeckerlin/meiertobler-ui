@@ -75,7 +75,7 @@ if (mode === 'plan') {
   const rebuild = readJson(path.join(out, 'rebuild.json'))
   if (rebuild.publish.length !== 1) throw new Error('this pipeline requires one application image; extend its bundle before adding another')
   const inventory = JSON.parse(command('node', ['tests/run.mjs', '--inventory-json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 64 * 1024 * 1024 }))
-  const ranges = browserRanges(inventory, readJson(path.join(root, 'tests/ci/durations.json')).seconds)
+  const ranges = browserRanges(inventory, readJson(path.join(root, 'tests/ci/durations.json')).seconds, 420)
   save(planFile, { ...rebuild, source: sourceFingerprint(root), inventory, ranges })
   emit('build', String(rebuild.build))
   emit('browser', JSON.stringify(browserMatrix(ranges)))

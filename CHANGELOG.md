@@ -1,3 +1,7 @@
+- 2026-12-12 **1.0.25**
+    - Measure live reading cards together after each viewport change in the dashboard browser test.
+    - Leave more time for stack startup in each native browser CI job.
+
 - 2026-12-12 **1.0.24**
     - Supply recorded energy in the dashboard reorder test independently of when the test recorder starts.
     - Measure both charts after their responsive drawing sizes settle in the plot alignment test.

@@ -684,25 +684,32 @@ test('current measurement rows align values and give status and numbers the same
   await expect(card(page, 'outdoor').locator('.temperature-range')).toContainText(/[-−]17[.,]2/)
   for (const width of [320, 1170, 1720]) {
     await page.setViewportSize({ width, height: 900 })
-    const sizes = await Promise.all(figures.map(figure => figure.evaluate(el => {
-      const number = el.querySelector('.metric-number')!
-      const unit = el.querySelector('.metric-unit')!
-      return [parseFloat(getComputedStyle(number).fontSize), parseFloat(getComputedStyle(unit).fontSize)]
-    })))
-    expect(Math.max(...sizes.flat()) - Math.min(...sizes.flat())).toBeLessThan(.25)
-    for (const [index, figure] of figures.entries()) {
-      const offset = await figure.evaluate(el => {
-        const parent = el.closest('.reading-feature')!
+    const measurements = await page.evaluate(async keys => {
+      await document.fonts.ready
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+      return keys.map(key => {
+        const el = document.querySelector(`section.board .slot[data-card="${key}"] .reading-primary > .value`)
+        const parent = el?.closest('.reading-feature')
+        const quantity = el?.querySelector('.metric-quantity')
+        const number = quantity?.querySelector('.metric-number')
+        const unit = quantity?.querySelector('.metric-unit')
+        if (!el?.isConnected || !parent || !quantity || !number || !unit) {
+          throw new Error(`Reading unavailable for ${key}`)
+        }
+        const sizes = [number, unit].map(part => parseFloat(getComputedStyle(part).fontSize))
         const area = parent.getBoundingClientRect()
         const value = el.getBoundingClientRect()
-        const current = el.querySelector('.metric-quantity')!.getBoundingClientRect()
+        const current = quantity.getBoundingClientRect()
+        if (!sizes.every(size => Number.isFinite(size) && size > 0) || current.width <= 0 || current.height <= 0) {
+          throw new Error(`Reading has no rendered dimensions for ${key}`)
+        }
         const range = parent.querySelector(':scope > .temperature-range')?.getBoundingClientRect()
         const stacked = range && range.top >= value.bottom - 1
         const gap = parseFloat(getComputedStyle(parent).columnGap)
         const right = range && !stacked ? range.left - gap : area.right
         const featureTop = range ? Math.min(value.top, range.top) : value.top
         const featureBottom = range ? Math.max(value.bottom, range.bottom) : value.bottom
-        return {
+        const offset = {
           x: Math.abs(current.left + current.right - area.left - right) / 2,
           y: Math.abs(featureTop + featureBottom - area.top - area.bottom) / 2,
           within: current.left >= area.left - 1 && current.right <= right + 1,
@@ -714,13 +721,18 @@ test('current measurement rows align values and give status and numbers the same
           valueWidth: current.width,
           availableWidth: right - area.left
         }
+        return { key, sizes, offset }
       })
-      const cardAtWidth = `${figureKeys[index]} at ${width} px`
+    }, figureKeys)
+    const sizes = measurements.flatMap(measurement => measurement.sizes)
+    expect(Math.max(...sizes) - Math.min(...sizes), `featured font sizes at ${width} px`).toBeLessThan(.25)
+    for (const { key, offset } of measurements) {
+      const cardAtWidth = `${key} at ${width} px`
       expect(offset.x, cardAtWidth).toBeLessThanOrEqual(2)
       expect(offset.y, cardAtWidth).toBeLessThanOrEqual(2)
       expect(offset.within, `${cardAtWidth}, ${offset.valueWidth} px in ${offset.availableWidth} px`).toBe(true)
       expect(offset.rangeWithin, cardAtWidth).toBe(true)
-      if (figureKeys[index] === 'outdoor') {
+      if (key === 'outdoor') {
         expect(offset.hasRange, cardAtWidth).toBe(true)
         expect(offset.yAlignment, cardAtWidth).toBeLessThanOrEqual(2)
         if (width === 1720 || offset.fitsTogether) expect(offset.stacked, cardAtWidth).toBe(false)
