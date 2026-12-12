@@ -1,3 +1,7 @@
+- 2026-12-12 **1.0.24**
+    - Supply recorded energy in the dashboard reorder test independently of when the test recorder starts.
+    - Measure both charts after their responsive drawing sizes settle in the plot alignment test.
+
 - 2026-12-12 **1.0.23**
     - Make the chart and recorder browser checks independent of earlier test settings and live refresh timing.
 

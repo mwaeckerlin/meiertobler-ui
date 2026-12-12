@@ -29,17 +29,31 @@ test('F7 one chart compares house and pool readings and states with a selectable
     await expect(temperaturePlot.locator('.axis-label').last()).toContainText(/Aussentemperatur.*°C/)
     const counter = card(page, 'chart:cycles:1007/1')
     const counterPlot = counter.locator('svg.plot')
-    await expect(counterPlot.locator('.plot-ground')).toHaveCount(1)
-    const geometry = (plot: Locator, heading: string) => plot.evaluate((svg, selector) => {
-      const drawing = svg.getBoundingClientRect()
-      const ground = svg.querySelector('.plot-ground')!.getBoundingClientRect()
-      const label = svg.querySelector(selector)!.getBoundingClientRect()
-      const legend = svg.closest('figure')!.querySelector('.chart-ends')!.getBoundingClientRect()
-      return [ground.top - drawing.top, ground.height, legend.top - drawing.top, label.left - drawing.left]
-    }, heading)
-    const withTitle = await geometry(temperaturePlot, '.axis-label')
-    const withoutTitle = await geometry(counterPlot, '.tick.unit')
-    withTitle.forEach((coordinate, i) => expect(Math.abs(coordinate - withoutTitle[i])).toBeLessThan(1))
+    await expect(counterPlot.locator('.plot-ground')).toBeVisible()
+    await expect.poll(() => page.evaluate(() => {
+      const fontScale = parseFloat(getComputedStyle(document.documentElement).fontSize) / 16
+      const geometry = (key: string, captionSelector: string) => {
+        const svg = document.querySelector<SVGSVGElement>(`section.board .slot[data-card="${key}"] svg.plot`)
+        if (!svg) return null
+        const drawing = svg.getBoundingClientRect()
+        // A chart starts at its default viewBox width before measuring its own card.
+        if (Math.abs(drawing.width - svg.viewBox.baseVal.width * fontScale) > 1) return null
+        const ground = svg.querySelector('.plot-ground')?.getBoundingClientRect()
+        const caption = svg.querySelector(captionSelector)?.getBoundingClientRect()
+        const legend = svg.closest('figure')?.querySelector('.chart-ends')?.getBoundingClientRect()
+        if (!ground?.height || !caption?.height || !legend?.height) return null
+        return { plotTop: ground.top - drawing.top, plotHeight: ground.height, legendTop: legend.top - drawing.top, captionLeft: caption.left - drawing.left }
+      }
+      const scatter = geometry('chart:curve:comparison', '.axis-label')
+      const bars = geometry('chart:cycles:1007/1', '.tick.unit')
+      if (!scatter || !bars) return ['Both charts must have responsive geometry']
+      const differences = []
+      for (const coordinate of ['plotTop', 'plotHeight', 'legendTop', 'captionLeft'] as const) {
+        const difference = Math.abs(scatter[coordinate] - bars[coordinate])
+        if (difference >= 1) differences.push(`${coordinate} differs by ${difference}px`)
+      }
+      return differences
+    })).toEqual([])
 
     const edit = async () => {
       await openChartMenu(comparison)

@@ -251,7 +251,7 @@ checksum = "bbbad30e4b4c14a39e3cc8aed085a12a327257c316619c93581e017bc52be591"
 
 [[package]]
 name = "catalogue"
-version = "1.0.23"
+version = "1.0.24"
 dependencies = [
  "serde",
  "serde_json",
@@ -710,7 +710,7 @@ dependencies = [
 
 [[package]]
 name = "frontend"
-version = "1.0.23"
+version = "1.0.24"
 dependencies = [
  "catalogue",
  "futures-util",
@@ -1139,7 +1139,7 @@ dependencies = [
 
 [[package]]
 name = "i18n"
-version = "1.0.23"
+version = "1.0.24"
 dependencies = [
  "catalogue",
  "serde_json",
@@ -1599,7 +1599,7 @@ dependencies = [
 
 [[package]]
 name = "meiertobler-ui"
-version = "1.0.23"
+version = "1.0.24"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2687,7 +2687,7 @@ dependencies = [
 
 [[package]]
 name = "smartguard-fake"
-version = "1.0.23"
+version = "1.0.24"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3384,7 +3384,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "ui-kit"
-version = "1.0.23"
+version = "1.0.24"
 dependencies = [
  "catalogue",
  "js-sys",
