@@ -443,12 +443,16 @@ test('F28 F30 a series switch the service fails to store stays in effect, the li
   await boardDrawn(page)
   const chart = lineChart(page, 'Aussen und Wärmepumpe')
   await expect(chart.locator('path.series[data-series="1007/1/1008"]')).toHaveCount(1, { timeout: 60_000 })
+  const seriesSwitch = chart.locator('.series-list label.series-row[data-series="1007/1/1008"] input[role="switch"]')
   let failing = true
   await page.route('**/api/view', async (route) => {
     if (failing && route.request().method() === 'POST') await route.fulfill(FAILED)
     else await route.continue()
   })
-  await inSeries(chart, async (list) => { await list.locator('label.series-row[data-series="1007/1/1008"] input[role="switch"]').uncheck({ timeout: 2000 }) })
+  await openChartMenu(chart)
+  await expect(seriesSwitch).toBeChecked()
+  await seriesSwitch.press('Space', { timeout: 15_000 })
+  await expect(seriesSwitch).not.toBeChecked()
   await expect(chart.locator('path.series[data-series="1007/1/1008"]')).toHaveCount(0)
   const note = viewNote(page)
   await expect(note).toHaveText(/^Deine Ansicht ist nicht gespeichert\. Sie gilt bis zum Abmelden\. Grund: .+Erneut versuchen$/)
@@ -459,7 +463,9 @@ test('F28 F30 a series switch the service fails to store stays in effect, the li
   await expect.poll(async () => (await storedView(page, 'postgres')).layout?.series_off).toEqual({ 'chart:outdoor': ['1007/1/1008'] })
   await expect(chart.locator('path.series[data-series="1007/1/1008"]')).toHaveCount(0)
   // the page still answers: the series switches on again and that is stored
-  await inSeries(chart, async (list) => { await list.locator('label.series-row[data-series="1007/1/1008"] input[role="switch"]').check({ timeout: 2000 }) })
+  await openChartMenu(chart)
+  await seriesSwitch.press('Space', { timeout: 15_000 })
+  await expect(seriesSwitch).toBeChecked()
   await expect(chart.locator('path.series[data-series="1007/1/1008"]')).toHaveCount(1)
   await expect.poll(async () => (await storedView(page, 'postgres')).layout?.series_off ?? {}).toEqual({})
   expect(errors, 'the page throws no error').toEqual([])

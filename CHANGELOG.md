@@ -1,3 +1,6 @@
+- 2026-12-12 **1.0.23**
+    - Make the chart and recorder browser checks independent of earlier test settings and live refresh timing.
+
 - 2026-12-12 **1.0.22**
     - Keep large dashboard values within their column beside the maximum and minimum on narrow screens.
     - Update CI browser timings from the full local runs so jobs group cases by their recorded durations.

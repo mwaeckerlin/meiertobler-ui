@@ -15,6 +15,17 @@ test('F35 the selected current tariff supplies sourced guidance in four language
   await useHttpReadings(page)
   await loggedIn(page, 'postgres')
   const root = base('postgres')
+  const openControllerHelp = async (id: number) => {
+    const row = page.locator(`tr[data-datapoint="${id}"]`)
+    await expect(row.locator('.reading'), `datapoint ${id} has loaded`).toHaveAttribute('data-state', /^(ok|warning)$/)
+    const button = row.locator('button.help')
+    await button.click()
+    await expect(button, `help for datapoint ${id} is open`).toHaveAttribute('aria-expanded', 'true')
+    const panel = row.locator('.popover:not([hidden])')
+    await expect(panel).toBeVisible()
+    return panel
+  }
+
   const headers = { 'x-csrf-token': await csrf(page, root) }
   const answer = await (await page.request.get(`${root}/api/energy/settings`)).json()
   const originalSettings = answer.settings
@@ -56,8 +67,8 @@ test('F35 the selected current tariff supplies sourced guidance in four language
       await page.keyboard.press('Escape')
       await page.goto(`${root}/controller`)
       for (const id of [2052, 2053]) {
-        await page.locator(`tr[data-datapoint="${id}"] button.help`).click()
-        await expect(page.locator('.popover:not([hidden]) .help-facts')).toContainText(notice)
+        const help = await openControllerHelp(id)
+        await expect(help.locator('.help-facts'), `${language} guidance for datapoint ${id}`).toContainText(notice)
         await page.keyboard.press('Escape')
       }
       await expect(page.locator('tr[data-datapoint="2053"] .reading')).toHaveAttribute('data-state', 'ok')
@@ -101,8 +112,8 @@ test('F35 the selected current tariff supplies sourced guidance in four language
     await expect(page.locator('header.top .status-area button.command').first()).toBeVisible()
     await page.keyboard.press('Escape')
     await page.goto(`${root}/controller`)
-    await page.locator('tr[data-datapoint="2053"] button.help').click()
-    await expect(page.locator('.popover:not([hidden])')).not.toContainText('Netzbetreiber laut gewähltem Tarif: Stadtwerk Winterthur.')
+    const help = await openControllerHelp(2053)
+    await expect(help).not.toContainText('Netzbetreiber laut gewähltem Tarif: Stadtwerk Winterthur.')
   } finally {
     releaseOld()
     await page.unrouteAll({ behavior: 'wait' })

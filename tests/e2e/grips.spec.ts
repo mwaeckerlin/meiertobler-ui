@@ -18,6 +18,8 @@ async function lastSavedChart (page: Page): Promise<string | undefined> {
 
 async function holdRecordedHistory (page: Page) {
   await expect(card(page, 'chart:outdoor').locator('path.series[d*="L"]').first()).toBeAttached({ timeout: 60_000 })
+  // Stop the previous overview's polling before holding any request for the new page.
+  await page.goto('about:blank')
   let release!: () => void
   let received!: () => void
   const gate = new Promise<void>(ready => { release = ready })
@@ -173,7 +175,7 @@ test('F28 arriving chart histories preserve the hovered last row until a long dr
   await page.setViewportSize({ width: 390, height: 850 })
   const { waiting, release } = await holdRecordedHistory(page)
   try {
-    await page.reload()
+    await page.goto(base('postgres'))
     await waiting
     const source = card(page, 'chart:outdoor')
     const last = card(page, 'chart:timeline')
@@ -214,6 +216,7 @@ test('F28 arriving chart histories preserve the hovered last row until a long dr
       const at = (await last.boundingBox())!
       const headerHeight = (await toolbar.boundingBox())!.height
       const before = await viewport()
+      await expect(source.locator('path.series[d*="L"]')).toHaveCount(0)
       release()
       await expect(source.locator('path.series[d*="L"]').first()).toBeAttached()
       await paintDrag()
@@ -234,7 +237,7 @@ test('F28 a grip under the pointer remains pressable as the first chart history 
   await page.setViewportSize({ width: 1280, height: 800 })
   const { waiting, release } = await holdRecordedHistory(page)
   try {
-    await page.reload()
+    await page.goto(base('postgres'))
     await waiting
     const tile = card(page, 'chart:timeline')
     const grip = tile.locator('[data-chart-grip]')
@@ -242,6 +245,7 @@ test('F28 a grip under the pointer remains pressable as the first chart history 
     const point = await centre(grip)
     const hit = () => grip.evaluate((element, { x, y }) => element.contains(document.elementFromPoint(x, y)), point)
     expect(await hit()).toBe(true)
+    await expect(card(page, 'chart:outdoor').locator('path.series[d*="L"]')).toHaveCount(0)
     release()
     await expect(card(page, 'chart:outdoor').locator('path.series[d*="L"]').first()).toBeAttached()
     expect(await hit()).toBe(true)

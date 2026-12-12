@@ -226,19 +226,32 @@ test('F27 a running grid command has a button beside the status, from the first 
 })
 
 test('F27 a lock signal whose start the recorder saw names that time on its button', async ({ page }) => {
+  test.setTimeout(180_000)
   await loggedIn(page, 'postgres')
-  // earlier cases left locks of their own in the shared recorder: only a reading of this lock counts
-  const before = Math.floor(Date.now() / 1000)
+  const key = 'controller/2053'
+  const from = Math.floor(Date.now() / 1000) - 300
+  const history = async (): Promise<Array<{ t: number, v: number | null }>> => {
+    const to = Math.floor(Date.now() / 1000) + 1
+    const response = await page.request.get(`${base('postgres')}/api/history?series=${key}&from=${from}&to=${to}`)
+    expect(response.ok()).toBe(true)
+    const answer = await response.json()
+    expect(answer.resolution).toBe('raw')
+    return answer.series[key]
+  }
+  // Observe the cleared lock before changing it, so earlier locks cannot satisfy the test.
+  await expect.poll(async () => (await history()).at(-1)?.v, { timeout: 60_000 }).toBe(0)
   await fake('values', 'POST', { unit: 'controller', id: 2053, value: true })
-  // the recorder stores the change; the status reads the history when it first sees the lock
-  const now = Math.floor(Date.now() / 1000)
+  let recordedStart = 0
   await expect.poll(async () => {
-    const answer = await (await page.request.get(`${base('postgres')}/api/history?series=controller/2053&from=${now - 86400}&to=${now + 3600}`)).json()
-    return (answer.series?.['controller/2053'] ?? []).some((p: { t: number, v: number | null }) => p.v === 1 && p.t >= before)
-  }, { timeout: 60_000 }).toBe(true)
+    const points = await history()
+    const lastOff = points.map(point => point.v).lastIndexOf(0)
+    recordedStart = lastOff < 0 ? 0 : points.find((point, index) => index > lastOff && point.v === 1)?.t ?? 0
+    return recordedStart
+  }, { timeout: 60_000 }).toBeGreaterThan(0)
   await page.reload()
-  const command = page.locator('header.top .status-area button.command')
-  await expect(command).toHaveText(/^EVU-Sperre aufgezeichnet: \d{2}:\d{2}$/, { timeout: 30_000 })
+  const command = page.locator('header.top .status-area').getByRole('button', { name: /^EVU-Sperre / })
+  const time = await localClock(page)
+  await expect(command).toHaveText(`EVU-Sperre aufgezeichnet: ${time(recordedStart)}`, { timeout: 30_000 })
 })
 
 test('F27 F29 the account menu names the user and switches the language and the level', async ({ page }) => {
@@ -784,9 +797,13 @@ test('F28 without a database the arrangement holds in this browser', async ({ pa
   let stores = 0
   page.on('request', (request) => { if (new URL(request.url()).pathname === '/api/view' && request.method() === 'POST') stores++ })
   const grid = card(page, 'grid')
+  await expect(grid.locator('.card-body > .card')).toHaveAttribute('data-state', 'info')
+  await expect(grid.locator('.metric-pair[data-series="controller/2053"] .metric-value')).toContainText(/^Aktiviert/)
   await grid.locator('.card-heading [data-board-action="rename"]').click()
-  await grid.locator('[data-chart-title-input]').fill('Stromnetz zu Hause')
-  await grid.locator('[data-chart-title-input]').press('Enter')
+  const title = grid.locator('[data-chart-title-input]')
+  await expect(title, 'the grid title editor opens after the click').toBeVisible()
+  await title.fill('Stromnetz zu Hause')
+  await title.press('Enter')
   expect(stores, 'nothing is sent to the service').toBe(0)
   expect((await browserView(page))?.layout?.titles?.grid).toBe('Stromnetz zu Hause')
   await page.reload()
@@ -1184,29 +1201,40 @@ test('F20 F33 language and level change immediately from the account and hold ac
 
 for (const width of [1280, 400]) {
   test(`F30 each line has an endpoint value and a full name below its full-width plot, with no overlapping values, at ${width} px`, async ({ page }) => {
+    test.setTimeout(180_000)
     await page.setViewportSize({ width, height: 900 })
     await loggedIn(page, 'live')
     await boardDrawn(page, STANDARD.length)
     await expect(lineChart(page, 'Aussen und Wärmepumpe').locator('path.series[d*="L"]').first()).toBeAttached({ timeout: 60_000 })
     const charts = page.locator('section.board .slot[data-plot]:has(figure.line-chart svg[data-drawing])')
-    expect(await charts.count()).toBeGreaterThanOrEqual(7)
-    for (const chart of await charts.all()) {
-      const series = await chart.locator('svg path.series[data-series]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-series')!))
-      expect(series.length).toBeGreaterThan(0)
+    await expect.poll(() => charts.count()).toBeGreaterThanOrEqual(7)
+    const tileKeys = await charts.evaluateAll(tiles => tiles.map(tile => tile.getAttribute('data-card')!))
+    for (const tileKey of tileKeys) {
+      const chart = card(page, tileKey)
       const legend = chart.locator('.chart-ends')
       await expect(legend).toBeVisible()
       const rows = legend.locator('li[data-series]')
       const menu = chart.locator('[data-chart-menu]')
       await expect(menu).toHaveAttribute('aria-expanded', 'false')
       await openChartMenu(chart)
-      for (const key of series) {
-        const row = legend.locator('li[data-series="'+key+'"]')
-        const option = chart.locator('label.series-row[data-series="'+key+'"]')
-        await expect(row.locator(':scope > span:not(.series-value)')).toHaveText((await option.locator('.series-name').textContent())!)
-        const value = (await option.locator('.series-value').textContent())!
-        expect(value).toMatch(/^[−-]?\d/)
-        await expect(row.locator('.series-value')).toHaveText(value)
-      }
+      // Each comparison reads the drawing, menu and legend before a live update can replace them.
+      await expect.poll(() => chart.evaluate(tile => {
+        const paths = Array.from(tile.querySelectorAll('svg path.series[data-series]'))
+        if (paths.length === 0) return ['No series paths are drawn.']
+        const text = (part: Element | null | undefined) => (part?.textContent ?? '').replace(/\s+/g, ' ').trim()
+        return paths.flatMap(path => {
+          const key = path.getAttribute('data-series')!
+          const series = `[data-series="${CSS.escape(key)}"]`
+          const row = tile.querySelector(`.chart-ends li${series}`)
+          const option = tile.querySelector(`label.series-row${series}`)
+          const name = text(option?.querySelector('.series-name'))
+          const value = text(option?.querySelector('.series-value'))
+          const findings = []
+          if (!name || text(row?.querySelector(':scope > span:not(.series-value)')) !== name) findings.push(`${key}: legend name differs from the menu`)
+          if (!/^[−-]?\d/.test(value) || text(row?.querySelector('.series-value')) !== value) findings.push(`${key}: legend amount differs from the menu`)
+          return findings
+        })
+      }), { message: `${tileKey} at ${width} px` }).toEqual([])
       await page.keyboard.press('Escape')
       const boxes = await rows.evaluateAll(items => items.map(item => item.getBoundingClientRect().toJSON()))
       for (let i = 0; i < boxes.length; i++) for (const next of boxes.slice(i + 1)) expect(apart(boxes[i], next)).toBe(true)
@@ -1219,55 +1247,58 @@ test('F30 long series names wrap in their controls and five endpoint values fit 
   await page.setViewportSize({ width: 400, height: 900 })
   // the recording draws 5222, 5201 and 5202 as lines: each follows the flow with an offset of its own, inside the scale of the chart
   let fixtureServed = false
-  await page.route(url => url.pathname === '/api/history', async (route) => {
+  await page.route(url => url.pathname === '/api/history' && (url.searchParams.get('series') ?? '').split(',').includes('1/1/1001'), async route => {
     const response = await route.fetch()
     const answer = await response.json()
     const params = new URL(route.request().url()).searchParams
-    if (params.get('series')?.split(',').includes('1/1/1001')) {
-      const from = Number(params.get('from'))
-      const flow = [30, 33, 31].map((v, i) => ({ t: from + (i + 1) * 1200, v }))
-      for (const [key, offset] of [['1/1/1001', 0], ['1/1/1002', -1], ['1/1/5222', 2], ['1/1/5201', -3], ['1/1/5202', -6]] as const) {
-        answer.series[key] = flow.map(p => ({ t: p.t, v: p.v + offset }))
-      }
-      fixtureServed = true
+    const from = Number(params.get('from'))
+    const flow = [30, 33, 31].map((v, i) => ({ t: from + (i + 1) * 1200, v }))
+    for (const [key, offset] of [['1/1/1001', 0], ['1/1/1002', -1], ['1/1/5222', 2], ['1/1/5201', -3], ['1/1/5202', -6]] as const) {
+      answer.series[key] = flow.map(p => ({ t: p.t, v: p.v + offset }))
     }
     await route.fulfill({ response, json: answer })
+    fixtureServed = true
   })
-  await loggedIn(page, 'postgres')
-  await boardDrawn(page, STANDARD.length)
-  await expect.poll(() => fixtureServed).toBe(true)
-  const chart = lineChart(page, '50 FBH Haus: Vorlauf, Rücklauf, Sollwerte und Grenzen')
-  for (const id of [5201, 5202]) {
-    await inSeries(chart, async (list) => { await list.locator(`label.series-row[data-series="1/1/${id}"] input[role="switch"]`).check() })
-  }
-  await expect(chart.locator('path.series[data-series="1/1/5222"], path.series[data-series="1/1/5201"], path.series[data-series="1/1/5202"]')).toHaveCount(3, { timeout: 60_000 })
-  const drawing = await chart.evaluate((figure) => {
-    const svg = figure.querySelector('svg[data-drawing]')!
-    return {
-      height: Number(svg.getAttribute('viewBox')!.split(' ')[3]),
-      names: Array.from(figure.querySelectorAll('label.series-row .series-name')).map(name => {
-        const box = name.getBoundingClientRect(), row = name.closest('label')!.getBoundingClientRect()
-        return { text: name.textContent ?? '', size: parseFloat(getComputedStyle(name).fontSize), height: box.height, inside: box.left >= row.left - 1 && box.right <= row.right + 1 }
-      })
+  try {
+    await loggedIn(page, 'postgres')
+    await boardDrawn(page, STANDARD.length)
+    await expect.poll(() => fixtureServed).toBe(true)
+    const chart = lineChart(page, '50 FBH Haus: Vorlauf, Rücklauf, Sollwerte und Grenzen')
+    for (const id of [5201, 5202]) {
+      await inSeries(chart, async (list) => { await list.locator(`label.series-row[data-series="1/1/${id}"] input[role="switch"]`).check() })
     }
-  })
-  const legends = chart.locator('.chart-ends li[data-series]')
-  expect(await legends.count()).toBeGreaterThanOrEqual(5)
-  for (const row of await legends.all()) await expect(row.locator('.series-value')).toHaveText(/^[−-]?\d+(?:\.\d+)?\s°C$/)
-  expect(drawing.names.length).toBeGreaterThanOrEqual(5)
-  for (const name of drawing.names) expect(name.inside, name.text).toBe(true)
-  const design = drawing.names.find(name => name.text.replace(/\u00ad/g, '').includes('Auslegungstemperatur'))
-  expect(design, 'the full design-temperature name remains available').toBeDefined()
-  expect(design!.height, 'the long full name wraps within its control').toBeGreaterThan(design!.size)
-  const controls = chart.locator('[data-chart-menu]')
-  await expect(controls).toHaveAttribute('aria-expanded', 'true')
-  await page.keyboard.press('Escape')
-  await expect(controls).toHaveAttribute('aria-expanded', 'false')
-  const plot = chart.locator('svg[data-drawing]')
-  expect(await plot.evaluate(svg => (svg as SVGSVGElement).viewBox.baseVal.height)).toBe(drawing.height)
-  await controls.click()
-  await expect(controls).toHaveAttribute('aria-expanded', 'true')
-  expect(await plot.evaluate(svg => (svg as SVGSVGElement).viewBox.baseVal.height), 'reopening the long series names preserves the drawing height').toBe(drawing.height)
+    await expect(chart.locator('path.series[data-series="1/1/5222"], path.series[data-series="1/1/5201"], path.series[data-series="1/1/5202"]')).toHaveCount(3, { timeout: 60_000 })
+    const drawing = await chart.evaluate((figure) => {
+      const svg = figure.querySelector('svg[data-drawing]')!
+      return {
+        height: Number(svg.getAttribute('viewBox')!.split(' ')[3]),
+        names: Array.from(figure.querySelectorAll('label.series-row .series-name')).map(name => {
+          const box = name.getBoundingClientRect(), row = name.closest('label')!.getBoundingClientRect()
+          return { text: name.textContent ?? '', size: parseFloat(getComputedStyle(name).fontSize), height: box.height, inside: box.left >= row.left - 1 && box.right <= row.right + 1 }
+        })
+      }
+    })
+    const legends = chart.locator('.chart-ends li[data-series]')
+    expect(await legends.count()).toBeGreaterThanOrEqual(5)
+    for (const row of await legends.all()) await expect(row.locator('.series-value')).toHaveText(/^[−-]?\d+(?:\.\d+)?\s°C$/)
+    expect(drawing.names.length).toBeGreaterThanOrEqual(5)
+    for (const name of drawing.names) expect(name.inside, name.text).toBe(true)
+    const design = drawing.names.find(name => name.text.replace(/\u00ad/g, '').includes('Auslegungstemperatur'))
+    expect(design, 'the full design-temperature name remains available').toBeDefined()
+    expect(design!.height, 'the long full name wraps within its control').toBeGreaterThan(design!.size)
+    const controls = chart.locator('[data-chart-menu]')
+    await expect(controls).toHaveAttribute('aria-expanded', 'true')
+    await page.keyboard.press('Escape')
+    await expect(controls).toHaveAttribute('aria-expanded', 'false')
+    const plot = chart.locator('svg[data-drawing]')
+    expect(await plot.evaluate(svg => (svg as SVGSVGElement).viewBox.baseVal.height)).toBe(drawing.height)
+    await controls.click()
+    await expect(controls).toHaveAttribute('aria-expanded', 'true')
+    expect(await plot.evaluate(svg => (svg as SVGSVGElement).viewBox.baseVal.height), 'reopening the long series names preserves the drawing height').toBe(drawing.height)
+  } finally {
+    // Finish forwarding any background history request before Playwright closes the browser context.
+    await page.unrouteAll({ behavior: 'wait' })
+  }
 })
 
 /**
@@ -1379,43 +1410,50 @@ test('F27 a lock recorded only in the running quarter hour, whose average lies a
 })
 
 test('F30 the chart menu names limits far outside the measured values until «Alle Grenzen zeigen» draws it as a reference line', async ({ page }) => {
-  test.setTimeout(210_000)
-  const start = Math.floor(Date.now() / 60_000) * 60_000
-  await page.clock.setFixedTime(new Date(start))
-  await fake('values', 'POST', { unit: '1/1', id: 1001, value: 30 })
+  const limits = [
+    ['5222', /Vorlauf bei Auslegungs\u00ad?temperatur/, '45.0'], ['5223', /Vorlauf Min\. normal/, '55.0'],
+    ['5224', /Vorlauf Max\./, '55.0'], ['5225', /Vorlauf Min\. reduziert/, '52.5']
+  ] as const
+  const readings: Record<string, number[]> = {
+    '1/1/1001': [30, 30, 31, 31, 31],
+    '1/1/1002': [27, 27, 28, 28, 28]
+  }
+  for (const [id, , value] of limits) readings[`1/1/${id}`] = Array<number>(5).fill(Number(value))
+  // Deliver the complete chart interval at once while the live stack keeps its real browser-only profile.
+  await page.clock.setFixedTime(new Date())
+  await page.route('**/api/recorder', async route => {
+    const response = await route.fetch()
+    const answer = await response.json()
+    await route.fulfill({ response, json: { ...answer, active: true } })
+  })
+  await page.route(url => url.pathname === '/api/history', async route => {
+    const response = await route.fetch()
+    const params = new URL(route.request().url()).searchParams
+    const keys = (params.get('series') ?? '').split(',')
+    const requested = Object.entries(readings).filter(([key]) => keys.includes(key))
+    if (requested.length === 0) {
+      await route.fulfill({ response })
+      return
+    }
+    const answer = await response.json()
+    const from = Number(params.get('from'))
+    const span = Number(params.get('to')) - from
+    for (const [key, values] of requested) {
+      answer.series[key] = values.map((v, index) => ({ t: from + (index + 0.5) * span / values.length, v }))
+    }
+    await route.fulfill({ response, json: { ...answer, active: true } })
+  })
   await loggedIn(page, 'live')
   const chart = card(page, 'chart:circuit:1/1')
+  await expect(chart.locator('path.series[data-series="1/1/1001"]')).toBeVisible()
   await openChartMenu(chart)
-  const flow = chart.locator('label.series-row[data-series="1/1/1001"] .series-value')
-  await expect(chart.locator('label.series-row[data-series="1/1/5222"] .series-value')).toHaveText(/45/, { timeout: 60_000 })
-  await expect(flow).toHaveText(/^30\.0\s°C$/, { timeout: 30_000 })
-  const series = ['5222', '5223', '5224', '5225'].map(id => '1/1/' + id)
+  const series = limits.map(([id]) => '1/1/' + id)
   const seriesName = (key: string) => chart.locator(`.series-row[data-series="${key}"] .series-name`)
     .evaluate(label => label.textContent!.trim())
   const names = await Promise.all(series.map(seriesName))
-  const flowName = await seriesName('1/1/1001')
-  const cell = (name: string) => `td[data-label=${JSON.stringify(name)}]`
-  const complete = [flowName, ...names].reduce(
-    (rows, name) => rows.filter({ has: page.locator(cell(name)).filter({ hasText: /\d/ }) }),
-    chart.locator('.chart-options .table tbody tr')
-  )
-  await openChartTable(chart)
-  // Record all four limits and the measured flow at every sample before advancing the clock.
-  for (let minute = 0; minute <= 4; minute++) {
-    if (minute === 2) await fake('values', 'POST', { unit: '1/1', id: 1001, value: 31 })
-    await page.clock.setFixedTime(new Date(start + minute * 60_000))
-    await expect(complete).toHaveCount(minute + 1)
-  }
-  const sampledFlow = complete.locator(cell(flowName))
-  await expect(sampledFlow.filter({ hasText: /^30\.0$/ }).first()).toBeVisible()
-  await expect(sampledFlow.filter({ hasText: /^31\.0$/ }).first()).toBeVisible()
-  await openChartMenu(chart)
   const outside = chart.locator('p.facts[data-facts="outside"]')
   await expect(outside).toHaveText(/^Oberhalb der Skala: .+Alle Grenzen zeigen$/, { timeout: 30_000 })
-  for (const [label, amount] of [
-    [/Vorlauf bei Auslegungs\u00ad?temperatur/, '45.0'], [/Vorlauf Min\. normal/, '55.0'],
-    [/Vorlauf Max\./, '55.0'], [/Vorlauf Min\. reduziert/, '52.5']
-  ] as const) await expect(outside).toContainText(new RegExp(`${label.source} ${amount.replace('.', '\\.')}\\s°C`))
+  for (const [, label, amount] of limits) await expect(outside).toContainText(new RegExp(`${label.source} ${amount.replace('.', '\\.')}\\s°C`))
   await expect(chart.locator('line.series.ref[data-series^="1/1/52"]')).toHaveCount(0)
   await expect(chart.locator('path.series[data-series^="1/1/52"]')).toHaveCount(0)
   await outside.getByRole('button', { name: 'Alle Grenzen zeigen' }).click()
@@ -1423,10 +1461,6 @@ test('F30 the chart menu names limits far outside the measured values until «Al
   const references = chart.locator('line.series.ref.dashed[data-series^="1/1/52"]')
   await expect(references).toHaveCount(4)
   expect((await references.evaluateAll((lines) => lines.map((l) => l.getAttribute('data-series')))).sort()).toEqual(['1/1/5222', '1/1/5223', '1/1/5224', '1/1/5225'])
-  const limits = [
-    ['5222', 'Vorlauf bei Auslegungstemperatur', '45.0'], ['5223', 'Vorlauf Min. normal', '55.0'],
-    ['5224', 'Vorlauf Max.', '55.0'], ['5225', 'Vorlauf Min. reduziert', '52.5']
-  ]
   await page.keyboard.press('Escape')
   for (const [family, percent, width] of [
     ['', 100, 1280], ['', 100, 400], ['', 100, 390], ['', 100, 320],

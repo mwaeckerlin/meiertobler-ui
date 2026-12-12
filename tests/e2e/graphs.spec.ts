@@ -180,7 +180,11 @@ async function readableCharts (page: Page, minimum = 3): Promise<void> {
     expect(await page.locator('figure.chart svg[role="img"]').count()).toBeGreaterThanOrEqual(minimum)
     const findings = await page.locator('figure.chart svg[role="img"]').evaluateAll(plots => plots.flatMap(plot => {
       const svg = plot as SVGSVGElement
-      const scale = svg.getScreenCTM()?.a ?? 0
+      const toScreen = svg.getScreenCTM()
+      if (!toScreen) return ['The chart has no screen transform.']
+      const scale = toScreen.a
+      const toViewBox = toScreen.inverse()
+      const viewBox = svg.viewBox.baseVal
       const expected = parseFloat(getComputedStyle(document.documentElement).fontSize) * 0.875
       const frame = svg.closest('figure')!.getBoundingClientRect()
       const box = svg.getBoundingClientRect()
@@ -197,10 +201,13 @@ async function readableCharts (page: Page, minimum = 3): Promise<void> {
       }
       for (const text of Array.from(svg.querySelectorAll<SVGTextElement>('text:not(.tooltip-text)'))) {
         const size = parseFloat(getComputedStyle(text).fontSize) * scale
-        const textBox = text.getBBox()
+        // A scatter panel translates its labels before they reach the chart's viewBox.
+        const textBox = text.getBoundingClientRect()
+        const start = new DOMPoint(textBox.left, textBox.top).matrixTransform(toViewBox)
+        const end = new DOMPoint(textBox.right, textBox.bottom).matrixTransform(toViewBox)
         if (Math.abs(size - expected) > 0.5) errors.push(`${title}: ${text.textContent}: size ${size}, expected ${expected}`)
-        if (textBox.x < -1 || textBox.x + textBox.width > svg.viewBox.baseVal.width + 1) errors.push(`${title}: ${text.textContent}: outside viewBox`)
-        if (text.classList.contains('axis-label') && (textBox.y < -1 || textBox.y + textBox.height > svg.viewBox.baseVal.height + 1)) {
+        if (start.x < viewBox.x - 1 || end.x > viewBox.x + viewBox.width + 1) errors.push(`${title}: ${text.textContent}: outside viewBox`)
+        if (text.classList.contains('axis-label') && (start.y < viewBox.y - 1 || end.y > viewBox.y + viewBox.height + 1)) {
           errors.push(`${title}: ${text.textContent}: above or below viewBox`)
         }
       }
@@ -265,14 +272,13 @@ async function commonCharts (page: Page): Promise<void> {
   await expect(chart(page, 'Aussen und Wärmepumpe').locator('.chart-ends')).toBeVisible()
   // the crosshair names every line at the hovered time
   const svg = chart(page, 'Aussen und Wärmepumpe').locator('svg[role="img"]')
+  const drawing = chart(page, 'Aussen und Wärmepumpe').getByRole('slider')
   const readout = chart(page, 'Aussen und Wärmepumpe').locator('[data-chart-readout]')
-  // A recorder update can replace the SVG between resolving it and measuring it.
-  await expect(async () => {
-    const box = await svg.boundingBox({ timeout: 2000 })
-    if (!box) throw new Error('the chart has no box')
-    await svg.hover({ position: { x: box.width * 0.9, y: box.height / 2 }, timeout: 2000 })
-    await expect(readout).toBeVisible({ timeout: 2000 })
-  }).toPass({ timeout: 15_000 })
+  // The drawing keeps its interaction area when a recording update replaces its SVG.
+  await expect(drawing).toBeVisible()
+  const position = await drawing.evaluate(area => ({ x: area.clientWidth * 0.9, y: area.clientHeight / 2 }))
+  await drawing.hover({ position })
+  await expect(readout).toBeVisible()
   // the overview draws its charts anew in place with every new reading, which changes the path of
   // the line; the crosshair stays while the pointer stays
   const line = svg.locator('path.series').first()
@@ -354,6 +360,8 @@ for (const variant of ['postgres', 'mariadb', 'mysql'] as Variant[]) {
 test('F7 F30 the legend follows its chart; menu, data table and persistent switches work without changing card geometry', async ({ page }) => {
   await page.setViewportSize({ width: 1720, height: 1080 })
   await loggedIn(page, 'postgres')
+  await resetView(page, 'postgres')
+  await page.reload()
   const figure = chart(page, 'Aussen und Wärmepumpe')
   await hasLine(page, 'Aussen und Wärmepumpe')
   const menu = figure.locator('[data-chart-menu]'), plot = figure.locator('svg.plot')
@@ -363,6 +371,7 @@ test('F7 F30 the legend follows its chart; menu, data table and persistent switc
   const neighbour = card(page, 'chart:circuit:1/1').locator('figure')
   const name = await row.locator('.series-name').textContent()
   await expect(legend).toBeVisible()
+  await expect(neighbour.locator('svg.plot')).toBeVisible()
   await expect(menu).toHaveAttribute('aria-expanded', 'false')
   await expect(plot.locator('g.end-label, text.ref-label')).toHaveCount(0)
   const height = await neighbour.evaluate(el => el.getBoundingClientRect().height)
@@ -426,6 +435,8 @@ test('F30 the chart names every selected series and distinguishes a missing read
     await route.fulfill({ response, json: answer })
   })
   await loggedIn(page, 'postgres')
+  await resetView(page, 'postgres')
+  await page.reload()
   const figure = chart(page, 'Aussen und Wärmepumpe')
   const slider = figure.getByRole('slider')
   await expect(slider).toHaveAttribute('aria-valuemax', '3')
