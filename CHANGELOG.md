@@ -1,3 +1,29 @@
+- 2026-12-12 **1.0.21**
+    - Connect to a SmartGuard that requires HTTPS when its device address was entered with `http://`.
+    - Open SmartGuard directly through the identity provider on installations that use only OpenID Connect.
+    - Put Changes, Errors, System and Settings in the profile menu. Show an icon with each menu command.
+    - Edit energy and cost sources in the same card editor as other readings. Show hot-water costs in the default cost card when the report supplies them.
+    - Set the first selected reading above the table in large type on any reading card.
+    - Add the Energy consumption card, with the same displays as Energy costs. Select peak and off-peak energy and costs when a dual rate applies.
+    - Show the first selected value above the pie legend in large type when selected.
+    - Group the first value, sum and title options under «Grosser Wert» in reading and pie cards. Show the optional label below the large value.
+    - Choose time or the first selected series as the horizontal axis. Keep a visible track for each state series. Use the same colour for a state in every track and list each state once in the legend.
+    - Show one amount per energy or cost source in the chart data, hover labels and CSV. Fill gaps and future intervals automatically.
+    - Allocate measured heat-pump electricity by the interval readings, comparable recorded hours and the known consumers. Keep the measured total and original tariff, including in older recordings.
+    - Rename datapoints directly in reading cards, chart legends and installation tables. Use the saved name across the interface and clear the text to restore its default.
+    - Label the circuit operating mode status «Betriebsmodus» and its normal state «Normal» in German.
+    - Hide uninstalled sensors from the device tables. Open the diagnostic message for a reading from its warning or error dot.
+    - Give active and absent installation parts their own cards in System. Show «Nicht vorhanden» for parts the controller reports as absent.
+    - Align tariff labels and controls side by side when their field group is wide enough.
+    - Give the chart editor title more room at large text sizes.
+    - Align the plot height, legend and captions across line, scatter and bar charts. Give scatter plot labels enough room for precise values on narrow scales.
+    - Keep the navigation menu at its scroll position when the header recalculates its layout.
+    - Verify dashboard layout and drag-and-drop from a fresh installation.
+    - Verify that help closes with its button and with Escape.
+    - Use the same automatic title on a card and in its editor.
+    - Hide distributions without amounts and keep their settings and position.
+    - Include all selected amounts in the calculated sum, including an installation total selected together with individual consumers. Move only the chosen large value above the pie legend and retain every source in the data table.
+
 - 2026-12-10 **1.0.20**
     - Keep typed room, pool and hot water temperatures when the cost report refreshes. Sending stays disabled during a pending write. Invalid setpoints stay blocked, and unrelated report changes preserve keyboard focus.
     - Keep keyboard focus on the selected control when the date picker opens.

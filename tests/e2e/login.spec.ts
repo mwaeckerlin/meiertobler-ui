@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { test, expect, type Page } from '@playwright/test'
-import { accountMenu, base, chooseLanguage, fake, login, loggedIn, logout, password, reset, settled, username } from './stack'
+import { accountMenu, base, chooseLanguage, fake, login, loggedIn, logout, openPage, password, reset, settled, username } from './stack'
 
 test.beforeEach(async () => { await reset() })
 
@@ -75,7 +75,7 @@ test('F2 an idle session expires and the login says so', async ({ page }) => {
   // the status of the header would read again after its interval and meet the expiry before the click
   await holdTimers(page)
   await loggedIn(page, 'expiry')
-  await page.getByRole('navigation').getByRole('link', { name: 'System' }).click()
+  await openPage(page, 'System')
   await expect(page.locator('[data-field="serialNumber"]')).toHaveText('42424242')
   await expect(page.locator('table.units.enabled tbody tr').first()).toBeVisible()
   // The sessions live in memory, so the test cannot move a stored time; the variant sets SESSION_IDLE_TIMEOUT=3s. A request

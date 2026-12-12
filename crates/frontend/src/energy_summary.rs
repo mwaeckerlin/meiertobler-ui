@@ -1,12 +1,13 @@
 //! Consumption and costs over the entire selected period, with each shared amount counted once.
 
-use crate::energy::{consumer_label, slot};
+use crate::energy::{consumer_label, electricity_consumer};
 use crate::energy_history::history_link;
 use crate::format::{number, with_unit};
 use crate::state::t;
 use catalogue::energy::{Consumer, ConsumerCost, Report, ReportRow};
 use leptos::prelude::*;
-use ui_kit::pie_chart::{PieChart, PieSlice};
+use ui_kit::pie_chart::rounded_shares;
+use std::collections::{BTreeMap, BTreeSet};
 
 const FIELDS: [(&str, &str); 4] = [
     ("kwh", "energy.period_consumption"), ("kwh_share", "energy.period_share"),
@@ -41,30 +42,6 @@ impl PeriodAmount {
     }
 }
 
-/// Allocate whole percentage points to the displayed amounts by largest remainder.
-pub(super) fn shares(values: impl Iterator<Item = Option<f64>>) -> Vec<Option<f64>> {
-    let values: Vec<_> = values.collect();
-    let sum: f64 = values.iter().flatten().sum();
-    if sum.abs() <= 1e-9 { return vec![None; values.len()]; }
-    let mut points = vec![None; values.len()];
-    let mut remainder = Vec::new();
-    let mut used = 0.;
-    for (i, value) in values.into_iter().enumerate() {
-        if let Some(value) = value {
-            let exact = 100. * (value / sum);
-            let floor = exact.floor();
-            used += floor;
-            points[i] = Some(floor);
-            remainder.push((i, exact - floor));
-        }
-    }
-    remainder.sort_by(|a, b| b.1.total_cmp(&a.1));
-    for (i, _) in remainder.into_iter().take((100. - used).round() as usize) {
-        points[i] = points[i].map(|v| v + 1.);
-    }
-    points
-}
-
 fn quantity(value: f64, field: &str) -> String {
     match field {
         "kwh" => format!("{} kWh", number(value, 1)),
@@ -73,12 +50,12 @@ fn quantity(value: f64, field: &str) -> String {
     }
 }
 
-fn unresolved(report: &Report, consumer: Consumer, amount: &ConsumerCost) -> (bool, bool) {
+fn unresolved(rows: &[ReportRow], consumer: Consumer, amount: &ConsumerCost) -> (bool, bool) {
     if let Some(flags) = &amount.unresolved { return (flags.kwh, flags.chf) }
     // Older servers only supply the candidate bounds and the joint total of each report row.
     let mut energy = false;
     let mut money = false;
-    for row in &report.rows {
+    for row in rows {
         let Some(v) = row.consumers.get(consumer.code()) else { continue };
         let allocated: f64 = row.consumers.values().filter(|value| !value.modelled_rough).filter_map(|value| value.modelled_kwh).sum();
         let shared = row.shared_kwh > allocated + 1e-9;
@@ -96,7 +73,7 @@ fn cells(value: Period, shares: Period, partial: [bool; 2]) -> impl IntoView {
         let incomplete = reading.is_some() && if field.starts_with("kwh") { partial[0] } else { partial[1] };
         view! {
             <td class="num" data-field=field data-label=t(label) data-value=reading.map(|v| v.to_string())
-                data-state=reading.is_none().then_some("unassigned") data-partial=incomplete.then_some("true")>
+                data-state=reading.is_none().then_some("missing") data-partial=incomplete.then_some("true")>
                 <span class="energy-amount">
                     {match reading {
                         None => "—".into_any(),
@@ -113,21 +90,25 @@ pub(super) fn covered(row: &ReportRow) -> bool {
 }
 
 fn period_amounts(report: &Report) -> (Period, Vec<PeriodAmount>) {
-    let total = &report.total;
+    report_amounts(report, &report.total, &report.rows)
+}
+
+fn report_amounts(report: &Report, total: &ReportRow, rows: &[ReportRow]) -> (Period, Vec<PeriodAmount>) {
     let covered = covered(total);
     let whole = Period {
         kwh: covered.then_some(total.kwh + total.projected_kwh),
         chf: (report.tariffs && (covered || total.chf != 0.0 || total.projected_chf != 0.0)).then_some(total.chf + total.projected_chf),
     };
     let uncertain_use = total.has_unknown_pump_use(false) || total.has_unknown_pump_use(true);
-    let mut amounts: Vec<_> = report.consumers.iter().copied().filter(|c| !matches!(c, Consumer::Other | Consumer::Pool | Consumer::Heating | Consumer::Cooling)).filter_map(|c| {
+    let mut amounts: Vec<_> = report.consumers.iter().copied().filter(|c| electricity_consumer(*c)).filter_map(|c| {
         let actual = total.consumers.get(c.code())?;
         if matches!(c, Consumer::HeaterBuffer | Consumer::HeaterHotWater) && actual.hours.is_none() { return None; }
         let v = actual;
-        let (energy_open, money_open) = if c.circuit().is_some() { unresolved(report, c, v) } else { (false, false) };
+        let (energy_open, money_open) = if c.circuit().is_some() { unresolved(rows, c, v) } else { (false, false) };
         let unrated = report.heater_hours_without_power.contains_key(c.code());
         let partial_use = c.individual_pump_use() && uncertain_use;
-        let missing = partial_use && v.modelled_kwh.is_none() && report.allocation_missing(c);
+        let missing = partial_use && v.modelled_kwh.is_none() && v.kwh == 0.0 && v.projected_kwh == 0.0
+            && (report.row_allocation_missing(total, c, false) || report.row_allocation_missing(total, c, true));
         let amount = Period {
             kwh: (covered && !missing && !energy_open && !unrated).then_some(v.kwh + v.projected_kwh + v.modelled_kwh.unwrap_or_default()),
             chf: (report.tariffs && !money_open && !unrated && (covered && !missing || v.chf != 0.0 || v.projected_chf != 0.0 || v.modelled_chf.is_some())).then_some(v.chf + v.projected_chf + v.modelled_chf.unwrap_or_default()),
@@ -142,11 +123,83 @@ fn period_amounts(report: &Report) -> (Period, Vec<PeriodAmount>) {
     (whole, amounts)
 }
 
+/// Stable editor keys use report codes; names and units are supplied when rendering.
+fn amounts_by_key(whole: Period, parts: &[PeriodAmount]) -> BTreeMap<String, f64> {
+    let mut result = BTreeMap::new();
+    for (metric, money) in [("kwh", false), ("chf", true)] {
+        let Some(total) = whole.amount(money) else { continue };
+        result.insert(format!("report/{metric}/total"), total);
+        for part in parts {
+            if let Some(value) = part.amount.amount(money) {
+                result.insert(format!("report/{metric}/{}", part.code()), value);
+            }
+        }
+    }
+    result
+}
+
+fn tariff_key(key: &str) -> bool {
+    key.rsplit_once('/').is_some_and(|(_, code)| code.starts_with("tariff_"))
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct ReportReadings {
+    pub totals: BTreeMap<String, f64>,
+    pub partial: BTreeSet<String>,
+    /// Interval totals at their report timestamps. A missing reading breaks the curve.
+    pub intervals: Vec<(i64, BTreeMap<String, f64>)>,
+}
+
+impl ReportReadings {
+    pub fn from_report(report: &Report, start: i64, end: i64) -> Self {
+        let mut readings = Self::default();
+        for row in report.rows.iter().filter(|row| row.end > start && row.start < end) {
+            let (whole, amounts) = report_amounts(report, row, std::slice::from_ref(row));
+            let mut values = amounts_by_key(whole, &amounts);
+            let bands = &row.tariff_breakdown;
+            for (code, band) in [("tariff_high", &bands.high), ("tariff_low", &bands.low), ("tariff_flat", &bands.flat)] {
+                for (metric, recorded, projected) in [
+                    ("kwh", band.kwh, band.projected_kwh),
+                    ("chf", band.chf, band.projected_chf),
+                ] {
+                    let key = format!("report/{metric}/{code}");
+                    if recorded.is_some() || projected.is_some() {
+                        values.insert(key.clone(), recorded.unwrap_or_default() + projected.unwrap_or_default());
+                    }
+                    if metric == "chf" && row.partial || row.untariffed_kwh > 0.0
+                        || row.projected_untariffed_kwh > 0.0 {
+                        readings.partial.insert(key);
+                    }
+                }
+            }
+            for (key, value) in &values {
+                *readings.totals.entry(key.clone()).or_default() += value;
+            }
+            for consumer in row.consumers.keys().filter(|code| Consumer::parse(code).is_some_and(electricity_consumer)) {
+                for (metric, total) in [("kwh", whole.kwh), ("chf", whole.chf)] {
+                    let key = format!("report/{metric}/{consumer}");
+                    if total.is_some() && !values.contains_key(&key) { readings.partial.insert(key); }
+                }
+            }
+            readings.intervals.push((row.start.max(start), values));
+        }
+        readings
+    }
+
+    pub fn keys(&self, money: bool) -> Vec<String> {
+        let prefix = if money { "report/chf/" } else { "report/kwh/" };
+        let total = format!("{prefix}total");
+        let mut keys: Vec<_> = self.totals.iter().filter(|(key, _)| key.starts_with(prefix) && **key != total && !tariff_key(key)).collect();
+        keys.sort_by(|a,b| b.1.total_cmp(a.1).then_with(|| a.0.cmp(b.0)));
+        std::iter::once(total).chain(keys.into_iter().map(|(key, _)| key.clone())).collect()
+    }
+}
+
 pub(super) fn summary(report: &Report) -> AnyView {
     let total = &report.total;
     let (whole, amounts) = period_amounts(report);
-    let energy_shares = shares(amounts.iter().map(|part| part.amount.kwh));
-    let cost_shares = shares(amounts.iter().map(|part| part.amount.chf));
+    let energy_shares = rounded_shares(amounts.iter().map(|part| part.amount.kwh));
+    let cost_shares = rounded_shares(amounts.iter().map(|part| part.amount.chf));
     let total_shares = Period { kwh: energy_shares.iter().any(Option::is_some).then_some(100.0), chf: cost_shares.iter().any(Option::is_some).then_some(100.0) };
     let rows = amounts.into_iter().zip(energy_shares.into_iter().zip(cost_shares)).map(|(part, (kwh, chf))| {
         let code = part.code();
@@ -174,33 +227,4 @@ pub(super) fn summary(report: &Report) -> AnyView {
             </tr></tfoot>
         </table></div>
     }.into_any()
-}
-
-/// A distribution of the complete report period, including recorded and projected amounts.
-pub(super) fn distribution(report: Option<&Report>, money: bool, title: String, chart: String) -> AnyView {
-    let mut slices = Vec::new();
-    let mut empty = t("energy.no_data");
-    if let Some(report) = report {
-        let (whole, amounts) = period_amounts(report);
-        if let Some(total) = whole.amount(money) {
-            empty = t("energy.no_distribution_shares");
-            slices = amounts.into_iter().filter_map(|part| {
-                let amount = part.amount.amount(money).filter(|value| *value != 0.0)?;
-                Some(PieSlice { id: part.code().into(), label: part.label(),
-                    slot: part.consumer.map_or(6, slot), amount, share: None })
-            }).collect();
-            // Unresolved consumers must not increase the displayed share of the known consumers.
-            let remainder = total - slices.iter().map(|part| part.amount).sum::<f64>();
-            if remainder.abs() > 1e-8 {
-                let other = Consumer::Other;
-                slices.push(PieSlice { id: other.code().into(), label: consumer_label(other.code()), slot: slot(other), amount: remainder, share: None });
-            }
-            if !slices.is_empty() && total != 0.0 && slices.iter().all(|part| part.amount.is_sign_positive() == total.is_sign_positive()) {
-                let percentages = shares(slices.iter().map(|part| Some(part.amount)));
-                for (part, share) in slices.iter_mut().zip(percentages) { part.share = share; }
-            }
-        }
-    }
-    let (unit, decimals) = if money { ("energy.unit_chf", 2) } else { ("energy.unit_kwh", 1) };
-    view! { <PieChart chart=chart title=title total_label=t("energy.total") unit=t(unit) decimals=decimals slices=slices empty=empty /> }.into_any()
 }

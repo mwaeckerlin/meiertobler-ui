@@ -127,6 +127,7 @@ pub fn set_session(info: Option<SessionInfo>) {
         UNITS.with(|u| u.set(None));
         UNITS_LOADING.with(|loading| loading.set(false));
         KNOWN.with(|k| k.borrow_mut().clear());
+        VALID.with(|k| k.borrow_mut().clear());
         UNSUPPORTED.with(|u| u.borrow_mut().clear());
         FAILED.with(|f| f.set(Default::default()));
         CONNECTION.with(|c| c.set(Connection::default()));
@@ -324,6 +325,7 @@ async fn receive(request: Result<gloo_net::http::Request, gloo_net::Error>, star
     if is_current(started) && matches!(body.code.as_str(), "tls_trust" | "device_forbidden") {
         read_cache::switch(None);
         KNOWN.with(|k| k.borrow_mut().clear());
+        VALID.with(|k| k.borrow_mut().clear());
     }
     // only an answer of the session of the page ends it; a late answer of an earlier one does not
     if SESSION_ENDED.contains(&body.code.as_str()) && is_current(started) {
@@ -613,6 +615,8 @@ pub struct DatapointAnswer {
 thread_local! {
     /// The last answer of every datapoint read in this session and the time of that read.
     static KNOWN: std::cell::RefCell<std::collections::HashMap<String, (DatapointAnswer, f64)>> = Default::default();
+    /// The last actual value, retained when a later reading is missing or invalid.
+    static VALID: std::cell::RefCell<std::collections::HashMap<String, (DatapointAnswer, f64)>> = Default::default();
 }
 
 fn known_key(unit: Unit, id: u32) -> String {
@@ -624,6 +628,21 @@ pub fn last_known(unit: Unit, id: u32) -> Option<(DatapointAnswer, f64)> {
     KNOWN.with(|k| k.borrow().get(&known_key(unit, id)).cloned())
 }
 
+pub(crate) fn last_valid(unit: Unit, id: u32) -> Option<(DatapointAnswer, f64)> {
+    VALID.with(|k| k.borrow().get(&known_key(unit, id)).cloned())
+}
+
+fn remember_valid(key: &str, answer: &DatapointAnswer, at: f64) {
+    if matches!(answer.reading, Reading::Value { .. }) {
+        VALID.with(|known| {
+            let mut known = known.borrow_mut();
+            if known.get(key).is_none_or(|(_, previous)| *previous < at) {
+                known.insert(key.to_owned(), (answer.clone(), at));
+            }
+        });
+    }
+}
+
 /// A recorder observation updates the same in-memory reading cache, without extending the
 /// per-user connection status or replacing a newer direct reading or write confirmation.
 pub(crate) fn remember_round(at: i64, readings: &BTreeMap<String, Reading>) {
@@ -631,8 +650,17 @@ pub(crate) fn remember_round(at: i64, readings: &BTreeMap<String, Reading>) {
     KNOWN.with(|known| {
         let mut known = known.borrow_mut();
         for (key, reading) in readings {
+            let available = UNSUPPORTED.with(|units| {
+                let mut units = units.borrow_mut();
+                if units.get(key).is_some_and(|previous| *previous >= at) { return false; }
+                units.remove(key);
+                true
+            });
+            if !available { continue; }
             if known.get(key).is_none_or(|(_, previous)| *previous < at) {
-                known.insert(key.clone(), (DatapointAnswer { reading: reading.clone(), raw: Value::Null }, at));
+                let answer = DatapointAnswer { reading: reading.clone(), raw: Value::Null };
+                remember_valid(key, &answer, at);
+                known.insert(key.clone(), (answer, at));
             }
         }
     });
@@ -640,7 +668,14 @@ pub(crate) fn remember_round(at: i64, readings: &BTreeMap<String, Reading>) {
 
 /// Keeps what the device answered last for a datapoint, with the time of that answer.
 fn remember(unit: Unit, id: u32, answer: DatapointAnswer, at: f64, live: bool) {
-    KNOWN.with(|k| k.borrow_mut().insert(known_key(unit, id), (answer, at)));
+    let key = known_key(unit, id);
+    remember_valid(&key, &answer, at);
+    KNOWN.with(|known| {
+        let mut known = known.borrow_mut();
+        if known.get(&key).is_none_or(|(_, previous)| *previous <= at) {
+            known.insert(key, (answer, at));
+        }
+    });
     if !live { return; }
     CONNECTION.with(|c| c.update(|c| {
         c.answers += 1;
@@ -669,12 +704,12 @@ pub fn connection() -> Connection {
 
 thread_local! {
     /// The datapoints this installation does not offer (status 416) as far as read in this session.
-    static UNSUPPORTED: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
+    static UNSUPPORTED: std::cell::RefCell<std::collections::HashMap<String, f64>> = Default::default();
 }
 
 /// Whether a read of this session found that the installation does not offer the datapoint.
 pub fn unsupported(unit: Unit, id: u32) -> bool {
-    UNSUPPORTED.with(|u| u.borrow().contains(&known_key(unit, id)))
+    UNSUPPORTED.with(|u| u.borrow().contains_key(&known_key(unit, id)))
 }
 
 thread_local! {
@@ -714,7 +749,8 @@ pub async fn read(unit: Unit, id: u32) -> Result<DatapointAnswer, Failure> {
         // a datapoint the installation does not offer is no failed read: it has no value to miss
         Err(failure) if failure.code() == "device_not_available" => {
             KNOWN.with(|k| k.borrow_mut().remove(&key));
-            UNSUPPORTED.with(|u| u.borrow_mut().insert(key.clone()));
+            VALID.with(|k| k.borrow_mut().remove(&key));
+            UNSUPPORTED.with(|u| u.borrow_mut().insert(key.clone(), js_sys::Date::now() / 1000.0));
             FAILED.with(|f| {
                 if f.with_untracked(|f| f.contains_key(&key)) {
                     f.update(|f| {
@@ -726,6 +762,7 @@ pub async fn read(unit: Unit, id: u32) -> Result<DatapointAnswer, Failure> {
         Err(failure) => {
             if failure.invalidates_cache() {
                 KNOWN.with(|k| k.borrow_mut().remove(&key));
+                VALID.with(|k| k.borrow_mut().remove(&key));
             }
             let now = js_sys::Date::now() / 1000.0;
             if !crate::format::is_refused(failure) {

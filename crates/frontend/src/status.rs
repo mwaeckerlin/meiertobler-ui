@@ -2,7 +2,7 @@
 //! the way to the SmartGuard, the recording, and the commands of the electricity grid. The values
 //! come from the reads of the open page; what no page read within the interval is read here.
 
-use crate::format::{age_text, date_time, datapoint_name, failure_text, is_refused, now_seconds, number, option_label, time_of_day, unit_name};
+use crate::format::{age_text, date_time, datapoint_label, failure_text, is_refused, now_seconds, number, option_label, time_of_day, unit_name};
 use crate::operating::RecorderLogin;
 use crate::state::{Discovery, Failure, connection, generation, get, is_current, last_known, read, read_failure, session, t, tf, units, unsupported, url};
 use catalogue::graphs::{self, Series};
@@ -231,10 +231,16 @@ fn reading(unit: Unit, id: u32) -> Option<Reading> {
 
 pub(crate) fn inactive_datapoint(unit: Unit, id: u32) -> bool {
     let value = reading(unit, id);
-    if unsupported(unit, id) || matches!(value, Some(Reading::Missing { .. })) {
-        return true;
-    }
-    value.and_then(|reading| reading.number()).is_some_and(|number| inactive_indicator(unit, id, number))
+    uninstalled_datapoint(unit, id, value.as_ref())
+        || value.and_then(|reading| reading.number()).is_some_and(|number| inactive_indicator(unit, id, number))
+}
+
+pub(crate) fn uninstalled_datapoint(unit: Unit, id: u32, reading: Option<&Reading>) -> bool {
+    if unsupported(unit, id) { return true; }
+    let known = || last_known(unit, id).map(|(answer, _)| answer.reading);
+    let cached = (reading.is_none() || matches!(reading, Some(Reading::Missing { raw }) if raw.is_null())).then(known).flatten();
+    cached.as_ref().or(reading).is_some_and(|reading| reading.unconnected_sensor()
+        || unit.kind() == UnitKind::Circuit && id == 5804 && reading.number() == Some(0.0))
 }
 
 pub(crate) async fn read_inactive_datapoints() -> Result<BTreeMap<String, i64>, Failure> {
@@ -327,7 +333,7 @@ fn faults(discovery: &Discovery) -> (Vec<String>, bool, Option<Failure>) {
         }
     };
     for id in graphs::CONTROLLER_FAULTS {
-        check(Unit::Controller, id, catalogue.find(Unit::Controller, id).map(datapoint_name).unwrap_or_default());
+        check(Unit::Controller, id, catalogue.find(Unit::Controller, id).map(|dp| datapoint_label(Unit::Controller, dp)).unwrap_or_default());
     }
     for u in discovery.enabled().into_iter().filter(|u| u.kind() == UnitKind::HeatPump) {
         check(u, graphs::ALARM, unit_name(u));
@@ -395,7 +401,7 @@ pub fn status() -> Status {
     };
     let (lock_value, lock_state, lock_plain) = lock_line();
     let (grid_value, grid_state, commanding) = grid_line();
-    let name = |id: u32| Catalogue::embedded().find(Unit::Controller, id).map(datapoint_name).unwrap_or_default();
+    let name = |id: u32| Catalogue::embedded().find(Unit::Controller, id).map(|dp| datapoint_label(Unit::Controller, dp)).unwrap_or_default();
     let grid_text = format!("{} · {grid_value}", name(GRID));
     let mut grid_rows = Vec::new();
     if !inactive_datapoint(Unit::Controller, LOCK) {
@@ -423,11 +429,11 @@ pub fn status() -> Status {
     };
     let link = offline.map_or(link, |(state, _, detail)| Connection { state, text: t(detail) });
     let mut links = vec![
-        NavLink { label: t("nav.errors"), href: url("errors"), icon: Some(Icon::Errors) },
-        NavLink { label: t("operating.title"), href: url(&format!("settings?{}", crate::operating::SHOW_ALL)), icon: Some(Icon::Settings) },
+        NavLink { label: t("nav.errors"), href: url("errors"), icon: Icon::Errors },
+        NavLink { label: t("operating.title"), href: url(&format!("settings?{}", crate::operating::SHOW_ALL)), icon: Icon::Settings },
     ];
     if let Some(operator) = network_operator() {
-        links.extend(operator.sources.into_iter().map(|source| NavLink { label: t(&source.label), href: source.href, icon: None }));
+        links.extend(operator.sources.into_iter().map(|source| NavLink { label: t(&source.label), href: source.href, icon: Icon::ExternalLink }));
     }
     let mut groups = vec![
             StatusGroup { title: t("alarm.title"), rows: vec![StatusRow { state: fault_state, text: fault_text }] },

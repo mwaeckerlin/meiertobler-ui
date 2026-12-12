@@ -1,6 +1,6 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { amountField, base, card, chooseLanguage, chooseLevel, fake, loggedIn, navigation, openEditor, openMenu, overviewReady, posts, reset, settled } from './stack'
+import { accountMenu, amountField, base, card, chooseLanguage, chooseLevel, closeAccountMenu, fake, loggedIn, navigation, openEditor, openMenu, openPage, overviewReady, posts, reset, settled } from './stack'
 import { clippedFindings, contrastFindings, overlapFindings } from './audit'
 import { helpBlocks, helpParts, helpTokens } from './help'
 
@@ -49,14 +49,15 @@ async function openUnit (page: Page, path: string): Promise<void> {
   await settled(page)
 }
 
-/** The overview after its first round, with its state timeline drawn: changed rows as bars, unchanged ones folded. */
+/** The overview after its first round, with all recorded state tracks drawn. */
 async function overviewDrawn (page: Page): Promise<void> {
   await overviewReady(page)
-  await expect(page.locator('figure[data-chart="timeline"]').locator('.timeline-rows .bar, details.unchanged').first()).toBeAttached({ timeout: 60_000 })
+  await expect(page.locator('figure[data-chart="timeline"]').locator('.timeline-rows .bar').first()).toBeAttached({ timeout: 60_000 })
 }
 
 /** The pages of the navigation at the level «Standard», in their order; «Anlagenteile» is the button of the group of the unit pages. */
-const TOP_LEVEL = ['Übersicht', 'Temperaturanpassung', 'Anlagenteile', 'Energiekosten', 'Änderungen', 'Fehler', 'System']
+const TOP_LEVEL = ['Übersicht', 'Temperaturanpassung', 'Anlagenteile', 'Energiekosten']
+const PROFILE_PAGES = ['Änderungen', 'Fehler', 'System', 'Einstellungen']
 /** The unit pages in the group «Anlagenteile»: the parts in use of the fake, in the order of the discovery. */
 const UNIT_PAGES = ['SmartGuard 2.0', '50 FBH Haus', '60 Radiatoren', 'Heizpuffer', 'Warmwasser', 'Zirkulation', 'Panasonic']
 
@@ -64,7 +65,7 @@ const UNIT_PAGES = ['SmartGuard 2.0', '50 FBH Haus', '60 Radiatoren', 'Heizpuffe
 const topLevel = (page: Page): Promise<string[]> => navigation(page).locator(':scope > ul > li').evaluateAll((items) => items.map((li) => (li.querySelector(':scope > a, :scope > button.group-toggle')?.textContent ?? '').trim()))
 
 test('F4 F27 the navigation shows the current page as the active tab, and a unit page in the group «Anlagenteile»', async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.setViewportSize({ width: 1024, height: 900 })
   await loggedIn(page, 'live')
   const header = page.locator('header.top')
   await expect(header.locator('.status[data-state="ok"]')).toBeVisible()
@@ -151,12 +152,12 @@ test('F4 F27 the navigation shows the current page as the active tab, and a unit
   }
   await tabs.getByRole('link', { name: '60 Radiatoren' }).click()
   await expect(tabs.getByRole('link', { name: '60 Radiatoren' })).toHaveAttribute('aria-current', 'page')
-  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.setViewportSize({ width: 1024, height: 900 })
   await expect(toggle).toBeVisible()
   await expect(toggle).toHaveAttribute('data-current', 'true')
 })
 
-test('F4 F27 on a phone the navigation is a menu that holds every destination, the unit pages included', async ({ page }) => {
+test('F4 F27 on a phone the main and account menus keep every destination reachable', async ({ page }) => {
   await page.setViewportSize({ width: 400, height: 900 })
   await loggedIn(page, 'live')
   const button = page.locator('header.top .menu-button')
@@ -182,13 +183,19 @@ test('F4 F27 on a phone the navigation is a menu that holds every destination, t
   await tabs.getByRole('link', { name: '60 Radiatoren', exact: true }).click()
   await expect(page).toHaveURL(/\/unit\/1\/2$/)
   await expect(button).toHaveAttribute('aria-expanded', 'false')
-  await button.click()
-  await tabs.getByRole('link', { name: 'System', exact: true }).click()
+  const profile = await accountMenu(page)
+  await expect(profile.getByRole('link')).toHaveText(PROFILE_PAGES)
+  for (const name of PROFILE_PAGES) {
+    await expect(tabs.getByRole('link', { name, exact: true, includeHidden: true })).toHaveCount(0)
+    await expectInView(page, profile.getByRole('link', { name, exact: true }), `the account entry «${name}»`)
+  }
+  await profile.getByRole('link', { name: 'System', exact: true }).click()
   await expect(page).toHaveURL(/\/system$/)
   await expect(button).toHaveAttribute('aria-expanded', 'false')
   await expect(tabs.locator('a').first()).toBeHidden()
+  await expect((await accountMenu(page)).locator('a[aria-current="page"]')).toHaveText('System')
+  await closeAccountMenu(page)
   await button.click()
-  await expect(tabs.locator('a[aria-current="page"]')).toHaveText('System')
   await page.keyboard.press('Escape')
   await expect(button).toHaveAttribute('aria-expanded', 'false')
   for (const scheme of ['light', 'dark'] as const) {
@@ -197,6 +204,10 @@ test('F4 F27 on a phone the navigation is a menu that holds every destination, t
     await animationsDone(page)
     expect(await contrastFindings(page, 'header.top'), `the open menu in the ${scheme} theme`).toEqual([])
     await page.keyboard.press('Escape')
+    await accountMenu(page)
+    await animationsDone(page)
+    expect(await contrastFindings(page, 'header.top'), `the account menu in the ${scheme} theme`).toEqual([])
+    await closeAccountMenu(page)
   }
 })
 
@@ -326,13 +337,17 @@ test('F3 the datapoint tables have one column layout, the same on every page and
     if (path === '/unit/5/1') {
       const row = page.locator('tr[data-datapoint="4801"]')
       await expect(row.getByRole('rowheader')).toBeVisible()
-      await expect(row.getByRole('alert')).toContainText(dictionary('de')['error.device_status'].replace('{status}', '503'))
+      const marker = row.locator('button[data-reading-diagnostic="error"]')
+      await marker.click()
+      const diagnostic = page.getByRole('group', { name: 'Technische Angaben' })
+      await expect(diagnostic).toContainText(dictionary('de')['error.device_status'].replace('{status}', '503'))
+      await diagnostic.getByRole('button', { name: 'Schliessen' }).click()
     }
     const layout = await columnWidths(page)
     expect(layout.length, `the tables of ${path}`).toBeGreaterThanOrEqual(1)
     expect(layout, `the columns of ${path} while its rows load and when they have answered`).toEqual(loading)
     // Tables can sit side by side or occupy the full row, with the same column proportions.
-    const proportions = [0.40, 0.25, 0.35]
+    const proportions = [0.40, 0.30, 0.30]
     for (const { width, columns } of layout) {
       expect(columns).toHaveLength(proportions.length)
       for (const [index, size] of columns.entries()) {
@@ -485,7 +500,7 @@ test('F10 the tab «Fehler» lists the datapoints the device did not answer, wit
   await settled(page)
   await page.goto(`${base('live')}/controller`)
   await settled(page)
-  await page.locator('header.top nav').getByRole('link', { name: 'Fehler', exact: true }).click()
+  await openPage(page, 'Fehler')
   await expect(page).toHaveURL(/\/errors$/)
   await expect(page.getByRole('heading', { level: 1, name: 'Fehler' })).toBeVisible()
   const notSupported = page.locator('table.problems tr[data-unit="controller"][data-datapoint="1106"]')
@@ -676,7 +691,8 @@ test('F6 F28 F32 on a phone the cards stand in one column and the reading fits b
       expect(Math.abs(slot.width - row.width), `${slot.key} spans the row ${row.row}`).toBeLessThanOrEqual(1)
     }
   }
-  for (const key of ['outdoor', 'hot_water', 'cost']) {
+  await expect(card(page, 'cost')).toHaveCount(0)
+  for (const key of ['outdoor', 'hot_water']) {
     const tile = card(page, key)
     const reading = tile.locator('.reading-feature > .value')
     const name = await boxOf(tile.getByRole('heading', { level: 3 }))
@@ -706,11 +722,11 @@ test('F4 the model instances are grouped by model in details, and every instance
   await expect(page.locator('details.model[open]')).toHaveCount(0)
   await expect(page.locator('details.model a')).toHaveCount(63)
   await expect(page.locator('details.model a').first()).toBeHidden()
-  // The installed equipment, recording and export stand above the models.
-  const models1 = (await boxOf(models.first())).y
-  for (const above of ['table.units.enabled', 'section.recorder', 'section.export']) {
-    expect((await boxOf(page.locator(above))).y, `${above} stands above the models`).toBeLessThan(models1)
-  }
+  await expect(page.locator('.system-inventory .system-unit-card')).toHaveCount(2)
+  await expect(page.locator('.system-inventory table.units.enabled')).toBeVisible()
+  await expect(page.locator('.system-inventory table.units.disabled')).toBeVisible()
+  await expect(page.locator('.system-tools section.recorder')).toBeVisible()
+  await expect(page.locator('.system-tools section.export')).toBeVisible()
   for (const model of await models.all()) {
     const subsystem = await model.getAttribute('data-model')
     await model.locator('summary').click()

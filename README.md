@@ -14,7 +14,7 @@ To try the interface with simulated readings, see [Try the simulator](#try-the-s
 
 ### Sign in and navigate
 
-Open the address supplied by the operator. In the sample installation this is `http://localhost:8467`. Sign in with the SmartGuard API username and password. If the operator enables OpenID Connect, Log in opens the identity provider instead. The interface has no separate local user account.
+Open the address supplied by the operator. In the sample installation this is `http://localhost:8467`. An installation with OpenID Connect sends you directly to the identity provider and returns you to the page you opened after sign-in. Otherwise, sign in with the SmartGuard API username and password. The interface has no separate local user account.
 
 A failed login keeps the entered username and password in the current form and names the reason. Sessions have no time limit by default. The operator can set an idle timeout, a maximum age or both. Automatic requests from an open page count as activity for the idle timeout. Sign out, a configured timeout, a server restart or a SmartGuard login refusal ends the session; the page explains why another login is needed.
 
@@ -54,6 +54,12 @@ Where a plot has a legend, it identifies the selected measurements and shows the
 
 Open the menu at the top right of a chart to switch series on or off. **Table** opens the timestamps and readings in a dialog. On the state timeline it gives the start and end of each state. The download button exports the displayed rows as CSV.
 
+Click a datapoint name in a reading card, chart legend or installation table to edit it. The name follows that datapoint in your profile. Clear the text to restore the default. Automatic card titles use the datapoint name when it is part of their title. Click a card title to set a separate title for that card.
+
+On a reading or pie card with numeric sources in one unit, **Summe berechnen** adds a total. Under **Grosser Wert**, choose **1. Wert** or **Summe**. Select **Titel** to show its label below it. A pie card places the large value above its legend.
+
+Device tables show installed sensors. Open the coloured dot beside a reading to see its error. Use **System → Nicht in Betrieb** to inspect absent sensors.
+
 Charts omit series with no readings in the selected period. In Expert, a grey switch lets you select them in the editor. A recorded zero appears as a value at every level.
 
 - Dashed lines show reference values that stayed constant over the selected period. The menu lists limits outside the current scale. Choose **Show all limits** to include them.
@@ -63,9 +69,11 @@ Charts omit series with no readings in the selected period. In Expert, a grey sw
 #### Arrange your overview
 
 1. Select **+** to add a tile. Pick a template or build a **Custom tile**. To change an existing tile, open its menu and select **Edit**.
-2. Choose **Current readings** for the latest values or **History** for a chart. **Minimum and maximum** is enabled by default for eligible measurements. The overview’s period selector sets the time span for the charts and these values.
+2. Choose **Current readings** for the latest values, **History** for a chart or **Pie chart** for shares of the selected amounts. **First value large** puts the first selected source above the reading rows or pie legend. **Minimum and maximum** is enabled by default for eligible measurements. The overview’s period selector sets the time span for the charts and these values.
 3. Open a component to pick individual readings, or tick its checkbox to select them all. The editor shows the latest value in both lists. You can search by reading, component, unit or datapoint number. Drag the selected readings into the order you want. Switching the display keeps your selection and its order.
 4. Select the tile’s title to rename it. Drag the handle at its top right to move the tile, or focus the handle and use the arrow keys. On wide screens a chart spans two reading tiles. On a phone all tiles fit one column.
+
+Add **Energy consumption** from **Readings and templates** to see how much electricity each consumer uses. For periods with a dual rate, choose **Peak rate** and **Off-peak rate** in the consumption and cost editors. The same number of kilowatt-hours can represent different shares of the costs.
 
 The tile menu also opens the **Table** of current values or timestamped readings. Choose **Remove** to take a tile off the overview. To restore the starting arrangement for your display level, select **+**, then **Restore default**, and confirm.
 
@@ -167,6 +175,8 @@ When only one circuit can receive the heat, it receives the whole share. For sha
 2. **Both temperatures, without flow rates for every circuit.** SmartGuard assumes equal flow rates and uses the temperature differences alone.
 3. **Missing return temperatures.** SmartGuard compares how quickly the circuits’ flow temperatures fell during recent compressor pauses. Recent pauses count more. A faster drop gives that circuit a larger estimated share. The temperature drop also depends on thermal mass and circulation at the sensor.
 4. **No usable comparison.** The eligible circuits receive equal shares.
+
+When power was recorded but its use is unclear, SmartGuard allocates the electricity to the installation's consumers using the assigned shares in that interval first, then shares from comparable recorded times and finally the available installation history. Where the readings cannot distinguish the eligible consumers, they receive equal shares. The electricity keeps the tariff of the interval in which it was used.
 
 #### Hot water and immersion heaters
 
@@ -332,7 +342,9 @@ SMARTGUARD_URL='https://<SmartGuard-full-name-or-IP>' SMARTGUARD_CERT_SHA256='<f
 
 The sample starts the interface and MariaDB. Open `http://localhost:8467`; the startup log names the published address. `PUBLIC_URL` sets the browser-facing origin, and `PORT` and `BIND_ADDRESS` set the host mapping, defaulting to 8467 and 127.0.0.1. The service listens on 8080 inside the container.
 
-Sign in once with the SmartGuard account to enable recording. The service stores the username and encrypted password in the database and keeps the encryption key separately in its data volume. Recording then continues after signing out and after a restart. The sample preserves both volumes. Plain `http://` device access and HTTPS without a fingerprint are available for testing; production uses HTTPS with a verified fingerprint.
+Sign in once with the SmartGuard account to enable recording. The service stores the username and encrypted password in the database and keeps the encryption key separately in its data volume. Recording then continues after signing out and after a restart. The sample preserves both volumes.
+
+With an `http://` address on the standard port, the service first checks for a SmartGuard over HTTPS without a proxy or sign-in credentials. If that port refuses the connection, the service can use the configured HTTP address. If `SMARTGUARD_CERT_SHA256` is set, it uses HTTPS and checks the certificate. An `http://` address with a nonstandard port uses HTTP.
 
 ### Configuration
 
@@ -548,9 +560,9 @@ The SmartGuard provides no room temperature, no flow setpoint of a circuit, no c
 
 The SmartGuard answers HTTPS (TLS 1.3) with a certificate from a private CA (issuer CN=IssuingCADevices), and also plain HTTP. The service checks the certificate against a fingerprint, or not at all:
 
-- **With `SMARTGUARD_CERT_SHA256`:** the certificate must match this fingerprint. A different certificate fails the request with a certificate-mismatch message. When the device gets a new certificate, set its new fingerprint.
-- **Without `SMARTGUARD_CERT_SHA256`:** the service starts, trusts every certificate and writes one line to the log at the start saying so.
-- **Over `http://`:** there is no certificate. A set `SMARTGUARD_CERT_SHA256` has no effect, and the log says so.
+- With `SMARTGUARD_CERT_SHA256`, the certificate must match this fingerprint. A different certificate fails the request with a certificate-mismatch message. When the device gets a new certificate, set its new fingerprint.
+- Without `SMARTGUARD_CERT_SHA256`, the service trusts every certificate. It logs this when started with an `https://` address or when an `http://` address selects HTTPS.
+- A plain HTTP connection on an explicit nonstandard port uses no certificate. The log reports when `SMARTGUARD_CERT_SHA256` has no effect on that connection.
 
 `SMARTGUARD_CA_FILE` and `SMARTGUARD_TLS_NAME` of earlier versions have no effect any more; the log names each one that is still set.
 

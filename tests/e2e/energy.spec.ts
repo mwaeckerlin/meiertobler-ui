@@ -1,6 +1,6 @@
 import { test, expect, type Locator, type Page, type TestInfo } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { base, csrf, detachedHelp, fake, loggedIn, openChartMenu, openPage, postgresSql, reset, settingField, username } from './stack'
+import { base, csrf, detachedHelp, fake, loggedIn, openChartMenu, openChartTable, openPage, postgresSql, reset, resetView, settingField, username } from './stack'
 import { helpParts } from './help'
 // @ts-expect-error the stack module is plain JavaScript
 import { compose, stackState, waitFor } from '../stack.mjs'
@@ -608,6 +608,12 @@ test('F23 a credit stands below zero in the cost chart, and every part stays ins
     const top = numeric(await cost.locator('rect.plot-ground').getAttribute('y'), 'the top of the plot', 'y')
     const bottom = top + numeric(await cost.locator('rect.plot-ground').getAttribute('height'), 'the height of the plot', 'height')
     const zero = numeric(await cost.locator('line[data-zero]').getAttribute('y1'), 'the zero line', 'y1')
+    const lineAboveBars = await cost.locator('svg.plot').evaluate(svg => {
+      const line = svg.querySelector('line[data-zero]')!
+      return [...svg.querySelectorAll('rect[data-value]')].every(bar =>
+        (bar.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)
+    })
+    expect(lineAboveBars).toBe(true)
     const rawParts = await cost.locator('rect[data-value]').evaluateAll((rects) => rects.map((r) => ({
       value: r.getAttribute('data-value'),
       y: r.getAttribute('y'),
@@ -790,15 +796,15 @@ function numeric (raw: string | null, what: string, attribute = 'data-value'): n
 }
 
 
-/** Exact chart amounts by accessible series name, across the displayed intervals. */
+/** Exact chart amounts by stable source, across the displayed intervals. */
 async function chartAmounts (chart: Locator, projected: boolean): Promise<Map<string, number>> {
   const selector = projected ? 'rect[data-value][data-projected]' : 'rect[data-value]:not([data-projected])'
   const amounts = await chart.locator(selector).evaluateAll(bars => {
     const sums = new Map<string, number>()
     for (const bar of bars) {
-      const label = bar.getAttribute('aria-label')!.split('\n')[0]
-      const name = label.slice(label.indexOf(': ') + 2, label.lastIndexOf(': '))
-      sums.set(name, (sums.get(name) ?? 0) + Number(bar.getAttribute('data-value')))
+      const key = bar.getAttribute('data-series')
+      if (!key) throw new Error('Missing energy series key')
+      sums.set(key, (sums.get(key) ?? 0) + Number(bar.getAttribute('data-value')))
     }
     return [...sums.entries()]
   })
@@ -878,16 +884,12 @@ function needsInstallationTotal (report: ShownReport, field: 'kwh' | 'chf'): boo
   }))
 }
 
-/** Recorded kWh in the year's report after a reload. Cases compare successive readings on the shared recorder. */
-async function yearKwh (page: Page): Promise<Record<string, number>> {
+/** Reloads the energy page and opens its annual report. */
+async function openAnnualReport (page: Page): Promise<void> {
   await page.reload()
   await showSpan(page, '1 Jahr')
-  const { total } = await shownReport(page)
-  return { ...Object.fromEntries(Object.entries(total.consumers).map(([code, v]) => [code, reportNumber(v.kwh)])), total: reportNumber(total.kwh) }
+  await shownReport(page)
 }
-
-/** The kWh of a consumer in a reading; a consumer without a row in the table has none. */
-const kwhOf = (reading: Record<string, number>, code: string): number => reading[code] ?? 0
 
 test('F24 electricity and costs follow the named circuits in exclusive and simultaneous operation', async ({ page }) => {
   test.setTimeout(600_000)
@@ -902,20 +904,32 @@ test('F24 electricity and costs follow the named circuits in exclusive and simul
   const pool = page.getByRole('group', { name: names.circuit_1_1, exact: true })
   await expect(pool.getByRole('spinbutton', { name: /Schwimmbad Temperatur Sollwert/ })).toBeEditable()
   await expect(pool.getByRole('button', { name: 'Senden', exact: true })).toHaveCount(0)
-  /** Waits until the recorded kWh grew for `growing` and stayed for `steady`, measured from a reading taken now. */
+  const nowSeconds = () => Math.floor(Date.now() / 1000)
+  const recordedStates = async (from: number, expected: number[]): Promise<void> => {
+    const keys = ['1/1/5003', '1/2/5003']
+    await expect.poll(async () => {
+      const answer = await page.request.get(`${base('postgres')}/api/history?series=${keys.join(',')}&from=${from}&to=${nowSeconds()}`)
+      const { series } = await answer.json() as { series: Record<string, { v: number }[]> }
+      return keys.map(key => series?.[key]?.at(-1)?.v)
+    }, { timeout: 90_000 }).toEqual(expected)
+  }
+  /** Checks the recorded amounts of this phase, after the recorder has seen the new circuit states. */
   const recorded = async (growing: string[], steady: string[]): Promise<void> => {
-    const from = await yearKwh(page)
+    const from = nowSeconds()
     await expect(async () => {
-      const reading = await yearKwh(page)
-      for (const code of growing) expect(kwhOf(reading, code), `${code} gains energy`).toBeGreaterThan(kwhOf(from, code))
-      for (const code of steady) expect(kwhOf(reading, code), `${code} gains none`).toBeCloseTo(kwhOf(from, code), 6)
+      const response = await page.request.get(`${base('postgres')}/api/energy/report?since=${from}&until=${nowSeconds()}&step=hour`)
+      expect(response.ok()).toBe(true)
+      const { report } = await response.json() as { report: ShownReport }
+      expect(report.total.kwh).toBeGreaterThan(0)
+      for (const code of growing) expect(report.total.consumers[code]?.kwh ?? 0, `${code} uses energy in the phase`).toBeGreaterThan(0)
+      for (const code of steady) expect(report.total.consumers[code]?.kwh ?? 0, `${code} uses no energy in the phase`).toBeCloseTo(0, 6)
     }).toPass({ timeout: 90_000 })
   }
   /** The chart shows the recorded circuit amount, or the installation total if a breakdown would omit electricity. */
   const listed = async (code: string, name: string): Promise<void> => {
     const [reply] = await Promise.all([
       page.waitForResponse(r => r.ok() && r.url().includes('/api/energy/report?') && new URL(r.url()).searchParams.get('step') === 'month'),
-      yearKwh(page)
+      openAnnualReport(page)
     ])
     const { report } = await reply.json() as { report: ShownReport & {
       projection: { pool_inputs: Record<string, { control: string }>, circuit_inputs?: Record<string, unknown> }
@@ -931,7 +945,7 @@ test('F24 electricity and costs follow the named circuits in exclusive and simul
       const total = whole ? report.total[field] : report.total.consumers[code][field]
       await expect(chart.locator('.legend')).toHaveCount(0)
       await expect(async () => {
-        const own = (await chartAmounts(chart, false)).get(label)
+        const own = (await chartAmounts(chart, false)).get(`report/${field}/${whole ? 'total' : code}`)
         expect(own, `${label} in the ${unit} chart`).toBeDefined()
         expect(own!).toBeCloseTo(total, precision)
       }).toPass({ timeout: 5000 })
@@ -939,9 +953,10 @@ test('F24 electricity and costs follow the named circuits in exclusive and simul
   }
 
   // circuit 50 heats alone: what is recorded from then on is its own
+  const exclusiveSince = nowSeconds()
   await fake('values', 'POST', { unit: '1/2', id: 5003, value: 0 })
   await fake('values', 'POST', { unit: '1/1', id: 5003, value: 1 })
-  await expect(async () => expect(kwhOf(await yearKwh(page), 'circuit_1_1')).toBeGreaterThan(0)).toPass({ timeout: 90_000 })
+  await recordedStates(exclusiveSince, [1, 0])
   await recorded(['circuit_1_1'], ['circuit_1_2', 'heating'])
   await listed('circuit_1_1', names.circuit_1_1)
   for (const name of Object.values(names)) {
@@ -957,8 +972,10 @@ test('F24 electricity and costs follow the named circuits in exclusive and simul
   await fake('values', 'POST', { unit: '1/1', id: 1002, value: 34 })
   await fake('values', 'POST', { unit: '1/2', id: 1001, value: 33 })
   await fake('values', 'POST', { unit: '1/2', id: 1002, value: 30 })
+  const simultaneousSince = nowSeconds()
   await fake('values', 'POST', { unit: '1/2', id: 5003, value: 1 })
-  await recorded(['circuit_1_1', 'circuit_1_2', 'total'], ['heating'])
+  await recordedStates(simultaneousSince, [1, 1])
+  await recorded(['circuit_1_1', 'circuit_1_2'], ['heating'])
   await expect(row(page, 'circuit_1_2').locator('th')).toHaveText(names.circuit_1_2)
   await expect(charts).toHaveCount(2)
   for (const chart of await charts.all()) await expect(chart.locator('thead')).not.toContainText(/nicht aufgeteilt/i)
@@ -967,7 +984,7 @@ test('F24 electricity and costs follow the named circuits in exclusive and simul
 
   // A failed return sensor still gives both active circuits an estimated amount.
   await fake('values', 'POST', { unit: '1/2', id: 1002, value: -273.15 })
-  await recorded(['circuit_1_1', 'circuit_1_2', 'total'], ['heating'])
+  await recorded(['circuit_1_1', 'circuit_1_2'], ['heating'])
   for (const shared of ['heating', 'cooling']) await expect(row(page, shared)).toHaveCount(0)
   for (const [code, name] of Object.entries(names)) {
     const circuit = row(page, code)
@@ -1187,16 +1204,58 @@ test('F24 heat pump electricity with uncertain use remains in the total and neve
   await page.reload()
   for (const [index, projection] of [-0.11, 0.52].entries()) {
     const chart = charts.nth(index)
-    await expect(chart.locator('thead')).toContainText('Warmwasser: Hochrechnung')
+    await expect(chart.locator('thead th').filter({ hasText: /^Warmwasser$/ })).toHaveCount(1)
+    await expect(chart.locator('thead')).not.toContainText('Hochrechnung')
     await expect(chart.locator('thead')).not.toContainText('Gesamte Anlage')
     const bars = await chart.locator('rect.projected[data-value]').evaluateAll(nodes => nodes.map(node => Number(node.getAttribute('data-value'))))
     expect(bars.reduce((sum, amount) => sum + amount, 0)).toBeCloseTo(projection, 8)
+    const decimals = index === 0 ? 2 : 1
+    const unit = index === 0 ? 'CHF' : 'kWh'
+    const recorded = index === 0 ? 0.4 + 0.34 : 2 + 1.13
+    const displayed = new Intl.NumberFormat('de-CH', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })
+      .format(recorded + projection)
+    const projected = chart.locator('g.bar:has(rect.projected)').last()
+    const offset = Number(await projected.getAttribute('data-column'))
+    const slider = chart.getByRole('slider')
+    await slider.press('End')
+    const readout = chart.locator('[data-chart-readout] dl > div').filter({ has: page.locator('dt', { hasText: /^Warmwasser$/ }) })
+    await expect(readout.locator('dd')).toHaveText(`${displayed} ${unit}`)
+    expect(await slider.getAttribute('aria-valuetext')).toContain(`Warmwasser ${displayed} ${unit}`)
+    await expect(slider).not.toHaveAttribute('aria-valuetext', /Hochrechnung/)
+    await openChartTable(chart)
+    await expect(chart.locator('tbody tr').nth(offset).locator('td[data-label="Warmwasser"]')).toHaveText(displayed)
+    const [download] = await Promise.all([page.waitForEvent('download'), chart.locator('[data-chart-download]').click()])
+    expect(await download.failure()).toBeNull()
+    const csv = readFileSync(await download.path(), 'utf8')
+    const csvRows = csv.trim().split('\r\n').map(line => line.split(','))
+    const columns = csvRows[0].flatMap((heading, index) => heading === '"Warmwasser"' ? [index] : [])
+    expect(columns).toHaveLength(1)
+    expect(csvRows[offset + 1][columns[0]]).toBe(`"${displayed}"`)
+    expect(csv).not.toMatch(/Hochrechnung/)
+    await page.keyboard.press('Escape')
   }
+  // An old recorder can supply a plant total without identifying every consumer.
+  // Both the report and the card retain that total and the confirmed hot-water use.
+  confirmedCharging = false
   await page.goto(base('postgres'))
   const overview = page.locator('.slot[data-card="cost"]')
   await expect(overview).toBeVisible()
   await expect(overview.locator('.card-heading h3')).toHaveText('Energiekosten')
+  await expect(overview.locator('[data-series="report/chf/total"]')).toContainText(/1[.,]23\s+CHF/)
+  await expect(overview.locator('[data-series="report/chf/hot_water"]')).toContainText(/0[.,]40\s+CHF/)
+  await expect(overview.locator('[data-series$="/other"]')).toHaveCount(0)
   await expect(overview).not.toContainText('Nicht zugeordnet')
+  await openChartMenu(overview)
+  await overview.locator('[data-board-action="configure"]').click()
+  const dialog = page.getByRole('dialog', { name: 'Bearbeiten' })
+  const search = dialog.getByRole('searchbox')
+  await search.fill('Gesamte Anlage')
+  for (const unit of ['chf', 'kwh']) {
+    await expect(dialog.locator(`[data-option] input[value="report/${unit}/total"]`)).toBeVisible()
+  }
+  await search.fill('Nicht zugeordnet')
+  await expect(dialog.locator('[data-option] input[value$="/other"]')).toHaveCount(0)
+  await page.keyboard.press('Escape')
 })
 
 test('F24 energy costs show one summary and omit weather, calibration and tariff details', async ({ page }) => {
@@ -1239,15 +1298,16 @@ test('F24 invalid simulation fields block sending the last valid room setpoint',
       if (edited) await holdReport
       if (duringWrite) await holdWriteReport
       data.report.projection.circuit_inputs.circuit_1_2.heat_limit = later ? 14 : 15
-      data.report.projection.pool_inputs = { circuit_1_1: {
-        control: 'internal', target: 28, flow_target: duringWrite ? 41 : later ? 40 : edited ? 39 : 38
-      } }
+      data.report.projection.pool_inputs = { circuit_1_1: { control: 'internal', target: 28 } }
+      data.report.total.kwh = duringWrite ? 41 : later ? 40 : edited ? 39 : 38
+      data.report.total.projected_kwh = 0
       await route.fulfill({ response, json: data })
     })
     await energyPage(page)
     const circuit = page.locator('fieldset.energy-simulation[data-consumer="circuit_1_2"]')
     const target = circuit.getByRole('spinbutton', { name: /Raumtemperatur SOLL Heizen/i })
     const limit = circuit.getByRole('spinbutton', { name: /Heizgrenze/ })
+    const total = page.locator('table.energy-costs tfoot [data-field="kwh"]')
     const send = circuit.getByRole('button', { name: 'Senden' })
     const pool = page.locator('fieldset.energy-simulation[data-consumer="circuit_1_1"]')
     const poolTarget = pool.getByRole('spinbutton')
@@ -1265,7 +1325,7 @@ test('F24 invalid simulation fields block sending the last valid room setpoint',
     } finally {
       releaseReport()
     }
-    await expect(pool.locator('p').filter({ hasText: /39(?:[.,]0)? °C/ })).toBeVisible()
+    await expect(total).toHaveAttribute('data-value', '39')
     await expect(poolTarget).toHaveValue('')
     await expect(poolTarget).toHaveAttribute('aria-invalid', 'true')
     await expect(poolSend).toBeDisabled()
@@ -1274,7 +1334,7 @@ test('F24 invalid simulation fields block sending the last valid room setpoint',
     await expect(target).toHaveAttribute('aria-invalid', 'true')
     await expect(send).toBeDisabled()
     await poolTarget.fill('26')
-    await expect(pool.locator('p').filter({ hasText: /40(?:[.,]0)? °C/ })).toBeVisible()
+    await expect(total).toHaveAttribute('data-value', '40')
     await expect(target).toHaveValue('')
     await expect(target).toHaveAttribute('aria-invalid', 'true')
     await expect(send).toBeDisabled()
@@ -1312,7 +1372,7 @@ test('F24 invalid simulation fields block sending the last valid room setpoint',
       await poolSend.click()
       expect((await sent).postDataJSON()).toEqual({ value: 25 })
       releaseWriteReport()
-      await expect(pool.locator('p').filter({ hasText: /41(?:[.,]0)? °C/ })).toBeVisible()
+      await expect(total).toHaveAttribute('data-value', '41')
       await expect(poolTarget).toBeDisabled()
       await expect(poolSend).toBeDisabled()
     } finally {
@@ -1408,6 +1468,33 @@ test('F24 hot water uses the reported setpoint and the entered cold water temper
   expect(writes).toHaveLength(2)
 })
 
+test('F24 the hot water simulator uses the saved name of its known datapoint', async ({ page }) => {
+  await loggedIn(page, 'postgres')
+  const root = base('postgres')
+  const profile = root + '/api/view'
+  const before = await (await page.request.get(profile)).json()
+  const headers = { 'x-csrf-token': await csrf(page, root) }
+  const alias = 'Solltemperatur Brauchwasser'
+  try {
+    expect((await page.request.post(profile, { headers, data: {
+      level: before.level ?? 'standard',
+      layout: { ...before.layout, labels: { ...before.layout?.labels, '1007/1/51131': alias } }
+    } })).ok()).toBe(true)
+    await page.route('**/api/energy/report?**', async route => {
+      const response = await route.fetch()
+      const data = await response.json()
+      data.report.projection.hot_water_inputs = { target: 52, minimum: 40, maximum: 65, sources: ['1007/1'], air_source: true }
+      await route.fulfill({ response, json: data })
+    })
+    await page.reload()
+    await energyPage(page)
+    const group = page.getByRole('group', { name: 'Warmwasser', exact: true })
+    await expect(group.getByRole('spinbutton', { name: `${alias} (°C)`, exact: true })).toHaveValue('52')
+  } finally {
+    expect((await page.request.post(profile, { headers, data: { level: before.level ?? 'standard', layout: before.layout ?? {} } })).ok()).toBe(true)
+  }
+})
+
 test('F24 an external pool and a house keep separate cost adjustments until each is reset', async ({ page }) => {
   await loggedIn(page, 'postgres')
   await page.route('**/api/energy/report?**', async route => {
@@ -1432,7 +1519,8 @@ test('F24 an external pool and a house keep separate cost adjustments until each
   await expect(first.getByRole('button', { name: 'Senden' })).toHaveCount(0)
   await expect(first.getByRole('spinbutton')).toHaveCount(1)
   await expect(first.getByText(/Schwimmbad-Temperatursensor vorhanden/)).toHaveCount(0)
-  await expect(first.getByText(/Vorlauftemperatur für die Schwimmbadheizung/)).toBeVisible()
+  await expect(first.getByText(/Vorlauftemperatur für die Schwimmbadheizung/)).toHaveCount(0)
+  await expect(first.getByText(/Schwimmbad Temperatur Hysterese/)).toHaveCount(0)
   const firstInput = first.getByRole('spinbutton', { name: /Schwimmbad Temperatur Sollwert/i })
   const secondInput = second.getByRole('spinbutton', { name: /Heizgrenze/ })
   const original = [Number(await firstInput.inputValue()), Number(await secondInput.inputValue())]
@@ -1450,7 +1538,7 @@ test('F24 an external pool and a house keep separate cost adjustments until each
     if (report.total.covered || report.total.kwh || report.total.projected_seconds || report.total.forecast_seconds || report.total.projected_kwh) {
       await expect.poll(async () => Number(await cell.getAttribute('data-value'))).toBeCloseTo(report.total.kwh + report.total.projected_kwh, 8)
     } else {
-      await expect(cell).toHaveAttribute('data-state', 'unassigned')
+      await expect(cell).toHaveAttribute('data-state', 'missing')
     }
     return Object.values(JSON.parse(new URL(result.url()).searchParams.get('simulation') ?? '{}')) as Array<{ pool_target?: number; heat_limit: number }>
   }
@@ -1473,21 +1561,24 @@ test('F23 F28 the overview shows each selected period as energy and cost shares'
   const headers = { 'x-csrf-token': await csrf(page, root) }
   const { settings: original } = await (await page.request.get(settings)).json()
   const previousView = await (await page.request.get(profile)).json()
-  const dates = ['2018-04-02', '2018-04-03']
+  const dates = ['2018-04-02', '2018-04-03', '2018-04-04']
   const first = Date.parse(dates[0] + 'T00:00:00+02:00') / 1000
   const second = first + 86_400
-  const end = second + 86_400
+  const zero = second + 86_400
+  const end = zero + 86_400
   const range = `bucket >= ${first} AND bucket < ${end}`
-  const consumerCodes = ['circuit_1_1', 'circuit_1_2', 'hot_water']
+  const consumerCodes = ['circuit_1_1', 'circuit_1_2', 'hot_water', 'heater_hot_water']
   expect(await postgresSql(`SELECT COUNT(*) FROM energy_quarter WHERE ${range}`)).toBe('0')
   await postgresSql(`INSERT INTO energy_quarter (bucket, consumer, amount, covered)
-    SELECT stamp, code, CASE WHEN stamp < ${second} THEN 0.25 ELSE later END, 900
+    SELECT stamp, code, CASE WHEN stamp < ${second} THEN 0.25 WHEN stamp < ${zero} THEN later ELSE 0 END, 900
     FROM generate_series(${first}, ${end - 900}, 900) AS stamp
-    CROSS JOIN (VALUES ('circuit_1_1',0.5),('circuit_1_2',0.25),('hot_water',0.125)) AS usage(code,later)`)
+    CROSS JOIN (VALUES ('circuit_1_1',0.5),('circuit_1_2',0.25),('hot_water',0.125),('heater_hot_water',0.0625)) AS usage(code,later)`)
   try {
     const tariff = { valid_from: dates[0], name: 'Strom', components: [{ name: 'Strom', price: 25 }],
       vat_included: true, vat_percent: 0, fees: [] }
-    expect((await page.request.post(settings, { headers, data: { ...original, periods: [tariff] } })).ok()).toBe(true)
+    expect((await page.request.post(settings, { headers, data: {
+      ...original, periods: [tariff], assignment: { ...original.assignment, heater_hot_water_kw: 1 }
+    } })).ok()).toBe(true)
     const keys = ['chart:energy_day', 'chart:cost_day']
     expect((await page.request.post(profile, { headers, data: {
       level: 'standard', layout: { chosen: true, added: [keys[0]], circuits: {
@@ -1507,51 +1598,232 @@ test('F23 F28 the overview shows each selected period as energy and cost shares'
     const checkPie = async (key: string, expected: number[], amounts: number[], total: string) => {
       const pie = card(key).locator('.pie-chart')
       await expect(pie.getByRole('img')).toBeVisible()
-      await expect(pie.locator('[data-pie-total]')).toHaveText(total)
+      await expect(pie.locator('[data-card-sum="footer"] dd')).toHaveText(total)
       const slices = pie.locator('svg [data-slice]')
-      await expect(slices).toHaveCount(3)
+      await expect(slices).toHaveCount(consumerCodes.length + 1)
+      const first = pie.locator('.pie-legend > li').first()
+      await expect(first).toHaveAttribute('data-pie-consumer', 'total')
+      await expect(first).toContainText('Gesamte Anlage')
+      await expect(first).toHaveAttribute('data-share', '50')
+      expect(Number(await first.getAttribute('data-value'))).toBeCloseTo(amounts.reduce((sum, value) => sum + value, 0), 7)
       const percentages: number[] = []
       for (const [i, code] of consumerCodes.entries()) {
         const slice = pie.locator(`svg [data-slice="${code}"]`)
         const legend = pie.locator(`[data-pie-consumer="${code}"]`)
         await expect(slice).toBeAttached()
-        await expect(legend).toContainText(['Pool', 'Haus', 'Warmwasser'][i])
+        await expect(legend).toContainText(['Pool', 'Haus', 'Warmwasser', 'Heizeinsatz Warmwasser'][i])
         const share = Number(await legend.getAttribute('data-share'))
         percentages.push(share)
         expect(Number(await legend.getAttribute('data-value'))).toBeCloseTo(amounts[i], 7)
       }
-      expect(percentages.reduce((sum, share) => sum + share, 0)).toBe(100)
+      expect(percentages.reduce((sum, share) => sum + share, 0)).toBe(50)
       expect(percentages.sort((a, b) => b - a)).toEqual(expected)
     }
     await chooseDay(dates[0])
+    const costs = card('cost')
+    const water = 'report/chf/hot_water'
+    const waterRow = costs.locator(`[data-series="${water}"]`)
+    for (const code of consumerCodes) {
+      await expect(costs.locator(`[data-series="report/chf/${code}"]`)).toContainText(/6[.,]00\s+CHF/)
+    }
+    await expect(waterRow).toContainText('Warmwasser')
+    await expect(waterRow).toContainText(/6[.,]00\s+CHF/)
+    await openChartMenu(costs)
+    await costs.locator('[data-board-action="configure"]').click()
+    const dialog = page.getByRole('dialog', { name: 'Bearbeiten' })
+    const selectedWater = dialog.locator(`[data-chosen-series="${water}"]`)
+    await expect(selectedWater).toBeVisible()
+    await selectedWater.locator('[data-series-action="remove"]').click()
+    await expect(waterRow).toHaveCount(0)
+    const search = dialog.getByRole('searchbox')
+    await search.fill('Warmwasser')
+    await dialog.locator(`[data-option] input[value="${water}"]`).check()
+    await expect(selectedWater).toBeVisible()
+    await dialog.getByRole('radio', { name: 'Kreisdiagramm' }).check()
+    await page.keyboard.press('Escape')
+    await checkPie('cost', [13, 13, 12, 12], [6, 6, 6, 6], '48.00 CHF')
+    await openChartMenu(costs)
+    await costs.locator('[data-board-action="configure"]').click()
+    await dialog.getByRole('radio', { name: 'Zeitverlauf' }).check()
+    await page.keyboard.press('Escape')
+    await openChartTable(costs)
+    const history = costs.locator('[data-chart-table-content]')
+    await expect(history.locator('thead [data-edit-label="report/chf/total"]')).toHaveText('Gesamte Anlage')
+    await expect(history.locator(`thead [data-edit-label="${water}"]`)).toHaveText('Warmwasser')
+    await page.keyboard.press('Escape')
+    await openChartMenu(costs)
+    await costs.locator('[data-board-action="configure"]').click()
+    await dialog.getByRole('radio', { name: 'Aktuelle Messwerte' }).check()
+    await page.keyboard.press('Escape')
+    await expect(waterRow).toContainText(/6[.,]00\s+CHF/)
     await openChartMenu(card(keys[0]))
     await card(keys[0]).locator('[data-board-action="configure"]').click()
-    const dialog = page.getByRole('dialog', { name: 'Bearbeiten' })
     await dialog.getByRole('radio', { name: 'Kreisdiagramm' }).check()
-    await expect(dialog.getByRole('searchbox')).toBeHidden()
+    await expect(dialog.getByRole('searchbox')).toBeVisible()
     await page.keyboard.press('Escape')
-    await checkPie(keys[0], [34, 33, 33], [24, 24, 24], '72.0 kWh')
+    await checkPie(keys[0], [13, 13, 12, 12], [24, 24, 24, 24], '192.0 kWh')
     await page.getByRole('button', { name: 'Kachel hinzufügen' }).click()
     const picker = page.getByRole('dialog', { name: 'Kachel hinzufügen' })
     await picker.getByRole('button', { name: 'Messwerte und Vorlagen' }).click()
     await picker.getByRole('combobox', { name: 'Karte auswählen' }).selectOption(keys[1])
     await picker.getByRole('radio', { name: 'Kreisdiagramm' }).check()
     await picker.getByRole('button', { name: 'Hinzufügen', exact: true }).click()
-    await checkPie(keys[1], [34, 33, 33], [6, 6, 6], '18.00 CHF')
+    await checkPie(keys[1], [13, 13, 12, 12], [6, 6, 6, 6], '48.00 CHF')
     await chooseDay(dates[1])
-    await checkPie(keys[0], [57, 29, 14], [48, 24, 12], '84.0 kWh')
-    await checkPie(keys[1], [57, 29, 14], [12, 6, 3], '21.00 CHF')
+    await checkPie(keys[0], [27, 13, 7, 3], [48, 24, 12, 6], '180.0 kWh')
+    await checkPie(keys[1], [27, 13, 7, 3], [12, 6, 3, 1.5], '45.00 CHF')
+    const pies = page.locator('section.board .slot').filter({ has: page.locator('.pie-chart') })
+    const order = await pies.evaluateAll(cards => cards.map(card => card.getAttribute('data-card')))
+    expect(order).toEqual(keys)
+    await chooseDay(dates[2])
+    await expect(card('cost').locator('.reading-feature > .value')).toHaveText(/^0[.,]00\s+CHF$/)
+    for (const [key, unit] of [[keys[0], '0.0 kWh'], [keys[1], '0.00 CHF']]) {
+      await expect(card(key).locator('[data-card-sum="footer"] dd')).toHaveText(unit)
+      await expect(card(key).locator('.pie-legend > li').first()).toContainText('Gesamte Anlage')
+      await expect(card(key).locator('svg [data-slice]')).toHaveCount(0)
+    }
     await expect.poll(async () => (await (await page.request.get(profile)).json()).layout?.display)
       .toMatchObject(Object.fromEntries(keys.map(key => [key, 'distribution'])))
     await page.reload()
     await chooseDay(dates[1])
-    await checkPie(keys[0], [57, 29, 14], [48, 24, 12], '84.0 kWh')
+    await checkPie(keys[0], [27, 13, 7, 3], [48, 24, 12, 6], '180.0 kWh')
+    await checkPie(keys[1], [27, 13, 7, 3], [12, 6, 3, 1.5], '45.00 CHF')
+    await expect.poll(() => pies.evaluateAll(cards => cards.map(card => card.getAttribute('data-card')))).toEqual(order)
   } finally {
     try {
       expect((await page.request.post(settings, { headers, data: original })).ok()).toBe(true)
-      expect((await page.request.post(profile, { headers, data: { level: previousView.level, layout: previousView.layout } })).ok()).toBe(true)
+      if (previousView.level == null || previousView.layout == null) {
+        await resetView(page, 'postgres')
+      } else {
+        expect((await page.request.post(profile, { headers, data: { level: previousView.level, layout: previousView.layout } })).ok()).toBe(true)
+      }
     } finally {
-      await postgresSql(`DELETE FROM energy_quarter WHERE ${range} AND consumer IN ('circuit_1_1','circuit_1_2','hot_water')`)
+      await postgresSql(`DELETE FROM energy_quarter WHERE ${range} AND consumer IN ('circuit_1_1','circuit_1_2','hot_water','heater_hot_water')`)
+    }
+  }
+})
+
+test('F23 F28 the consumption and cost cards show different shares for the same energy at two rates', async ({ page }) => {
+  await page.setViewportSize({ width: 1720, height: 1000 })
+  await loggedIn(page, 'postgres')
+  const root = base('postgres')
+  const settings = root + '/api/energy/settings'
+  const profile = root + '/api/view'
+  const headers = { 'x-csrf-token': await csrf(page, root) }
+  const { settings: original } = await (await page.request.get(settings)).json()
+  const previousView = await (await page.request.get(profile)).json()
+  const date = '2018-04-09'
+  const start = Date.parse(date + 'T00:00:00+02:00') / 1000
+  const end = start + 86_400
+  const range = `bucket >= ${start} AND bucket < ${end} AND consumer = 'hot_water'`
+  expect(await postgresSql(`SELECT COUNT(*) FROM energy_quarter WHERE ${range}`)).toBe('0')
+  await postgresSql(`INSERT INTO energy_quarter (bucket, consumer, amount, covered)
+    SELECT stamp, 'hot_water', 0.25, 900 FROM generate_series(${start}, ${end - 900}, 900) AS stamp`)
+  const card = (key: string) => page.locator(`[data-card="${key}"]`)
+  try {
+    const period = {
+      ...tariff('08:00').periods[0], valid_from: date, vat_included: true, fees: [],
+      components: [{ name: 'Energie', price: 30, price_low: 15 }],
+    }
+    expect((await page.request.post(settings, { headers, data: { ...original, periods: [period] } })).ok()).toBe(true)
+    await resetView(page, 'postgres')
+    await page.goto(root)
+    const datePicker = page.locator('.overview .period-control')
+    await datePicker.locator('.period-date').click()
+    const field = datePicker.locator('.period-picker input[type="date"]')
+    await field.fill(date)
+    await field.press('Escape')
+    await expect(card('cost').locator('.reading-feature .value')).toHaveText(/5[.,]40\s+CHF/)
+    await page.getByRole('button', { name: 'Kachel hinzufügen' }).click()
+    const picker = page.getByRole('dialog', { name: 'Kachel hinzufügen' })
+    await picker.getByRole('button', { name: 'Messwerte und Vorlagen' }).click()
+    await picker.getByRole('combobox', { name: 'Karte auswählen' }).selectOption({ label: 'Energieverbrauch' })
+    await picker.getByRole('button', { name: 'Hinzufügen', exact: true }).click()
+    const consumption = card('consumption')
+    await expect(consumption.locator('.reading-feature .value')).toHaveText(/24[.,]0\s+kWh/)
+    await expect(consumption.locator('[data-series="report/kwh/hot_water"]')).toContainText('Warmwasser')
+    for (const { key, unit, total, amounts, percentages } of [
+      { key: 'consumption', unit: 'kwh', total: /24[.,]0\s+kWh/, amounts: [12, 12], percentages: [50, 50] },
+      { key: 'cost', unit: 'chf', total: /5[.,]40\s+CHF/, amounts: [3.6, 1.8], percentages: [67, 33] },
+    ]) {
+      const tile = card(key)
+      const edit = page.getByRole('dialog', { name: 'Bearbeiten' })
+      const openEditor = async () => {
+        await openChartMenu(tile)
+        await tile.locator('[data-board-action="configure"]').click()
+      }
+      await openEditor()
+      const consumers = edit.locator(`[data-chosen-series]:not([data-chosen-series="report/${unit}/total"])`)
+      const consumerCount = await consumers.count()
+      for (let index = 0; index < consumerCount; index++) {
+        await consumers.first().locator('[data-series-action="remove"]').click()
+      }
+      for (const [code, label] of [['tariff_high', 'Hochtarif'], ['tariff_low', 'Niedertarif']]) {
+        await edit.getByRole('searchbox').fill(label)
+        await edit.locator(`[data-option] input[value="report/${unit}/${code}"]`).check()
+      }
+      await edit.getByRole('radio', { name: 'Kreisdiagramm' }).check()
+      await edit.getByRole('group', { name: 'Grosser Wert' }).getByRole('checkbox', { name: '1. Wert', exact: true }).check()
+      await page.keyboard.press('Escape')
+      const pie = tile.locator('.pie-chart')
+      await expect(pie.getByRole('img')).toBeVisible()
+      const feature = pie.locator('dl[data-pie-feature]')
+      await expect(feature.locator('dd')).toHaveText(total)
+      await expect(pie.locator('[data-card-sum="footer"] dd')).toHaveText(unit === 'chf' ? '10.80 CHF' : '48.0 kWh')
+      await expect.poll(async () => {
+        const [reading, drawing, legend] = await Promise.all([
+          feature.boundingBox(), pie.getByRole('img').boundingBox(), pie.locator('.pie-legend').boundingBox(),
+        ])
+        return reading && drawing && legend && reading.y + reading.height <= legend.y && reading.x >= drawing.x + drawing.width
+      }).toBe(true)
+      await expect(pie.locator('svg [data-slice]')).toHaveCount(2)
+      await openChartTable(pie)
+      await expect(tile.locator('[data-chart-table-content] tbody tr').first()).toContainText('Gesamte Anlage')
+      await page.keyboard.press('Escape')
+      for (const [index, code] of ['tariff_high', 'tariff_low'].entries()) {
+        const row = pie.locator(`[data-pie-consumer="${code}"]`)
+        expect(Number(await row.getAttribute('data-value'))).toBeCloseTo(amounts[index], 6)
+        await expect(row).toHaveAttribute('data-share', String(percentages[index]))
+      }
+      if (key === 'cost') {
+        await openEditor()
+        const large = edit.getByRole('group', { name: 'Grosser Wert' })
+        await large.getByRole('checkbox', { name: 'Summe', exact: true }).check()
+        await page.keyboard.press('Escape')
+        await expect(pie.locator('.pie-feature dd')).toHaveText('10.80 CHF')
+        await expect(pie.locator('[data-card-sum="footer"]')).toHaveCount(0)
+        await expect(pie.locator('.pie-legend > li').first()).toContainText('Gesamte Anlage')
+        await expect(pie.locator('[data-pie-consumer="total"]')).toHaveAttribute('data-share', '50')
+        await expect(pie.locator('svg [data-slice]')).toHaveCount(3)
+        await openChartTable(pie)
+        const table = tile.locator('[data-chart-table-content]')
+        await expect(table.locator('tbody tr').first()).toContainText('Gesamte Anlage')
+        await expect(table.locator('tfoot')).toContainText('10.80 CHF')
+        await page.keyboard.press('Escape')
+
+        await openEditor()
+        await edit.getByRole('searchbox').fill('Warmwasser')
+        const water = `report/${unit}/hot_water`
+        await edit.locator(`[data-option] input[value="${water}"]`).check()
+        await page.keyboard.press('Escape')
+        await expect(pie.locator('svg [data-slice]')).toHaveCount(4)
+        await expect(pie.locator('.pie-feature dd')).toHaveText('16.20 CHF')
+        await openEditor()
+        await edit.locator(`[data-chosen-series="${water}"] [data-series-action="remove"]`).click()
+        await large.getByRole('checkbox', { name: '1. Wert', exact: true }).check()
+        await page.keyboard.press('Escape')
+        await expect(pie.getByRole('img')).toBeVisible()
+      }
+    }
+    await expect.poll(async () => (await (await page.request.get(profile)).json()).layout?.feature_value)
+      .toMatchObject({ cost: true, consumption: true })
+  } finally {
+    try {
+      expect((await page.request.post(settings, { headers, data: original })).ok()).toBe(true)
+      if (previousView.level == null || previousView.layout == null) await resetView(page, 'postgres')
+      else expect((await page.request.post(profile, { headers, data: { level: previousView.level, layout: previousView.layout } })).ok()).toBe(true)
+    } finally {
+      await postgresSql(`DELETE FROM energy_quarter WHERE ${range}`)
     }
   }
 })
@@ -1684,18 +1956,16 @@ test('F24 circuit allocations, fixed fees and totals follow the recorded consume
     }))
     const costName = (r: typeof consumerRows[number]) => r.unknown ? `Grundgebühren für ${r.name}` : r.name
     const money = consumerRows.filter(r => !r.unknown || r.chf !== 0 || r.projectedChf !== 0).map(costName)
-    if (report.total.fees_unallocated_chf !== 0) money.push(labels['energy.fees_unallocated'])
-    money.push(...consumerRows.filter(r => r.projectedChf !== 0).map(r => costName(r) + ': Hochrechnung'))
-    if (report.total.projected_fees_unallocated_chf !== 0) money.push(labels['energy.fees_unallocated'] + ': Hochrechnung')
+    if (report.total.fees_unallocated_chf !== 0 || report.total.projected_fees_unallocated_chf !== 0) money.push(labels['energy.fees_unallocated'])
     const energy = consumerRows.filter(r => !r.unknown).map(r => r.name)
-    energy.push(...consumerRows.filter(r => r.projectedKwh !== 0).map(r => r.name + ': Hochrechnung'))
+    energy.push(...consumerRows.filter(r => r.unknown && r.projectedKwh !== 0).map(r => r.name))
     const charts = page.locator('section.energy-page figure[data-chart]')
     for (const [chart, expected, field] of [[charts.nth(0), money, 'chf'], [charts.nth(1), energy, 'kwh']] as const) {
       const projectedField = `projected_${field}` as const
       const totalsOnly = needsInstallationTotal(report, field)
       const totalLabel = 'Gesamte Anlage'
       const inventory = totalsOnly
-        ? [...(report.rows.some(r => r[field] !== 0) ? [totalLabel] : []), ...(report.rows.some(r => r[projectedField] !== 0) ? [`${totalLabel}: Hochrechnung`] : [])]
+        ? (report.rows.some(r => r[field] !== 0 || r[projectedField] !== 0) ? [totalLabel] : [])
         : expected
       await expect.poll(async () => await chart.locator('thead th').evaluateAll(cells => cells.slice(1, -1).map(cell => cell.textContent!.trim()))).toEqual(inventory)
       const segments = await chart.locator('svg rect[data-value]').evaluateAll((parts) => parts.map((part) => part.getAttribute('data-value')))
@@ -1704,6 +1974,10 @@ test('F24 circuit allocations, fixed fees and totals follow the recorded consume
     }
   }
   try {
+    // Hold the water temperature below the fake's normal range before discovery. An upward
+    // step inside the recorder's lookback would register a hot-water cycle in this heating test.
+    await fake('values', 'POST', { unit: '3/1', id: 1001, value: 40 })
+    await fake('values', 'POST', { unit: '1007/1', id: 1021, value: 40 })
     await fake('config', 'POST', { unit: '1/3', config: { enabled: true } })
     for (const unit of ['1/1', '1/2', '1/3']) {
       await fake('values', 'POST', { unit, id: 1001, value: 38 })
@@ -1717,9 +1991,6 @@ test('F24 circuit allocations, fixed fees and totals follow the recorded consume
     await loggedIn(page, 'mysql')
     original = (await (await page.request.get(`${root}/api/energy/settings`)).json()).settings
     await fake('values', 'POST', { unit: '1007/1', id: 1049, value: 6 })
-    await fake('values', 'POST', { unit: '1007/1', id: 1114, value: 73 })
-    await fake('values', 'POST', { unit: '3/1', id: 1001, value: 45 })
-    await fake('values', 'POST', { unit: '1007/1', id: 1021, value: 45 })
     await save(tariff())
     await energyPage(page)
     await recordedState(1)
@@ -1791,17 +2062,27 @@ test('F24 circuit allocations, fixed fees and totals follow the recorded consume
   }
 })
 
-/** The report the page asks for next, by a part of its address, and the action that makes it ask. */
+/** The report requested by an action, with the expected query parameters. */
 async function reportOf (page: Page, address: string, action: () => Promise<void>): Promise<{ url: URL, report: { from: string, to: string, step: string, rows: Array<{ label: string, start: number, end: number }>, total: { start: number, end: number, projected_chf: number } } }> {
-  const answer = page.waitForResponse((r) => r.url().includes('/api/energy/report?') && r.url().includes(address) && r.request().method() === 'GET')
+  const query = [...new URLSearchParams(address)]
+  const requested = page.waitForRequest((request) => {
+    const url = new URL(request.url())
+    return request.method() === 'GET' && url.pathname.endsWith('/api/energy/report')
+      && query.every(([name, value]) => url.searchParams.get(name) === value)
+  })
   await action()
-  const response = await answer
+  const request = await requested
+  const response = await request.response()
+  if (!response) throw new Error(`No response for ${request.url()}`)
   expect(response.status()).toBe(200)
   return { url: new URL(response.url()), report: (await response.json()).report }
 }
 
 /** A date YYYY-MM-DD by the clock of Zurich, `offset` days from today. */
-const zurichDay = (offset: number): string => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Zurich' }).format(new Date(Date.now() + offset * 86_400_000))
+const zurichDay = (offset: number, at = Date.now()): string => {
+  const localDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Zurich' }).format(new Date(at))
+  return new Date(Date.parse(localDate) + offset * 86_400_000).toISOString().slice(0, 10)
+}
 
 test('F24 both 24-hour charts fill recorded gaps from matching Swiss hours and let readers inspect measured zero', async ({ page }) => {
   const day = zurichDay(-3)
@@ -1892,7 +2173,7 @@ test('F24 both 24-hour charts fill recorded gaps from matching Swiss hours and l
       const readout = chart.locator('.chart-readout')
       await expect(readout).toBeVisible()
       await expect(readout).toContainText('04:00')
-      await expect(readout.locator('dd')).toHaveText(zeroText)
+      await expect(readout.locator('dd').last()).toHaveText(zeroText)
       await expect(slider).toHaveAttribute('aria-valuetext', zeroText)
       await slider.press('ArrowLeft')
       await expect(slider).toHaveAttribute('aria-valuetext', /^03:00/)
@@ -1936,6 +2217,11 @@ test('F26 keyboard navigation keeps distinct 24-hour windows on the 25-hour Swis
 })
 
 test('F26 the day shows exactly the 24 hours up to now across midnight; «Früher» and «Später» move by 24 hours, and any other date shows its calendar day', async ({ page }) => {
+  const until = Math.floor(Date.now() / 1000)
+  const localDate = zurichDay(0, until * 1000)
+  const yesterday = zurichDay(-1, until * 1000)
+  const tomorrow = zurichDay(1, until * 1000)
+  await page.clock.setFixedTime(new Date(until * 1000))
   await loggedIn(page, 'postgres')
   // A fixed fee keeps the circuit in the report while its recordings are unavailable.
   const withFees = { ...tariff(), fee_allocation: { mode: 'fixed', shares: { circuit_1_1: 100 } } }
@@ -1947,11 +2233,8 @@ test('F26 the day shows exactly the 24 hours up to now across midnight; «Frühe
   const endDate = page.locator('.energy-page .page-head .period-control .period-date')
 
   // «Tag» with today: exactly the 24 hours that end now, per clock hour, the first and the last one partial
-  const before = Math.floor(Date.now() / 1000)
-  const now = await reportOf(page, 'until=', async () => await page.getByRole('button', { name: '24 Stunden', exact: true }).click())
-  const until = Number(now.url.searchParams.get('until'))
-  expect(until).toBeGreaterThanOrEqual(before - 60)
-  expect(until).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 60)
+  const now = await reportOf(page, `until=${until}`, () => page.getByRole('button', { name: '24 Stunden', exact: true }).click())
+  expect(Number(now.url.searchParams.get('until'))).toBe(until)
   expect(now.report.step).toBe('hour')
   expect(now.report.total.end).toBe(until)
   expect(now.report.total.end - now.report.total.start).toBe(86_400)
@@ -1963,35 +2246,35 @@ test('F26 the day shows exactly the 24 hours up to now across midnight; «Frühe
   // the hours follow each other across midnight; every row but the first and the last is a whole clock hour
   for (let i = 1; i < rows.length; i++) expect(rows[i].start, labels.join(', ')).toBe(rows[i - 1].end)
   for (const r of rows.slice(1, -1)) expect(r.end - r.start).toBe(3600)
-  const startDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Zurich' }).format(new Date(rows[0].start * 1000))
-  expect(labels[0].slice(0, 10)).toBe(startDay)
-  expect(labels[labels.length - 1].slice(0, 10)).toBe(zurichDay(0))
+  expect(labels[0].slice(0, 10)).toBe(zurichDay(0, rows[0].start * 1000))
+  expect(labels[labels.length - 1].slice(0, 10)).toBe(zurichDay(0, rows[rows.length - 1].start * 1000))
   expect(labels.every((l) => /^\d{4}-\d\d-\d\d \d\d:00$/.test(l))).toBe(true)
   // the axis names the real clock hours
   const ticks = page.locator('section.energy-page figure[data-chart]').first().locator('text.tick').filter({ hasText: /^\d\d:00$/ })
   await expect(ticks.first()).toBeAttached()
-  await expect(endDate).toHaveText(zurichDay(0).split('-').reverse().join('.'))
+  await expect(endDate).toHaveText(localDate.split('-').reverse().join('.'))
 
   // «Früher» moves the 24 hours back by 24 hours, «Später» forward again
-  const back = await reportOf(page, 'until=', async () => await earlier.click())
-  expect(Number(back.url.searchParams.get('until'))).toBe(until - 86_400)
+  const earlierEnd = until - 86_400
+  const back = await reportOf(page, `until=${earlierEnd}`, () => earlier.click())
+  expect(Number(back.url.searchParams.get('until'))).toBe(earlierEnd)
+  expect(back.report.total.end).toBe(earlierEnd)
   expect(back.report.total.end - back.report.total.start).toBe(86_400)
-  await expect(endDate).toHaveText(zurichDay(-1).split('-').reverse().join('.'))
+  await expect(endDate).toHaveText(zurichDay(0, earlierEnd * 1000).split('-').reverse().join('.'))
   await expect(earlier).toHaveText('‹')
   await expect(later).toHaveText('›')
-  const again = await reportOf(page, 'until=', async () => await later.click())
+  const again = await reportOf(page, `until=${until}`, () => later.click())
   expect(Number(again.url.searchParams.get('until'))).toBe(until)
+  expect(again.report.total.end).toBe(until)
 
   // «Später» from today shows tomorrow's calendar day, projected; «Früher» returns to the 24 hours up to now
-  const tomorrow = zurichDay(1)
   const next = await reportOf(page, `from=${tomorrow}&to=${tomorrow}&step=hour`, async () => await later.click())
   expect(next.report.rows[0].label).toBe(`${tomorrow} 00:00`)
   await expect(endDate).toHaveText(tomorrow.split('-').reverse().join('.'))
-  const today = await reportOf(page, 'until=', async () => await earlier.click())
-  expect(Number(today.url.searchParams.get('until'))).toBeGreaterThanOrEqual(until)
+  const today = await reportOf(page, `until=${until}`, () => earlier.click())
+  expect(today.report.total.end).toBe(until)
 
   // a date chosen in the field shows its calendar day from 00:00 to 24:00: yesterday, and tomorrow, which stays tomorrow
-  const yesterday = zurichDay(-1)
   await endDate.click()
   const past = await reportOf(page, `from=${yesterday}&to=${yesterday}&step=hour`, async () => await date.fill(yesterday))
   expect(past.report.rows[0].label).toBe(`${yesterday} 00:00`)
@@ -2004,9 +2287,9 @@ test('F26 the day shows exactly the 24 hours up to now across midnight; «Frühe
   await expect(date).toHaveValue(tomorrow)
   expect(chosen.report.total.projected_chf).toBeGreaterThan(0)
   // choosing today again shows the 24 hours up to now
-  const latest = await reportOf(page, 'until=', async () => await page.getByRole('button', { name: 'Zu heute springen' }).click())
-  await expect(endDate).toHaveText(zurichDay(0).split('-').reverse().join('.'))
-  expect(Number(latest.url.searchParams.get('until'))).toBeGreaterThanOrEqual(until)
+  const latest = await reportOf(page, `until=${until}`, () => page.getByRole('button', { name: 'Zu heute springen' }).click())
+  await expect(endDate).toHaveText(localDate.split('-').reverse().join('.'))
+  expect(latest.report.total.end).toBe(until)
   const historyPage = await page.context().newPage()
   await endDate.click()
   for (const [day, hours] of [['2024-03-31', 23], ['2024-10-27', 25]] as const) {
@@ -2215,21 +2498,18 @@ test('F24 projected energy is marked in the table and in both charts, and the to
     const charts = page.locator('section.energy-page figure[data-chart]')
     await expect(charts).toHaveCount(2)
     // A second pump may run during this observation. Check the chart against the report for the same range.
-    const german: Record<string, string> = JSON.parse(readFileSync('crates/i18n/de.json', 'utf8'))
-    const projectedName = (name: string): string => german['energy.consumer_projection'].replace('{name}', name)
-    const tableRows = await Promise.all(report.consumers.filter(code => code !== 'other' && report.total.consumers[code]).map(async code => {
-      const heading = row(page, code).locator('th')
-      return { name: await heading.count() ? (await heading.innerText()).trim() : german['energy.consumer_' + code],
-        kwh_projected: report.total.consumers[code].projected_kwh, chf_projected: report.total.consumers[code].projected_chf }
+    const tableRows = report.consumers.filter(code => code !== 'other' && report.total.consumers[code]).map(code => ({
+      code, kwh_projected: report.total.consumers[code].projected_kwh, chf_projected: report.total.consumers[code].projected_chf
     }))
-    if (report.total.projected_fees_unallocated_chf !== 0) tableRows.push({ name: german['energy.fees_unallocated'], kwh_projected: 0, chf_projected: report.total.projected_fees_unallocated_chf })
+    if (report.total.projected_fees_unallocated_chf !== 0) tableRows.push({ code: 'fees', kwh_projected: 0, chf_projected: report.total.projected_fees_unallocated_chf })
     for (const [index, [field, unit, decimals]] of ([['chf_projected', 'CHF', 2], ['kwh_projected', 'kWh', 1]] as const).entries()) {
       const chart = charts.nth(index)
       await expect(chart.locator('.legend')).toHaveCount(0)
-      const consumerAmounts = new Map(tableRows.filter(r => r[field] !== 0).map(r => [projectedName(r.name), reportNumber(r[field])] as const))
+      const metric = unit === 'CHF' ? 'chf' : 'kwh'
+      const consumerAmounts = new Map(tableRows.filter(r => r[field] !== 0).map(r => [`report/${metric}/${r.code}`, reportNumber(r[field])] as const))
       const projectedTotal = await amount(page, 'total', field)
       const expected = needsInstallationTotal(report, unit === 'CHF' ? 'chf' : 'kwh')
-        ? new Map([[projectedName(german['energy.system_consumption']), projectedTotal]])
+        ? new Map([[`report/${metric}/total`, projectedTotal]])
         : consumerAmounts
       const named = await chartAmounts(chart, true)
       expect([...named.keys()].sort(), `${unit}: projected series match the report`).toEqual([...expected.keys()].sort())

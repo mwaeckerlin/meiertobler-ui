@@ -58,7 +58,9 @@ pub fn monitored_series(catalogue: &Catalogue, enabled: &[Unit]) -> Vec<Series> 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Observation {
     Value(f64),
-    /// The sensor reads −273.15 or the device sent `null`.
+    /// The sensor is explicitly reported as unconnected (−273.15 °C).
+    Unconnected,
+    /// The device sent `null` without identifying an unconnected sensor.
     Missing,
     /// The SmartGuard reported that this datapoint is unavailable on this installation.
     Unavailable,
@@ -69,6 +71,7 @@ pub enum Observation {
 impl Observation {
     pub fn of(reading: &Reading) -> Observation {
         match reading {
+            reading if reading.unconnected_sensor() => Observation::Unconnected,
             Reading::Missing { .. } => Observation::Missing,
             reading => reading.number().map_or(Observation::Failed, Observation::Value),
         }
@@ -561,8 +564,8 @@ fn device_families(readings: &BTreeMap<Series, Observation>) -> Vec<Family> {
     for (series, observation) in readings.iter().filter(|(series, _)| has_missing_flag(catalogue, **series)) {
         let flag = match observation {
             Observation::Value(_) => 0.0,
-            Observation::Missing => 1.0,
-                    Observation::Unavailable | Observation::Failed => continue,
+            Observation::Missing | Observation::Unconnected => 1.0,
+            Observation::Unavailable | Observation::Failed => continue,
         };
         missing.add(vec![("unit", series.unit.key()), ("datapoint", series.id.to_string())], flag);
     }

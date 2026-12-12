@@ -51,6 +51,16 @@ pub fn number(value: f64, decimals: usize) -> String {
     intl_number(value, decimals, true).unwrap_or_else(|| format!("{:.*}", decimals, rounded_zero(value, decimals)))
 }
 
+/// Decimal places for readings, according to their unit.
+pub fn unit_decimals(unit: Option<&str>, value: f64) -> usize {
+    match unit {
+        Some("°C" | "K" | "kWh") => 1,
+        Some("CHF") => 2,
+        _ if value.fract() == 0.0 => 0,
+        _ => 2,
+    }
+}
+
 /// The same without a thousands separator, for codes, counts and the text of an input.
 pub fn number_plain(value: f64, decimals: usize) -> String {
     intl_number(value, decimals, false).unwrap_or_else(|| format!("{:.*}", decimals, rounded_zero(value, decimals)))

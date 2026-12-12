@@ -3,7 +3,7 @@ use crate::board::SeriesOption;
 use crate::board_move::ChartGrip;
 use crate::icons::{Icon, icon};
 use crate::text::{abbreviated, t, tf};
-use crate::view::{CardDisplay, Level, level};
+use crate::view::{CardDisplay, CardSum, Layout, Level, level};
 use leptos::{html, prelude::*};
 use std::collections::{BTreeMap, BTreeSet};
 use wasm_bindgen::JsCast;
@@ -14,6 +14,9 @@ pub struct ChartEdit {
     pub series: Vec<String>,
     pub display: CardDisplay,
     pub daily_extrema: bool,
+    pub feature_value: Option<bool>,
+    pub feature_label: bool,
+    pub sum: Option<CardSum>,
     pub x: Option<String>,
 }
 
@@ -35,7 +38,7 @@ fn source_labels(options: &[SeriesOption]) -> BTreeMap<&str, String> {
 }
 
 /// Name one reading with its source, or name the sources compared by several readings.
-pub fn selection_title(keys: &[String], options: &[SeriesOption]) -> String {
+fn selection_title(keys: &[String], options: &[SeriesOption]) -> String {
     let labels = source_labels(options);
     let mut seen = BTreeSet::new();
     let mut parts = Vec::new();
@@ -46,6 +49,12 @@ pub fn selection_title(keys: &[String], options: &[SeriesOption]) -> String {
         if seen.insert(id) { parts.push(labels[id].as_str()); }
     }
     parts.join(" · ")
+}
+
+pub(crate) fn automatic_title(keys: &[String], options: &[SeriesOption], preset: Option<(&str, &[String])>) -> String {
+    if let Some((title, native)) = preset && keys == native { return title.to_owned(); }
+    let selected = selection_title(keys, options);
+    if selected.is_empty() { preset.map_or_else(String::new, |(title, _)| title.to_owned()) } else { selected }
 }
 
 #[derive(Clone, PartialEq)]
@@ -95,14 +104,16 @@ fn focus_after_remove(dialog: NodeRef<html::Dialog>, key: Option<String>, search
 pub fn ChartEditor(
     initial: ChartEdit,
     #[prop(optional)] creating: bool,
+    #[prop(optional)] preset_key: String,
+    #[prop(optional_no_strip)] preset_title: Option<(String, Vec<String>)>,
     options: Signal<Vec<SeriesOption>>,
     value_options: Signal<Vec<SeriesOption>>,
     #[prop(optional_no_strip)] on_preview: Option<Callback<Vec<String>>>,
     #[prop(optional)] can_distribute: bool,
     #[prop(optional_no_strip)] tile_distribution: Option<Callback<String, bool>>,
     tiles: Signal<Vec<(String, String, String)>>,
-    #[prop(optional)] on_add_tile: Option<Callback<(String, CardDisplay, bool)>>,
-    #[prop(optional)] on_tile_defaults: Option<Callback<String, (CardDisplay, bool, Vec<String>)>>,
+    #[prop(optional)] on_add_tile: Option<Callback<(String, ChartEdit)>>,
+    #[prop(optional)] on_tile_defaults: Option<Callback<String, ChartEdit>>,
     #[prop(optional)] on_reset: Option<Callback<()>>,
     on_save: Callback<ChartEdit>,
     on_cancel: Callback<()>,
@@ -117,18 +128,33 @@ pub fn ChartEditor(
     };
     on_cleanup(stop_timer);
     let title = RwSignal::new(initial.title.unwrap_or_default());
-    let chosen = RwSignal::new(initial.series);
-    let x = RwSignal::new(initial.x);
+    let x_first = RwSignal::new(initial.x.is_some());
+    let mut ordered = initial.series;
+    if initial.display == CardDisplay::History && let Some(axis) = initial.x {
+        ordered.retain(|key| *key != axis);
+        ordered.insert(0, axis);
+    }
+    let chosen = RwSignal::new(ordered);
     let display = RwSignal::new(initial.display);
     let daily_extrema = RwSignal::new(initial.daily_extrema);
+    let feature_value = RwSignal::new(initial.feature_value);
+    let feature_label = RwSignal::new(initial.feature_label);
+    let sum = RwSignal::new(initial.sum);
+    let preset_key = StoredValue::new(preset_key);
     let query = RwSignal::new(String::new());
     let tile_mode = RwSignal::new(false);
     let confirm_reset = RwSignal::new(false);
     let tile_key = RwSignal::new(String::new());
     let tile_display = RwSignal::new(CardDisplay::Values);
     let tile_extrema = RwSignal::new(false);
+    let tile_feature = RwSignal::new(None::<bool>);
+    let tile_feature_label = RwSignal::new(false);
+    let tile_sum = RwSignal::new(None::<CardSum>);
     let tile_series = RwSignal::new(Vec::<String>::new());
     let active_display = move || if tile_mode.get() { tile_display.get() } else { display.get() };
+    let active_sum = move || if tile_mode.get() { tile_sum } else { sum };
+    let active_feature_label = move || if tile_mode.get() { tile_feature_label } else { feature_label };
+    let sum_mode = move || active_sum().get().unwrap_or_else(|| CardSum::for_display(active_display()));
     let offers_distribution = move || {
         if tile_mode.get() {
             tile_distribution.is_some_and(|check| check.run(tile_key.get()))
@@ -141,11 +167,31 @@ pub fn ChartEditor(
     let offers_extrema = move || {
         let keys = if tile_mode.get() { tile_series } else { chosen };
         active_display() == CardDisplay::Values && keys.with(|keys|
-            history_options.with(|rows| rows.iter().any(|row| can_choose(row) && row.numeric && keys.contains(&row.key))))
+            history_options.with(|rows| rows.iter().any(|row| can_choose(row) && row.extrema && keys.contains(&row.key))))
     };
-    let active_options = move || if display.get() == CardDisplay::Values { value_options } else { history_options };
+    let has_feature = move || {
+        if sum_mode() == CardSum::Featured { return false; }
+        let (preference, keys) = if tile_mode.get() { (tile_feature, tile_series) } else { (feature_value, chosen) };
+        preference.get().unwrap_or_else(|| {
+            if active_display() == CardDisplay::Distribution { return false; }
+            let single = keys.with(|keys| keys.len() == 1);
+            if tile_mode.get() { tile_key.with(|key| Layout::default_card_feature(key, single)) }
+            else { preset_key.with_value(|key| Layout::default_card_feature(key, single)) }
+        })
+    };
+    let offers_sum = move || {
+        if active_display() == CardDisplay::History { return false; }
+        let keys = if tile_mode.get() { tile_series } else { chosen };
+        keys.with(|keys| value_options.with(|options| {
+            let first = keys.first().and_then(|key| options.iter().find(|row| row.key == *key && row.numeric));
+            first.is_some_and(|first| keys.iter().all(|key| options.iter()
+                .any(|row| row.key == *key && row.numeric && row.unit == first.unit)))
+        }))
+    };
+    let active_options = move || if display.get() == CardDisplay::History { history_options } else { value_options };
     let options = Signal::derive(move || active_options().with(|rows| rows.iter()
-        .filter(|row| can_choose(row)).cloned().collect::<Vec<_>>()));
+        .filter(|row| can_choose(row) && (display.get() != CardDisplay::Distribution || row.numeric))
+        .cloned().collect::<Vec<_>>()));
     let tile_options = Memo::new(move |_| tiles.with(|all| {
         let mut grouped = BTreeMap::<String, Vec<(String, String)>>::new();
         for (part, key, name) in all {
@@ -180,7 +226,7 @@ pub fn ChartEditor(
     // readings available for the current display and user level.
     let catalogue = Memo::new(move |_| {
         let mut rows = BTreeMap::new();
-        let other = if display.get() == CardDisplay::Values { history_options } else { value_options };
+        let other = if display.get() == CardDisplay::History { value_options } else { history_options };
         other.with(|all| chosen.with(|selected| {
             for item in all.iter().filter(|row| can_choose(row) && selected.contains(&row.key)) {
                 rows.insert(item.key.clone(), item.clone());
@@ -197,19 +243,46 @@ pub fn ChartEditor(
     // The complete order is persisted. Other levels' readings remain in it even while unavailable to select.
     let visible = Memo::new(move |_| chosen.with(|keys| catalogue.with(|available|
         keys.iter().filter(|key| available.contains_key(*key)).cloned().collect::<Vec<_>>())));
-    let auto_title = Memo::new(move |_| chosen.with(|keys| catalogue.with(|opts|
-        selection_title(keys, &opts.values().cloned().collect::<Vec<_>>()))));
+    let can_add = move || {
+        if tile_mode.get() { return tile_can_add(); }
+        if display.get() == CardDisplay::History && x_first.get() { return visible.with(|keys| keys.len() >= 2); }
+        if display.get() != CardDisplay::Distribution { return !visible.with(Vec::is_empty); }
+        options.with(|rows| chosen.with(|keys| rows.iter().any(|row| keys.contains(&row.key))))
+    };
+    let preset_title = StoredValue::new(preset_title);
+    let title_format = use_context::<Callback<String, String>>();
+    let auto_title = Memo::new(move |_| chosen.with(|keys| value_options.with(|options| {
+        let title_keys = if display.get() == CardDisplay::History && x_first.get() && keys.len() >= 2 { &keys[1..] } else { keys.as_slice() };
+        let name = preset_title.with_value(|preset| automatic_title(title_keys, options,
+            preset.as_ref().map(|(title, native)| (title.as_str(), native.as_slice()))));
+        if let Some(format) = title_format { format.run(name) } else { name }
+    })));
     let publish = move || {
-        let series = chosen.get_untracked();
+        let mut series = chosen.get_untracked();
+        let display = display.get_untracked();
+        let x = (x_first.get_untracked() && series.len() >= 2).then(|| {
+            if display == CardDisplay::History { series.remove(0) } else { series[0].clone() }
+        });
         let entered = title.get_untracked();
         let title = (!entered.trim().is_empty()).then(|| entered.trim().to_owned());
-        let next = ChartEdit { title, series, display: display.get_untracked(), daily_extrema: daily_extrema.get_untracked(), x: x.get_untracked() };
+        let next = ChartEdit { title, series, display, daily_extrema: daily_extrema.get_untracked(),
+            feature_value: feature_value.get_untracked(), feature_label: feature_label.get_untracked(),
+            sum: sum.get_untracked(), x };
         if creating || last.with_value(|previous| *previous != next) {
             last.set_value(next.clone());
             on_save.run(next);
         }
     };
     let changed = move || { if !creating { publish(); } };
+    let set_sum = move |next| {
+        active_sum().set(Some(next));
+        let tile = tile_mode.get_untracked();
+        if next == CardSum::Featured {
+            let feature = if tile { tile_feature } else { feature_value };
+            feature.set(Some(false));
+        }
+        if !tile { changed(); }
+    };
     let change_display = move |next| {
         if tile_mode.get_untracked() { tile_display.set(next); } else { display.set(next); changed(); }
     };
@@ -228,9 +301,11 @@ pub fn ChartEditor(
     };
     if let Some(preview) = on_preview {
         let preview_keys = Memo::new(move |_| {
-            if tile_mode.get() || display.get() == CardDisplay::Distribution { return Vec::new(); }
+            if tile_mode.get() { return Vec::new(); }
             let mut keys: BTreeSet<_> = visible.get().into_iter().collect();
-            if let Some(key) = x.get() { keys.insert(key); }
+            if display.get() == CardDisplay::History && x_first.get() {
+                keys.extend(chosen.with(|series| series.first().cloned()));
+            }
             hits.with(|found| group_list.with(|groups| {
                 for group in groups.iter().filter(|group| group_open(&group.id)) {
                     keys.extend(group.keys.iter().filter(|key| found.contains(*key)).cloned());
@@ -340,11 +415,15 @@ pub fn ChartEditor(
             let key = tile_key.get_untracked();
             if let Some(add) = on_add_tile {
                 if let Some(node) = dialog.get_untracked() { node.close(); }
-                add.run((key, tile_display.get_untracked(), tile_extrema.get_untracked()));
+                add.run((key, ChartEdit {
+                    display: tile_display.get_untracked(), daily_extrema: tile_extrema.get_untracked(),
+                    feature_value: tile_feature.get_untracked(), feature_label: tile_feature_label.get_untracked(),
+                    sum: tile_sum.get_untracked(), ..ChartEdit::default()
+                }));
             }
             return;
         }
-        if creating && !visible.with_untracked(Vec::is_empty) {
+        if creating && untrack(can_add) {
             if let Some(node) = dialog.get_untracked() { node.close(); }
             publish();
         } else { changed(); }
@@ -382,7 +461,15 @@ pub fn ChartEditor(
         };
         view! {
             <li data-chosen-series=key data-no-reading=move || missing().then_some("")>
-                <span class="chart-editor-reading"><span>{move || abbreviated(&name())}</span><small>{move || abbreviated(&subtitle())}</small></span>
+                <span class="chart-editor-reading"><span>{move || abbreviated(&name())}</span>
+                    <small>{move || {
+                        let part = subtitle();
+                        if display.get() == CardDisplay::History && x_first.get()
+                            && chosen.with(|keys| keys.first().is_some_and(|key| row_key.with_value(|row| key == row))) {
+                            abbreviated(&format!("{part} · {}", t("ui.editor.x_axis")))
+                        } else { abbreviated(&part) }
+                    }}</small>
+                </span>
                 {current_value(row)}
                 <span class="chart-editor-actions">
                     <button type="button" data-series-action="remove" aria-label=remove_label title=remove_label on:click=remove>{icon(Icon::Close)}</button>
@@ -432,10 +519,14 @@ pub fn ChartEditor(
                 <label class="chart-editor-field" hidden=move || !tile_mode.get()><span>{t("ui.board.choose")}</span>
                     <select aria-label=t("ui.board.choose") on:change=move |event| {
                         let key = event_target_value(&event);
-                        let defaults = on_tile_defaults.map(|callback| callback.run(key.clone())).unwrap_or_else(|| (CardDisplay::for_card(&key), false, Vec::new()));
-                        tile_display.set(defaults.0);
-                        tile_extrema.set(defaults.1);
-                        tile_series.set(defaults.2);
+                        let defaults = on_tile_defaults.map(|callback| callback.run(key.clone()))
+                            .unwrap_or_else(|| ChartEdit { display: CardDisplay::for_card(&key), ..ChartEdit::default() });
+                        tile_display.set(defaults.display);
+                        tile_extrema.set(defaults.daily_extrema);
+                        tile_feature.set(defaults.feature_value);
+                        tile_feature_label.set(defaults.feature_label);
+                        tile_sum.set(defaults.sum);
+                        tile_series.set(defaults.series);
                         tile_key.set(key);
                     }>
                         <option value="" prop:selected=move || !tile_available() disabled>{t("ui.board.choose")}</option>
@@ -478,34 +569,52 @@ pub fn ChartEditor(
                                     if tile_mode.get_untracked() { tile_extrema.set(next); } else { daily_extrema.set(next); changed(); }
                                 } />{t("ui.editor.daily_extrema")}
                         </label>
+                        <label hidden=move || !offers_sum()>
+                            <input type="checkbox" prop:checked=move || sum_mode() != CardSum::Disabled
+                                on:change=move |event| set_sum(if event_target_checked(&event) { CardSum::Footer } else { CardSum::Disabled }) />
+                            {t("ui.editor.calculate_sum")}
+                        </label>
                     </div>
                 </fieldset>
-                <label class="chart-editor-field" hidden=move || tile_mode.get() || display.get() != CardDisplay::History>
-                    <span>{t("ui.editor.x_axis")}</span>
-                    <select name="chart-x" on:change=move |event| {
-                        let value = event_target_value(&event);
-                        x.set((!value.is_empty()).then_some(value));
-                        changed();
-                    }>
-                        <option value="" prop:selected=move || x.with(Option::is_none)>{t("ui.editor.x_time")}</option>
-                        {move || {
-                            let mut by_part = BTreeMap::<String, Vec<(String, String)>>::new();
-                            history_options.with(|all| {
-                                let labels = source_labels(all);
-                                for row in all.iter().filter(|row| can_choose(row) || x.with(|current| current.as_deref() == Some(&row.key))) {
-                                    by_part.entry(labels[part_key(&row.key)].clone()).or_default().push((row.key.clone(), row.name.clone()));
-                                }
-                            });
-                            by_part.into_iter().map(|(part, choices)| view! {
-                                <optgroup label=part>{choices.into_iter().map(|(key, name)| {
-                                    let selected = key.clone();
-                                    view! { <option value=key prop:selected=move || x.with(|current| current.as_ref() == Some(&selected))>{name}</option> }
-                                }).collect_view()}</optgroup>
-                            }).collect_view()
-                        }}
-                    </select>
-                </label>
-                <div class="chart-editor-panes" hidden=move || tile_mode.get() || display.get() == CardDisplay::Distribution>
+                <fieldset class="chart-editor-display" hidden=move || active_display() == CardDisplay::History
+                    || if tile_mode.get() { tile_series.with(Vec::is_empty) } else { chosen.with(Vec::is_empty) }>
+                    <legend>{t("ui.editor.feature_group")}</legend>
+                    <div class="chart-editor-display-options">
+                        <label>
+                            <input type="checkbox" prop:checked=has_feature
+                                on:change=move |event| {
+                                    let checked = event_target_checked(&event);
+                                    let next = Some(checked);
+                                    let sum = active_sum();
+                                    if checked && sum.get_untracked() == Some(CardSum::Featured) { sum.set(Some(CardSum::Footer)); }
+                                    if tile_mode.get_untracked() { tile_feature.set(next); }
+                                    else { feature_value.set(next); changed(); }
+                                } />{t("ui.editor.feature_value")}
+                        </label>
+                        <label hidden=move || !offers_sum()>
+                            <input type="checkbox" prop:checked=move || sum_mode() == CardSum::Featured
+                                on:change=move |event| set_sum(if event_target_checked(&event) { CardSum::Featured } else { CardSum::Footer }) />
+                            {t("ui.editor.feature_sum")}
+                        </label>
+                        <label hidden=move || !(has_feature() || offers_sum() && sum_mode() == CardSum::Featured)>
+                            <input type="checkbox" prop:checked=move || active_feature_label().get()
+                                on:change=move |event| {
+                                    active_feature_label().set(event_target_checked(&event));
+                                    if !tile_mode.get_untracked() { changed(); }
+                                } />{t("ui.editor.title")}
+                        </label>
+                    </div>
+                </fieldset>
+                <fieldset class="chart-editor-display" hidden=move || tile_mode.get() || display.get() != CardDisplay::History>
+                    <legend>{t("ui.editor.x_axis")}</legend>
+                    <div class="chart-editor-display-options">
+                        <label><input type="radio" name="chart-x" value="time" prop:checked=move || !x_first.get()
+                            on:change=move |_| { x_first.set(false); changed(); } />{t("ui.editor.x_time")}</label>
+                        <label><input type="radio" name="chart-x" value="first" prop:checked=move || x_first.get()
+                            on:change=move |_| { x_first.set(true); changed(); } />{t("ui.editor.x_first")}</label>
+                    </div>
+                </fieldset>
+                <div class="chart-editor-panes" hidden=move || tile_mode.get()>
                     <section class="chart-editor-pane">
                         <h3>{t("ui.editor.available")}</h3>
                         <label class="chart-editor-field"><span>{t("ui.editor.search")}</span>
@@ -542,7 +651,7 @@ pub fn ChartEditor(
                                 </div>
                             </Show>
                         })}
-                        <button type="submit" class="primary" disabled=move || if tile_mode.get() { !tile_can_add() } else { visible.with(Vec::is_empty) }>{move || if tile_mode.get() || active_display() == CardDisplay::Values { t("ui.board.add_one") } else { t("ui.editor.add") }}</button>
+                        <button type="submit" class="primary" disabled=move || !can_add()>{move || if tile_mode.get() || active_display() == CardDisplay::Values { t("ui.board.add_one") } else { t("ui.editor.add") }}</button>
                     </footer>
                 })}
             </form>

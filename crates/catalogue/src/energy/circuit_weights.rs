@@ -187,7 +187,7 @@ pub(super) fn weights(purpose: Consumer, mask: u8, circuits: &[Circuit], pauses:
             }
         }
     }
-    if mask == 0 { return vec![(Consumer::Other, 1.0)]; }
+    if mask == 0 { return Vec::new(); }
     if mask.count_ones() == 1 { return vec![(CIRCUITS[mask.trailing_zeros() as usize], 1.0)]; }
     let measured = hydraulic(purpose, mask, circuits, time, plan);
     let fractions = measured.or_else(|| (purpose == Consumer::Heating).then(|| pauses.shares(mask, time)).flatten());
@@ -225,7 +225,7 @@ mod tests {
         circuits[1].returning = None;
         assert_eq!(weights(Consumer::Heating, 3, &circuits, &Pauses::default(), 0, &plan), [(Consumer::Circuit2, 1.0)]);
         circuits[1].volume_flow = Some((&no_flow, 1.0));
-        assert_eq!(weights(Consumer::Heating, 3, &circuits, &Pauses::default(), 0, &plan), [(Consumer::Other, 1.0)]);
+        assert!(weights(Consumer::Heating, 3, &circuits, &Pauses::default(), 0, &plan).is_empty());
     }
 
     #[test]

@@ -163,7 +163,8 @@ test('F5 F10 a confirmed write is the value that a failed refresh keeps showing'
   await failReads(5201)
   await page.getByRole('button', { name: 'Alle Werte neu lesen' }).click()
   await expect(row.locator('.reading[data-state="stale"]')).toHaveText('21.5 °C')
-  await expect(row.locator('.message.error')).toContainText('nicht innerhalb von 3 Sekunden geantwortet')
+  await row.locator('button[data-reading-diagnostic="error"]').click()
+  await expect(page.getByRole('group', { name: 'Technische Angaben' })).toContainText('nicht innerhalb von 3 Sekunden geantwortet')
 })
 
 test('F5 F10 a read-back that differs is the device answer that a failed refresh keeps showing', async ({ page }) => {

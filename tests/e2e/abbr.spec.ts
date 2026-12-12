@@ -50,7 +50,7 @@ test('F11 an abbreviation on the controller page carries its expansion in the la
   await expect(priority).toHaveText('Prio = Priorität')
   await expect(priority).toBeHidden()
   await expect.poll(() => detachedHelp(page.locator('tr[data-datapoint="2053"] th'))).toEqual([])
-  await name.focus()
+  await name.locator('[data-edit-label]').focus()
   await expect(definition).toBeVisible()
   await page.keyboard.press('Tab')
   await expect(definition).toBeHidden()

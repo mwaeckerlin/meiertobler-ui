@@ -1,6 +1,6 @@
 import { ok, strictEqual } from 'node:assert'
 import { test, expect, type Locator, type Page } from '@playwright/test'
-import { chooseLanguage, chooseLevel, fake, loggedIn, navigation, openPage, reset, type Language, type Level } from './stack'
+import { accountMenu, chooseLanguage, chooseLevel, closeAccountMenu, fake, loggedIn, navigation, openPage, reset, type Language, type Level } from './stack'
 import { contrastFindings } from './audit'
 
 test.beforeEach(async () => { await reset() })
@@ -33,7 +33,8 @@ test('F27 the account popup uses menu entries and closes by toggle, outside pres
   for (const dismiss of ['toggle', 'outside', 'escape']) {
     await toggle.click()
     await expect(panel).toBeVisible()
-    await expect(panel.getByRole('link', { name: 'Alle Einstellungen' })).toHaveClass(/menu-item/)
+    await expect(panel.getByRole('link')).toHaveText(['Änderungen', 'Fehler', 'System', 'Einstellungen'])
+    await expect(panel.locator('.menu-actions > .menu-item .menu-item-label > svg.icon')).toHaveCount(5)
     await expect(panel.getByRole('button', { name: 'Abmelden' })).toHaveClass(/menu-item/)
     await expect(header.locator('.account .popover').getByRole('button', { name: 'Schliessen' })).toHaveCount(0)
     if (dismiss === 'toggle') await toggle.click()
@@ -259,7 +260,7 @@ test('F27 F4 a new current page measures the header again, at the narrowest widt
     if ((await widthOf(page, middle)).layout === 'wide') high = middle
     else low = middle
   }
-  for (const name of ['Temperaturanpassung', 'Energiekosten', 'Änderungen', 'Fehler', 'System', 'Übersicht']) {
+  for (const name of ['Temperaturanpassung', 'Energiekosten', 'Übersicht']) {
     await widthOf(page, high)
     // the page changes within the application, without a new load: only the current tab changes in the header
     await openPage(page, name)
@@ -282,6 +283,9 @@ test('F27 F4 every layout keeps the brand, the status, the account and every pag
     await expect(header.locator('button.status'), what).toHaveAttribute('aria-label', /^Zustand der Anlage: /)
     await expect(header.locator('button.status'), what).toBeVisible()
     await expect(header.getByRole('button', { name: 'installer', exact: true }), what).toBeVisible()
+    const profile = await accountMenu(page)
+    await expect(profile.getByRole('link'), what).toHaveText(['Änderungen', 'Fehler', 'System', 'Einstellungen'])
+    await closeAccountMenu(page)
     const menu = header.locator('.menu-button')
     if (m.layout === 'wide') {
       await expect(menu, what).toBeHidden()
@@ -291,19 +295,19 @@ test('F27 F4 every layout keeps the brand, the status, the account and every pag
     await expect(header.getByRole('button', { name: 'Menü', exact: true }), what).toBeVisible()
     await menu.click()
     await expect(menu, what).toHaveAttribute('aria-expanded', 'true')
-    // the open menu: a panel below the header inside the window, with every page and the pages of the group without opening it
+    // the open main menu includes the equipment without a second disclosure
     const panel = navigation(page)
     const [headerBox, panelBox] = [await header.boundingBox(), await panel.boundingBox()]
     expect(panelBox?.y ?? 0, `${what}: the menu below the header`).toBeGreaterThanOrEqual((headerBox?.y ?? 0) + (headerBox?.height ?? 0) - 1)
     expect((panelBox?.x ?? 0) + (panelBox?.width ?? 0), `${what}: the menu inside the window`).toBeLessThanOrEqual(width + 0.5)
-    for (const name of ['Übersicht', 'Temperaturanpassung', 'Energiekosten', 'Änderungen', 'Fehler', 'System', 'SmartGuard 2.0', '50 FBH Haus']) {
+    for (const name of ['Übersicht', 'Temperaturanpassung', 'Energiekosten', 'SmartGuard 2.0', '50 FBH Haus']) {
       const link = panel.getByRole('link', { name, exact: true })
       await expect(link, `${what}: «${name}» in the menu`).toBeVisible()
       const box = await link.boundingBox()
       expect((box?.y ?? 0) + (box?.height ?? 0), `${what}: «${name}» inside the window`).toBeLessThanOrEqual(900 + 0.5)
     }
     // each page has its symbol in the menu
-    expect(await panel.locator(':scope > ul > li > a .nav-icon svg.icon').count(), `${what}: a symbol per page`).toBeGreaterThanOrEqual(5)
+    await expect(panel.locator('a .menu-item-label > svg.icon'), `${what}: a symbol per page`).toHaveCount(10)
     // Escape closes the menu; a click outside it does as well
     await page.keyboard.press('Escape')
     await expect(menu, what).toHaveAttribute('aria-expanded', 'false')
@@ -336,7 +340,7 @@ test('F27 the header carries the brand mark and band, the current page in the ac
   await expect(header.locator('.account-button svg.icon')).toBeVisible()
   expect(await header.locator('button.status').evaluate((e) => getComputedStyle(e, '::before').backgroundColor)).not.toBe('rgba(0, 0, 0, 0)')
   // hover on a tab that is not the current page changes its background; pressing a button changes it again
-  const tab = navigation(page).getByRole('link', { name: 'Fehler', exact: true })
+  const tab = navigation(page).getByRole('link', { name: 'Energiekosten', exact: true })
   const rest = await tab.evaluate((e) => getComputedStyle(e).backgroundColor)
   await tab.hover()
   await expect.poll(() => tab.evaluate((e) => getComputedStyle(e).backgroundColor)).not.toBe(rest)
@@ -458,6 +462,7 @@ test('F27 double text size keeps the named menu beside the full brand and the st
       await expect(header.locator('.brand .name')).toBeVisible()
       for (const chip of m.chips) expect(chip.overflow, chip.name).toBeLessThanOrEqual(1)
       if (width === 320 || (width === 390 && wideFont)) {
+        await page.setViewportSize({ width, height: 560 })
         await header.getByRole('button', { name: 'Menü', exact: true }).click()
         const menu = navigation(page)
         await expectHeaderPanelFits(menu, view + ' navigation')
@@ -466,7 +471,7 @@ test('F27 double text size keeps the named menu beside the full brand and the st
         }).toBeLessThanOrEqual(1)
         for (const name of ['Übersicht', 'Temperaturanpassung']) {
           const link = menu.getByRole('link', { name, exact: true })
-          const label = link.locator('.label')
+          const label = link.locator('.menu-item-label > span')
           await expect(label).toBeVisible()
           const layout = await label.evaluate(el => {
             const range = document.createRange()
@@ -485,8 +490,12 @@ test('F27 double text size keeps the named menu beside the full brand and the st
         }
         const last = menu.getByRole('link').last()
         await last.click({ trial: true })
-        await expect(last).toBeInViewport()
-        expect(await menu.evaluate(el => el.scrollTop), view + ' scroll to the final link').toBeGreaterThan(0)
+        await expect(last, view + ' final link').toBeInViewport()
+        const scrollTop = await menu.evaluate(el => el.scrollTop)
+        expect(scrollTop, view + ' scroll to the final link').toBeGreaterThan(0)
+        await page.evaluate(() => window.dispatchEvent(new Event('resize')))
+        expect(await menu.evaluate(el => el.scrollTop), view + ' scroll after measuring the header').toBe(scrollTop)
+        await expect(last, view + ' final link after measuring the header').toBeInViewport()
         await page.keyboard.press('Escape')
         await header.locator('.status').click()
         await expectHeaderPanelFits(header.locator('.status-panel'), view + ' installation status')

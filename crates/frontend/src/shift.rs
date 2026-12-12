@@ -1,7 +1,7 @@
 //! Temperature adjustments for building circuits and internally controlled pools.
 
 use crate::changes::LastChange;
-use crate::format::{datapoint_name, is_refused, reading_text, signed_text, unit_name};
+use crate::format::{datapoint_label, is_refused, reading_text, signed_text, unit_name};
 use ui_kit::popover::Popover;
 use crate::state::{ChangesAnswer, DatapointAnswer, Failure, WriteAnswer, get, read, t, tf, units, write};
 use crate::widgets::{ErrorBox, Help, WriteResult, refusal_text, write_feedback_needs_dismissal};
@@ -90,7 +90,8 @@ fn ShiftControl(unit: Unit, dp: &'static Datapoint, latest: RwSignal<Option<Chan
     let refused = Memo::new(move |_| matches!(current.get(), Some(Err(failure)) if is_refused(&failure)));
     let known = Memo::new(move |_| reported().is_some());
     let heading = format!("shift-{}-{}", unit.key().replace('/', "-"), dp.id);
-    let mode = Signal::derive(move || t(mode_key(dp.id)));
+    let mode = Signal::derive(move || crate::labels::label(&catalogue::graphs::Series::new(unit, dp.id).key(), t(mode_key(dp.id))));
+    let name = Signal::derive(move || datapoint_label(unit, dp));
     let unknown = move || match current.get() {
         None => view! { <p class="loading" data-state="loading">{t("value.loading")}</p> }.into_any(),
         Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
@@ -110,7 +111,7 @@ fn ShiftControl(unit: Unit, dp: &'static Datapoint, latest: RwSignal<Option<Chan
             view! {
                 <section class="shift" data-unit=unit.key() data-datapoint=dp.id.to_string() aria-labelledby=heading.clone()>
                     <header class="with-help">
-                        <Help text_key=format!("help.circuit.{}", dp.id) name=Signal::derive(move || datapoint_name(dp)) unit=unit caption=Some(caption) />
+                        <Help text_key=format!("help.circuit.{}", dp.id) name=name unit=unit caption=Some(caption) />
                         <LastChange unit=unit datapoint=dp.id latest=latest />
                     </header>
                     <Show when=move || known.get() fallback=move || unknown>
@@ -131,7 +132,7 @@ fn ShiftControl(unit: Unit, dp: &'static Datapoint, latest: RwSignal<Option<Chan
                         </p> })}
                         {move || crate::widgets::read_time(&format!("{}/datapoints/{}", crate::state::unit_path(unit), dp.id))}
                     </Show>
-                    <Popover anchor=apply_button open=open on_dismiss=dismiss label=Signal::derive(move || datapoint_name(dp)) closable=closable explicit_dismiss=write_feedback_needs_dismissal(refusal, outcome)>
+                    <Popover anchor=apply_button open=open on_dismiss=dismiss label=name closable=closable explicit_dismiss=write_feedback_needs_dismissal(refusal, outcome)>
                         {move || refusal.get().map(|r| view! { <p class="message error" role="alert">{refusal_text(&r)}</p> })}
                         {move || busy.get().then(|| view! { <p class="message info" role="status">{t("edit.writing")}</p> })}
                         {move || outcome.get().map(|result| view! { <WriteResult dp=dp result=result signed=true /> })}
@@ -173,7 +174,7 @@ fn PoolTemperature(unit: Unit) -> impl IntoView {
     });
     load();
     crate::pages::on_connection_restored(load);
-    let title = Signal::derive(move || datapoint_name(dp));
+    let title = Signal::derive(move || datapoint_label(unit, dp));
     view! {
         {move || match current.get() {
             Some(Err(error)) if error.code() != "device_not_available" => Some(view! { <ErrorBox failure=error /> }),

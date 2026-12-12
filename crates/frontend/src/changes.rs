@@ -1,6 +1,6 @@
 //! Changes to the heating system, newest first, and the last change of a datapoint.
 
-use crate::format::{date_time, datapoint_name, unit_name, value_text};
+use crate::format::{date_time, datapoint_label, unit_name, value_text};
 use crate::state::{Change, ChangesAnswer, Failure, get, t, tf, url};
 use crate::widgets::ErrorBox;
 use catalogue::{Catalogue, Unit};
@@ -76,9 +76,14 @@ impl Filters {
     /// The query of the service; the values come from the address and are encoded.
     fn query(self) -> String {
         let mut parts = vec![format!("scope=device&page={}", self.page.get())];
-        for (name, value) in [("origin", self.origin.get()), ("unit", self.unit.get()), ("datapoint", self.datapoint.get())] {
+        let origin = self.origin.get();
+        let unit = self.unit.get();
+        let selected = self.datapoint.get();
+        let (point_unit, datapoint) = selected.rsplit_once('/').unwrap_or(("", &selected));
+        let area = if unit.is_empty() { point_unit } else { &unit };
+        for (name, value) in [("origin", origin.as_str()), ("unit", area), ("datapoint", datapoint)] {
             if !value.is_empty() {
-                parts.push(format!("{name}={}", String::from(js_sys::encode_uri_component(&value))));
+                parts.push(format!("{name}={}", String::from(js_sys::encode_uri_component(value))));
             }
         }
         parts.join("&")
@@ -89,15 +94,13 @@ fn unit_label(key: &str) -> String {
     Unit::parse(key).map(unit_name).unwrap_or_else(|| key.to_owned())
 }
 
-fn datapoint_label(key: &str, datapoint: u32) -> String {
-    Unit::parse(key)
-        .and_then(|u| Catalogue::embedded().find(u, datapoint))
-        .map(datapoint_name)
+fn change_datapoint_label(unit: Option<Unit>, datapoint: u32) -> String {
+    unit.and_then(|unit| Catalogue::embedded().find(unit, datapoint).map(|dp| datapoint_label(unit, dp)))
         .unwrap_or_else(|| datapoint.to_string())
 }
 
 /// A choice of a filter; changing it starts again at the first page.
-fn select(name: &'static str, label: &'static str, value: RwSignal<String>, options: Vec<(String, String)>, on_change: impl Fn() + 'static) -> impl IntoView {
+fn select(name: &'static str, label: &'static str, value: RwSignal<String>, options: Vec<(String, Signal<String>)>, on_change: impl Fn() + 'static) -> impl IntoView {
     view! {
         <label>
             <span>{t(label)}</span>
@@ -113,7 +116,7 @@ fn select(name: &'static str, label: &'static str, value: RwSignal<String>, opti
                     .into_iter()
                     .map(|(key, text)| {
                         let selected = key.clone();
-                        view! { <option value=key selected=move || value.get() == selected>{text}</option> }
+                        view! { <option value=key selected=move || value.get() == selected>{move || text.get()}</option> }
                     })
                     .collect_view()}
             </select>
@@ -163,18 +166,24 @@ pub fn ChangesPage() -> impl IntoView {
         }
         units.sort();
         units.dedup();
-        let mut origins = vec![(String::new(), t("changes.all_origins"))];
+        let mut origins = vec![(String::new(), Signal::derive(|| t("changes.all_origins")))];
         for origin in &a.origins {
-            let label = if origin == "tool" { t("changes.origin_tool") } else { t("changes.outside") };
-            origins.push((origin.clone(), label));
+            let key = if origin == "tool" { "changes.origin_tool" } else { "changes.outside" };
+            origins.push((origin.clone(), Signal::derive(move || t(key))));
         }
         let selected = filters.unit.get();
-        let mut unit_options = vec![(String::new(), t("changes.all_units"))];
-        unit_options.extend(units.into_iter().map(|key| (key.clone(), unit_label(&key))));
-        let mut datapoint_options = vec![(String::new(), t("changes.all_datapoints"))];
+        let mut unit_options = vec![(String::new(), Signal::derive(|| t("changes.all_units")))];
+        unit_options.extend(units.into_iter().map(|key| (key.clone(), Signal::derive(move || unit_label(&key)))));
+        let mut datapoint_options = vec![(String::new(), Signal::derive(|| t("changes.all_datapoints")))];
         datapoint_options.extend(a.keys.iter().filter(|k| selected.is_empty() || k.unit == selected).map(|k| {
-            let label = if selected.is_empty() { format!("{} · {}", datapoint_label(&k.unit, k.datapoint), unit_label(&k.unit)) } else { datapoint_label(&k.unit, k.datapoint) };
-            (k.datapoint.to_string(), format!("{label} ({})", k.datapoint))
+            let (key, id, show_unit) = (k.unit.clone(), k.datapoint, selected.is_empty());
+            let unit = Unit::parse(&key);
+            let value = if show_unit { format!("{key}/{id}") } else { id.to_string() };
+            let name = Signal::derive(move || {
+                let name = change_datapoint_label(unit, id);
+                if show_unit { format!("{name} · {} ({id})", unit_label(&key)) } else { format!("{name} ({id})") }
+            });
+            (value, name)
         }));
         let first_page = move || filters.page.set(0);
         view! {
@@ -204,7 +213,7 @@ pub fn ChangesPage() -> impl IntoView {
                 .iter()
                 .map(|c| {
                     let part = unit_label(&c.unit);
-                    let name = datapoint_label(&c.unit, c.datapoint);
+                    let name = crate::widgets::editable_datapoint_name(Unit::parse(&c.unit), c.datapoint);
                     let id = c.datapoint.to_string();
                     let sign_in = sign_in_text(c).map(|text| view! { <span class="sign-in">{text}</span> });
                     view! {
@@ -217,7 +226,7 @@ pub fn ChangesPage() -> impl IntoView {
                             // a row stacked on a phone names its cells with `data-label` (style.css)
                             <td class="time" data-label=t("changes.time")>{change_time(c)}</td>
                             <td class="part" data-label=t("changes.unit")>{part}</td>
-                            <th scope="row">{ui_kit::text::table_label(&name)}<span class="id">{id}</span></th>
+                            <th scope="row">{name}<span class="id">{id}</span></th>
                             <td class="change">{change_text(c)}</td>
                             <td class="user" data-label=t("changes.user")>
                                 <span class="actor">{change_user(c)}</span>
@@ -284,7 +293,7 @@ pub fn ChangesPage() -> impl IntoView {
 /// with the recording and a failed read of it says nothing.
 #[component]
 pub fn LastChange(unit: Unit, datapoint: u32, latest: RwSignal<Option<ChangesAnswer>>) -> impl IntoView {
-    let name = move || Catalogue::embedded().find(unit, datapoint).map(datapoint_name).unwrap_or_else(|| datapoint.to_string());
+    let name = move || change_datapoint_label(Some(unit), datapoint);
     move || {
         let answer = latest.get()?;
         if !answer.active {

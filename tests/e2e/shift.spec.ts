@@ -205,7 +205,7 @@ test('F21 the page works at 400 px and in both themes', async ({ page }) => {
 const circuitCard = (page: Page, unit: string): Locator => card(page, `circuit:${unit}`).locator('.card.circuit')
 
 const CIRCUIT_ROWS = ['Vorlauftemperatur', 'Raumtemperatur SOLL Heizen', 'Betriebsstatus']
-const EXPERT_ROWS = ['Vorlauftemperatur', 'Raumtemperatur SOLL Heizen', 'Raumtemperatur SOLL Heizen Verschiebung', 'Betriebsstatus', 'Betriebsmodusstatus']
+const EXPERT_ROWS = ['Vorlauftemperatur', 'Raumtemperatur SOLL Heizen', 'Raumtemperatur SOLL Heizen Verschiebung', 'Betriebsstatus', 'Betriebsmodus']
 
 /** The values of the rows of a circuit card, each without its plain line. */
 const circuitValues = async (page: Page, unit: string): Promise<string[]> => (await cardRows(card(page, `circuit:${unit}`))).map((r) => r.value)
@@ -224,7 +224,7 @@ test('F22 F28 the overview shows the state of every circuit in use and the navig
   await chooseLevel(page, 'expert')
   await expect(circuit.locator('.reading-rows > .metric-pair > dt')).toHaveText(EXPERT_ROWS)
   await expect.poll(() => circuitValues(page, '1/1'), { timeout: 30_000 })
-    .toEqual([flow, '17.5 °C', '0.0 K', 'Bereitschaft', 'Normalbetrieb'])
+    .toEqual([flow, '17.5 °C', '0.0 K', 'Bereitschaft', 'Normal'])
 
   // the card follows the device at the next round
   await fake('values', 'POST', { unit: '1/1', id: 5003, value: 1 })
@@ -239,7 +239,7 @@ test('F22 F28 the overview shows the state of every circuit in use and the navig
   // a datapoint the device refuses has no row; a failed read names its reason
   const radiators = circuitCard(page, '1/2')
   await fake('status', 'POST', { unit: '1/2', id: 5005, status: 416 })
-  await expect(radiators.locator('.reading-rows > .metric-pair > dt')).toHaveText(EXPERT_ROWS.filter((name) => name !== 'Betriebsmodusstatus'), { timeout: 30_000 })
+  await expect(radiators.locator('.reading-rows > .metric-pair > dt')).toHaveText(EXPERT_ROWS.filter((name) => name !== 'Betriebsmodus'), { timeout: 30_000 })
   const circuitStatus = async () => (await cardRows(card(page, 'circuit:1/2'))).find(row => row.name === 'Betriebsstatus')
   await expect.poll(circuitStatus).toMatchObject({ value: 'Bereitschaft' })
   await fake('faults', 'POST', { kind: 'slow', path: '/1/2/datapoints/5003', method: 'GET' })
@@ -274,7 +274,7 @@ test('F22 F32 the circuit cards stay inside their cards at 400 px', async ({ pag
   const circuit = circuitCard(page, '1/1')
   await expect(circuit.locator('.reading-rows > .metric-pair > dt')).toHaveText(EXPERT_ROWS)
   await expect.poll(() => circuitValues(page, '1/1'), { timeout: 30_000 })
-    .toEqual([expect.stringMatching(/^\d+\.\d °C$/), '17.5 °C', '0.0 K', 'Bereitschaft', 'Normalbetrieb'])
+    .toEqual([expect.stringMatching(/^\d+\.\d °C$/), '17.5 °C', '0.0 K', 'Bereitschaft', 'Normal'])
   const directions = circuit.locator('.metric-pair[data-series="1/1/1001"] .temperature-range dt')
   await expect(directions).toHaveText(['↑', '↓'])
   await expect(directions.first()).toHaveAttribute('aria-label', 'Max.')

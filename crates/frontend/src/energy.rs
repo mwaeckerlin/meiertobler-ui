@@ -105,8 +105,17 @@ pub(crate) fn consumer_label(code: &str) -> String {
     }
 }
 
-/// The colour slot of a consumer in the charts; slot 6 is the row of the unallocated fees. The
-/// heating and cooling of an unknown circuit take a muted colour of the first and of the second circuit.
+/// A circuit, the hot-water tank or one of the immersion heaters.
+pub(super) fn electricity_consumer(consumer: Consumer) -> bool {
+    consumer.individual_pump_use() || consumer.heater()
+}
+
+/// Old fee shares remain editable even if the former recipient has no electricity series.
+fn fee_recipient_label(code: &str) -> String {
+    if code == Consumer::Other.code() { t("energy.legacy_fee_share") } else { consumer_label(code) }
+}
+
+/// The colour slot of each consumer; slot 6 is used for fixed fees.
 pub(crate) fn slot(consumer: Consumer) -> usize {
     match consumer {
         Consumer::Circuit1 => 1,
@@ -118,7 +127,7 @@ pub(crate) fn slot(consumer: Consumer) -> usize {
         Consumer::Pool => 3,
         Consumer::HeaterBuffer => 4,
         Consumer::HeaterHotWater => 5,
-        Consumer::Other => 8,
+        Consumer::Other | Consumer::PumpTotal => 8,
     }
 }
 
@@ -143,7 +152,7 @@ pub fn field_label(path: &str) -> String {
                 Some(n) => parts.push(tf(&format!("energy.log_{segment}"), &[("number", n.to_owned())])),
                 None => parts.push(t(&format!("energy.log_{segment}s"))),
             },
-            "fee_share" => parts.push(tf("energy.log_fee_share", &[("consumer", consumer_label(segments.next().unwrap_or_default()))])),
+            "fee_share" => parts.push(tf("energy.log_fee_share", &[("consumer", fee_recipient_label(segments.next().unwrap_or_default()))])),
             "template" => {
                 let field = segments.next().unwrap_or("city");
                 parts.push(t(&format!("energy.field_template_{field}")));
@@ -190,11 +199,15 @@ pub fn failure_with_field(failure: &Failure) -> String {
 /// charts per day of the overview draw the same stacks, so their totals agree.
 pub(crate) fn report_stacks(report: &Report) -> (Vec<Stack>, Vec<Stack>) {
     let cost = |row: &ReportRow, c: Consumer| row.consumers.get(c.code()).cloned().unwrap_or_default();
-    let ordered: Vec<_> = report.consumers.iter().copied().filter(|c| *c != Consumer::Other).collect();
+    let ordered: Vec<_> = report.consumers.iter().copied().filter(|c| electricity_consumer(*c)).collect();
     let energy_missing = |c: Consumer| report.allocation_missing(c) || report.heater_hours_without_power.contains_key(c.code());
-    let label = |c: Consumer| if energy_missing(c) {
-        tf("energy.consumer_fees", &[("name", consumer_label(c.code()))])
-    } else { consumer_label(c.code()) };
+    let source = |money, code| catalogue::graphs::ReportSeries { money, consumer: code }.key();
+    let consumer_name = |c: Consumer, money| crate::labels::label(&source(money, c.code()), consumer_label(c.code()));
+    let label = |c: Consumer, money| if energy_missing(c) {
+        tf("energy.consumer_fees", &[("name", consumer_name(c, money))])
+    } else { consumer_name(c, money) };
+    let fees_key = source(true, "fees");
+    let fees_name = crate::labels::label(&fees_key, t("energy.fees_unallocated"));
     // a row without any recorded or projected value is a gap in the chart; a row after now carries
     // its projection. A projected row carries the fee shares its projected energy allocates.
     let known = |r: &ReportRow| r.covered > 0 || r.kwh != 0.0 || r.projected_seconds > 0 || r.forecast_seconds > 0 || r.projected_kwh != 0.0;
@@ -202,7 +215,8 @@ pub(crate) fn report_stacks(report: &Report) -> (Vec<Stack>, Vec<Stack>) {
         .iter()
         .filter(|c| !energy_missing(**c) || report.rows.iter().any(|r| { let v = cost(r, **c); v.chf != 0.0 || v.projected_chf != 0.0 }))
         .map(|c| Stack {
-            label: label(*c),
+            label: label(*c, true), label_key: Some(source(true, c.code())),
+            edit_label: energy_missing(*c).then(|| consumer_name(*c, true)),
             slot: slot(*c),
             values: report.rows.iter().map(|r| report.row_cost(r, *c, false)).collect(),
             projected: false,
@@ -210,7 +224,7 @@ pub(crate) fn report_stacks(report: &Report) -> (Vec<Stack>, Vec<Stack>) {
         .collect();
     if report.rows.iter().any(|r| r.fees_unallocated_chf != 0.0) {
         money.push(Stack {
-            label: t("energy.fees_unallocated"),
+            label: fees_name.clone(), label_key: Some(fees_key.clone()), edit_label: None,
             slot: 6,
             values: report.rows.iter().map(|r| report.row_unallocated_cost(r, false)).collect(),
             projected: false,
@@ -220,7 +234,7 @@ pub(crate) fn report_stacks(report: &Report) -> (Vec<Stack>, Vec<Stack>) {
         .iter()
         .filter(|c| !energy_missing(**c))
         .map(|c| Stack {
-            label: label(*c),
+            label: label(*c, false), label_key: Some(source(false, c.code())), edit_label: None,
             slot: slot(*c),
             values: report.rows.iter().map(|r| {
                 let v = cost(r, *c);
@@ -234,7 +248,8 @@ pub(crate) fn report_stacks(report: &Report) -> (Vec<Stack>, Vec<Stack>) {
     for c in &ordered {
         let has = |value: fn(&ConsumerCost) -> f64| report.rows.iter().any(|r| value(&cost(r, *c)) != 0.0);
         let stack = |value: fn(&ConsumerCost) -> f64, money: bool| Stack {
-            label: tf("energy.consumer_projection", &[("name", label(*c))]),
+            label: tf("energy.consumer_projection", &[("name", label(*c, money))]),
+            label_key: Some(source(money, c.code())), edit_label: Some(consumer_name(*c, money)),
             slot: slot(*c),
             values: report.rows.iter().map(|r| {
                 let value = value(&cost(r, *c));
@@ -253,7 +268,8 @@ pub(crate) fn report_stacks(report: &Report) -> (Vec<Stack>, Vec<Stack>) {
     }
     if report.rows.iter().any(|r| r.projected_fees_unallocated_chf != 0.0) {
         money.push(Stack {
-            label: tf("energy.consumer_projection", &[("name", t("energy.fees_unallocated"))]),
+            label: tf("energy.consumer_projection", &[("name", fees_name.clone())]),
+            label_key: Some(fees_key), edit_label: Some(fees_name),
             slot: 6,
             values: report.rows.iter().map(|r| report.row_unallocated_cost(r, true)).collect(),
             projected: true,
@@ -271,9 +287,10 @@ pub(crate) fn report_stacks(report: &Report) -> (Vec<Stack>, Vec<Stack>) {
                     (value != 0.0 || if estimate { projected(r) } else { r.covered > 0 }).then_some(value)
                 }).collect();
                 if !values.iter().flatten().any(|&v| v != 0.0) { continue }
-                let name = t("energy.system_consumption");
-                let label = if estimate { tf("energy.consumer_projection", &[("name", name)]) } else { name };
-                stacks.push(Stack { label, slot: 1, values, projected: estimate });
+                let key = source(francs, "total");
+                let name = crate::labels::label(&key, t("energy.system_consumption"));
+                let label = if estimate { tf("energy.consumer_projection", &[("name", name.clone())]) } else { name.clone() };
+                stacks.push(Stack { label, label_key: Some(key), edit_label: estimate.then_some(name), slot: 1, values, projected: estimate });
             }
         }
     }
@@ -411,10 +428,10 @@ fn CircuitSimulation(
                 .into_iter().enumerate().filter_map(|(i, (reading, id, label))| {
                 reading?;
                 let dp = id.and_then(|id| catalogue::Catalogue::embedded().find(unit, id));
-                let label = dp.map(crate::format::datapoint_name).unwrap_or_else(|| t(label));
+                let name = move || dp.map(|point| crate::format::datapoint_label(unit, point)).unwrap_or_else(|| t(label));
                 let (min, max) = match i { 0 | 1 => (5., 30.), 2 | 3 => (-50., 60.), _ => (-5., 5.) };
                 let unit = if i < 4 { "°C" } else { "K" };
-                Some(view! { <label class="field"><span>{label} " (" {unit} ")"</span><input type="number" required min=min max=max step="0.1"
+                Some(view! { <label class="field"><span>{name} " (" {unit} ")"</span><input type="number" required min=min max=max step="0.1"
                     prop:value=move || draft.with(|draft| draft.text[i].clone())
                     aria-invalid=move || draft.with(|draft| {
                         let fields = draft.values;
@@ -467,6 +484,8 @@ fn HotWaterSimulation(
     let cold = RwSignal::new(cold_text);
     let command = pump.and_then(|unit| catalogue::Catalogue::embedded().find(unit, 51131)
         .filter(|dp| dp.writable()).map(|dp| (unit, dp)));
+    let target_name = move || command.map(|(unit, dp)| crate::format::datapoint_label(unit, dp))
+        .unwrap_or_else(|| t("energy.hot_water_target"));
     let command_value = RwSignal::new(None::<f64>);
     let sending = move || writes.with(|state| state.sending);
     if let Some((unit, dp)) = command {
@@ -501,7 +520,7 @@ fn HotWaterSimulation(
     view! {
         <fieldset class="energy-simulation" data-consumer=key disabled=sending>
             <legend>{consumer_label(key)}</legend>
-            <label class="field"><span>{t("energy.hot_water_target")} " (°C)"</span>
+            <label class="field"><span>{target_name} " (°C)"</span>
                 <input type="number" required min=minimum max=maximum step="any" prop:value=move || target.get()
                     on:input=move |ev| { target.set(event_target_value(&ev)); update(true); }/>
             </label>
@@ -583,7 +602,7 @@ fn PoolSimulation(
     view! {
         <fieldset class="energy-simulation" data-consumer=consumer.code() disabled=sending>
             <legend>{unit_name(unit)}</legend>
-            <label class="field"><span>{crate::format::datapoint_name(dp)} " (°C)"</span>
+            <label class="field"><span>{move || crate::format::datapoint_label(unit, dp)} " (°C)"</span>
                 <input type="number" min="3" max="40" step="0.1" required prop:value=move || draft.get()
                     aria-invalid=move || (base.is_some() && value.get().is_none()).then_some("true")
                     on:input=move |ev| {
@@ -600,13 +619,6 @@ fn PoolSimulation(
                         }
                     }/>
             </label>
-            {[(5803, pool.flow_target), (5802, pool.hysteresis.filter(|_| internal))]
-                .into_iter().filter_map(|(id, reading)| {
-                    let reading = reading?;
-                    let dp = catalogue::Catalogue::embedded().find(unit, id)?;
-                    let text = crate::format::with_unit(reading, dp.unit.as_deref());
-                    Some(view! { <p>{crate::format::datapoint_name(dp)} " · " {text}</p> })
-                }).collect_view()}
             <button type="button" disabled=move || draft.get() == base.map(|v| v.to_string()).unwrap_or_default() on:click=move |_| {
                 draft.set(base.map(|v| v.to_string()).unwrap_or_default());
                 value.set(base);
@@ -801,7 +813,33 @@ pub fn EnergyPage() -> impl IntoView {
         span.set(period);
     };
 
-    let body = move || match answer.get() {
+    // The simulator always uses the newest answer. Keep the chart's text input mounted
+    // while its name is being edited, then render the newest report and personal labels together.
+    let labels = Memo::new(move |_| ui_kit::view::layout().labels);
+    let pending_draw = StoredValue::new(false);
+    let finish_edit = Trigger::new();
+    let editing_name = || document().active_element()
+        .is_some_and(|el| el.matches(".energy-page [data-label-input]").unwrap_or(false));
+    let resume_report = move || {
+        if pending_draw.try_get_value() == Some(true) {
+            request_animation_frame(move || {
+                if !editing_name() && pending_draw.try_update_value(std::mem::take) == Some(true) { finish_edit.notify(); }
+            });
+        }
+    };
+    let displayed = Memo::new_owning(move |previous| {
+        answer.track();
+        labels.track();
+        finish_edit.track();
+        if editing_name() && let Some(previous) = previous {
+            pending_draw.set_value(true);
+            return (previous, false);
+        }
+        pending_draw.set_value(false);
+        (answer.get_untracked(), true)
+    });
+
+    let body = move || match displayed.get() {
         None => view! { <p class="message info" role="status">{t("energy.loading")}</p> }.into_any(),
         Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
         Some(Ok(a)) if !a.active => {
@@ -831,8 +869,7 @@ pub fn EnergyPage() -> impl IntoView {
     }).collect::<Vec<_>>();
     let pool_key = |(consumer, pool): &(Consumer, catalogue::projection::PoolInputs)| {
         let internal = pool.control == catalogue::circuit_label::PoolControl::Internal;
-        let readings = [pool.target, pool.flow_target, pool.hysteresis.filter(|_| internal)];
-        (*consumer, internal, readings.map(|value| value.map(f64::to_bits)))
+        (*consumer, internal, pool.target.map(f64::to_bits))
     };
     let circuit_forms = move || {
         let pools = pools.get();
@@ -847,7 +884,7 @@ pub fn EnergyPage() -> impl IntoView {
         (*consumer, circuit_temperatures(*baseline).map(|value| value.map(f64::to_bits)))
     };
     view! {
-        <section class="energy-page">
+        <section class="energy-page" on:focusout=move |_| resume_report() on:focusin=move |_| resume_report()>
             <div class="page-head">
                 <h1 id="energy-title">{move || t("energy.title")}</h1>
                 {crate::period::period_control(span, select, end_day, step, reset, choose_end, || false, range, move |from, to| range.set((from, to)))}
@@ -1501,10 +1538,11 @@ fn options_form(
         FeeAllocation::Fixed { shares } => {
             let rows = consumers
                 .iter()
+                .filter(|code| Consumer::parse(code).is_some_and(electricity_consumer) || shares.get(*code).is_some_and(|v| *v > 0.0))
                 .map(|code| {
                     let value = shares.get(code).copied().unwrap_or(0.0);
                     let consumer = code.clone();
-                    let label = Signal::derive(move || consumer_label(&consumer));
+                    let label = Signal::derive(move || fee_recipient_label(&consumer));
                     let id = control_id(&format!("fee_share/{code}"));
                     let key = code.clone();
                     let control = number_control(id.clone(), value, editable, move |v| {
@@ -1526,7 +1564,7 @@ fn options_form(
         _ => None,
     };
     let a = &settings.assignment;
-    let first = consumers.iter().find(|c| c.as_str() != Consumer::Pool.code()).or(consumers.first()).cloned();
+    let first = consumers.iter().find(|c| Consumer::parse(c).is_some_and(electricity_consumer)).cloned();
     view! {
         <fieldset class="energy-period" data-section="fees">
             <legend>{t("energy.allocation")}</legend>

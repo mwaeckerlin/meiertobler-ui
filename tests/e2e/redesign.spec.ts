@@ -30,7 +30,10 @@ const standardReadings = [...common, 'pump:1007/1', ...circuits]
 const standardWithGrid = [...standardReadings, 'grid']
 const standardChartSizes = chartKeys.map(() => 'm')
 const STANDARD = [{ cards: [...standardReadings, ...chartKeys], sizes: [...standardReadings.map(() => 's'), ...standardChartSizes] }]
-const BEGINNER = [{ cards: ['outdoor', ...circuits, 'hot_water', 'cost', 'chart:outdoor', 'chart:circuit:1/1', 'chart:circuit:1/2', 'chart:hot_water'] }]
+const BEGINNER = [{ cards: ['outdoor', ...circuits, 'hot_water', 'chart:outdoor', 'chart:circuit:1/1', 'chart:circuit:1/2', 'chart:hot_water'] }]
+const withoutCost = (rows: typeof STANDARD): typeof STANDARD => rows.map(({ cards, sizes }) => ({
+  cards: cards.filter(key => key !== 'cost'), sizes: sizes.filter((_, index) => cards[index] !== 'cost')
+}))
 const activateGrid = () => fake('values', 'POST', { unit: 'controller', id: 2053, value: true })
 
 async function boardDrawn (page: Page, grids: number): Promise<void> {
@@ -99,21 +102,16 @@ test('F27 the header stands in one line at 1280 px: brand, pages, status and acc
   // the pages themselves stand in one line as well
   const tops = await navigation(page).locator(':scope > ul > li').evaluateAll((items) => items.map((li) => Math.round(li.getBoundingClientRect().top)))
   expect(new Set(tops).size, 'the pages of the navigation in one line').toBe(1)
-  // the level «Profi» adds a page, and the header keeps its line
+  // «Profi» keeps the same header links and the settings remain in the account menu.
   await chooseLevel(page, 'expert')
   await expect(header.locator('.account-button')).toHaveText('installer · Profi')
   const expert = navigation(page).locator(':scope > ul > li')
-  await expect(expert).toHaveCount(8)
-  const menu = header.locator('.menu-button')
-  if (await menu.isVisible()) await menu.click()
-  await expect(navigation(page).getByRole('link', { name: 'Einstellungen', exact: true })).toBeVisible()
-  if (await menu.isVisible()) {
-    await page.keyboard.press('Escape')
-    await expect(menu).toHaveAttribute('aria-expanded', 'false')
-  } else {
-    const tops = await expert.evaluateAll(items => items.map(item => Math.round(item.getBoundingClientRect().top)))
-    expect(new Set(tops).size, 'eight visible pages share one line').toBe(1)
-  }
+  await expect(expert).toHaveCount(4)
+  await expect(header).toHaveAttribute('data-layout', 'wide')
+  const expertTops = await expert.evaluateAll(items => items.map(item => Math.round(item.getBoundingClientRect().top)))
+  expect(new Set(expertTops).size, 'the expert navigation stays in one line').toBe(1)
+  await expect((await accountMenu(page)).getByRole('link', { name: 'Einstellungen', exact: true })).toBeVisible()
+  await closeAccountMenu(page)
 })
 
 test('F27 the status panel names every group with its rows and leads to the pages «Fehler» and «Einstellungen»', async ({ page }) => {
@@ -262,13 +260,15 @@ test('F27 F29 the account menu names the user and switches the language and the 
   await expect(panel.locator('fieldset.levels label')).toHaveText(['Einsteiger', 'Standard', 'Profi'])
   expect(await panel.locator('fieldset.levels input').evaluateAll((inputs) => inputs.map((i) => (i as HTMLInputElement).value))).toEqual(['beginner', 'standard', 'expert'])
   await expect(panel.locator('input[name="level-menu"][value="standard"]')).toBeChecked()
-  await expect(panel.getByRole('link', { name: 'Alle Einstellungen', exact: true })).toHaveAttribute('href', '/settings?all')
+  await expect(panel.getByRole('link')).toHaveText(['Änderungen', 'Fehler', 'System', 'Einstellungen'])
+  await expect(panel.getByRole('link', { name: 'Einstellungen', exact: true })).toHaveAttribute('href', '/settings?all')
   await expect(panel.locator('button.logout')).toHaveText('Abmelden')
   await closeAccountMenu(page)
-  // the level: the user name names it beside «Standard», and the navigation follows
+  // The account button names the chosen level and the menu shows the pages of that level.
   await chooseLevel(page, 'expert')
   await expect(button).toHaveText('installer · Profi')
-  expect(await topLevel(page)).toContain('Einstellungen')
+  await expect((await accountMenu(page)).getByRole('link')).toHaveText(['Änderungen', 'Fehler', 'System', 'Einstellungen'])
+  await closeAccountMenu(page)
   await chooseLevel(page, 'beginner')
   await expect(button).toHaveText('installer · Einsteiger')
   // the language: the page and the menu follow, the level keeps its choice
@@ -278,12 +278,13 @@ test('F27 F29 the account menu names the user and switches the language and the 
   const french = await accountMenu(page)
   await expect(french.locator('fieldset.levels label')).toHaveText(['Débutant', 'Standard', 'Expert'])
   await expect(french.locator('input[name="level-menu"][value="beginner"]')).toBeChecked()
+  await expect(french.getByRole('link')).toHaveText(['Réglages'])
   await closeAccountMenu(page)
   await chooseLanguage(page, 'de')
   await chooseLevel(page, 'standard')
   await expect(button).toHaveText('installer')
-  // «Alle Einstellungen» leads to every setting at every level and closes the menu
-  await (await accountMenu(page)).getByRole('link', { name: 'Alle Einstellungen', exact: true }).click()
+  // The settings entry opens every group and closes the menu.
+  await (await accountMenu(page)).getByRole('link', { name: 'Einstellungen', exact: true }).click()
   await expect(page).toHaveURL(/\/settings\?all$/)
   await expect(page.getByRole('heading', { level: 1, name: 'Einstellungen' })).toBeVisible()
   await expect(button).toHaveAttribute('aria-expanded', 'false')
@@ -370,7 +371,7 @@ test('F28 F32 readings and charts keep their own persistent order within each gr
 test('F28 the overview shows the rows and cards of the level Standard in their default order and size', async ({ page }) => {
   await loggedIn(page, 'live')
   await boardDrawn(page, STANDARD.length)
-  await expect.poll(() => boardRows(page)).toEqual(STANDARD)
+  await expect.poll(() => boardRows(page)).toEqual(withoutCost(STANDARD))
   await expect(page.locator('.page-head button.customize')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Kachel hinzufügen', exact: true })).toBeVisible()
   await expect(page.locator('.edit-bar')).toHaveCount(0)
@@ -380,7 +381,7 @@ test('F28 the overview shows the rows and cards of the level Standard in their d
   await expect(card(page, 'hot_water').locator('.card-heading h3')).toHaveText('Warmwasser')
   await expect(card(page, 'hot_water').locator('p.value')).toContainText('°C')
   await expect(card(page, 'hot_water').locator('p.context')).toHaveCount(0)
-  await expect(card(page, 'cost').locator('.card-heading h3')).toHaveText('Energiekosten')
+  await expect(card(page, 'cost')).toHaveCount(0)
   await expect(card(page, 'circuit:1/1').locator('.card-body a')).toHaveCount(0)
 })
 
@@ -499,16 +500,20 @@ for (const width of [1600, 390]) {
         await expect(source).toHaveAttribute('data-dragging', '')
         await expect(source).not.toHaveAttribute('data-chart-press', '')
         await neighbor.scrollIntoViewIfNeeded()
-        const box = (await neighbor.boundingBox())!
-        const from = (await source.boundingBox())!
-        const sameRow = Math.abs(box.y - from.y) < 2
-        // Use the near horizontal gutter for side-by-side neighbours and a point just
-        // inside the facing edge for cards on different rows.
-        const x = sameRow ? (from.x < box.x ? box.x - 2 : box.x + box.width + 2) : box.x + box.width / 2
-        const y = sameRow ? box.y + Math.min(box.height / 2, 120)
-          : from.y < box.y ? box.y + 8 : box.y + box.height - 8
-        await page.mouse.move(x, y, { steps: 8 })
-        await expect(neighbor).toHaveAttribute('data-drop-target', forward ? 'after' : 'before')
+        const row = (tile: Locator) => tile.evaluate(el => (el as HTMLElement).offsetTop)
+        const sameRow = Math.abs(await row(neighbor) - await row(source)) < 2
+        await expect(async () => {
+          const box = (await neighbor.boundingBox())!
+          // Read the target again if the scroll container moves during the pointer motion.
+          const x = sameRow ? (forward ? box.x - 2 : box.x + box.width + 2) : box.x + box.width / 2
+          const y = box.y + (sameRow ? Math.min(box.height / 2, 120) : box.height / 2)
+          if (!sameRow) {
+            const hit = await neighbor.evaluate((el, point) => el.contains(document.elementFromPoint(point.x, point.y)), { x, y })
+            expect(hit, 'the stacked target is visible below the sticky toolbar').toBe(true)
+          }
+          await page.mouse.move(x, y, { steps: 8 })
+          await expect(neighbor).toHaveAttribute('data-drop-target', forward ? 'after' : 'before', { timeout: 750 })
+        }).toPass({ timeout: 15_000 })
       } finally {
         await page.mouse.up()
       }
@@ -603,10 +608,12 @@ test('F28 a chart can be renamed, dragged next to another chart and moved back b
 test('F28 cards can be moved, removed and restored, and added readings and charts survive a reload', async ({ page }) => {
   await activateGrid()
   await fake('values', 'POST', { unit: '1/1', id: 1002, value: 32 })
+  await useHttpReadings(page)
   await loggedIn(page, 'postgres')
   await resetView(page, 'postgres')
   await page.reload()
   await boardDrawn(page, STANDARD.length)
+  await expect(card(page, 'grid').locator('.metric-pair[data-series="controller/2053"] .metric-value')).toContainText(/^Aktiviert/)
   // Readings and charts use the same handle, including keyboard movement.
   const tools = (key: string) => cardMenu(card(page, key))
   await expect((await tools('outdoor')).locator('[data-board-action="remove"]')).toBeVisible()
@@ -756,7 +763,7 @@ test('F28 the dashboard add dialog lets the user restore or keep the personal da
   await bar.locator('.confirm[role="alertdialog"]').getByRole('button', { name: 'Ersetzen' }).click()
   await expect(card(page, 'outdoor')).toHaveCount(1)
   await expect.poll(async () => (await browserView(page))?.layout?.hidden ?? []).toEqual([])
-  await expect.poll(() => boardRows(page)).toEqual([{ cards: [...standardWithGrid, ...chartKeys], sizes: [...standardWithGrid.map(() => 's'), ...standardChartSizes] }])
+  await expect.poll(() => boardRows(page)).toEqual(withoutCost([{ cards: [...standardWithGrid, ...chartKeys], sizes: [...standardWithGrid.map(() => 's'), ...standardChartSizes] }]))
   if (await bar.isVisible()) await page.keyboard.press('Escape')
   await (await cardMenu(card(page, 'outdoor'))).locator('[data-board-action="remove"]').click()
   await page.goto(`${base('live')}/settings`)
@@ -851,7 +858,7 @@ for (const variant of ['postgres', 'mariadb', 'mysql'] as const) {
 test('F29 beginners see outdoor, each active circuit flow and hot water as current readings and histories', async ({ page }) => {
   await loggedIn(page, 'live')
   await boardDrawn(page, STANDARD.length)
-  const standardPages = ['Übersicht', 'Temperaturanpassung', 'Anlagenteile', 'Energiekosten', 'Änderungen', 'Fehler', 'System']
+  const standardPages = ['Übersicht', 'Temperaturanpassung', 'Anlagenteile', 'Energiekosten']
   expect(await topLevel(page)).toEqual(standardPages)
   await expect(page.locator('p.level-more')).toHaveCount(0)
   await chooseLevel(page, 'beginner')
@@ -880,14 +887,14 @@ test('F29 beginners see outdoor, each active circuit flow and hot water as curre
   await expect(page.locator('header.top .account-button')).toHaveText('installer')
   expect(await topLevel(page)).toEqual(standardPages)
   await boardDrawn(page, STANDARD.length)
-  expect(await boardRows(page)).toEqual(STANDARD)
+  expect(await boardRows(page)).toEqual(withoutCost(STANDARD))
   await expect(page.locator('p.level-more')).toHaveCount(0)
   await expect(card(page, 'circuit:1/1').locator('p.actions a.button')).toHaveCount(0)
-  // «Profi» adds settings and keeps the chosen charts compact until their controls are requested.
+  // «Profi» keeps the chosen charts compact until their controls are requested.
   await chooseLevel(page, 'expert')
-  expect(await topLevel(page)).toEqual([...standardPages, 'Einstellungen'])
+  expect(await topLevel(page)).toEqual(standardPages)
   await boardDrawn(page, STANDARD.length)
-  expect(await keysOf(page)).toEqual(STANDARD.map(({ cards }) => ({ cards })))
+  expect(await keysOf(page)).toEqual(withoutCost(STANDARD).map(({ cards }) => ({ cards })))
   await expect(lineChart(page, 'Aussen und Wärmepumpe').locator('[data-chart-menu]')).toHaveAttribute('aria-expanded', 'false')
   // A unit out of service stays out of the available cards at «Profi» too.
   await page.getByRole('button', { name: 'Kachel hinzufügen', exact: true }).click()
@@ -1391,7 +1398,10 @@ test('F30 the chart menu names limits far outside the measured values until «Al
   }
   const outside = chart.locator('p.facts[data-facts="outside"]')
   await expect(outside).toHaveText(/^Oberhalb der Skala: .+Alle Grenzen zeigen$/, { timeout: 30_000 })
-  for (const name of ['Vorlauf bei Auslegungstemperatur 45.0', 'Vorlauf Min. normal 55.0', 'Vorlauf Max. 55.0', 'Vorlauf Min. reduziert 52.5']) await expect(outside).toContainText(new RegExp(`${name}\\s°C`))
+  for (const [label, amount] of [
+    [/Vorlauf bei Auslegungs\u00ad?temperatur/, '45.0'], [/Vorlauf Min\. normal/, '55.0'],
+    [/Vorlauf Max\./, '55.0'], [/Vorlauf Min\. reduziert/, '52.5']
+  ] as const) await expect(outside).toContainText(new RegExp(`${label.source} ${amount.replace('.', '\\.')}\\s°C`))
   await expect(chart.locator('line.series.ref[data-series^="1/1/52"]')).toHaveCount(0)
   await expect(chart.locator('path.series[data-series^="1/1/52"]')).toHaveCount(0)
   await outside.getByRole('button', { name: 'Alle Grenzen zeigen' }).click()
@@ -2008,7 +2018,7 @@ test('F32 charts, energy and settings fit a 320 px screen at double text size', 
         expect(target.width, 'card controls remain touch targets').toBeGreaterThanOrEqual(44)
         if (index) expect(target.left, 'adjacent card controls have separate targets').toBeGreaterThanOrEqual(targets[index - 1].right)
       }
-      const legend = page.locator('[data-card="chart:timeline"] .chart-ends .series-value')
+      const legend = page.locator('[data-card="chart:timeline"] .state-legend .state-name')
       await expect(legend.first()).toBeVisible({ timeout: 60_000 })
       const clippedValues = await legend.evaluateAll(values => values.flatMap(value => {
         const range = document.createRange()
@@ -2032,19 +2042,20 @@ test('F32 charts, energy and settings fit a 320 px screen at double text size', 
   const live = await browser.newPage({ viewport: { width: 320, height: 800 }, locale: 'de-CH' })
   try {
     await loggedIn(live, 'live')
+    await overviewReady(live)
+    await expect(card(live, 'cost')).toHaveCount(0)
+    await live.goto(`${base('live')}/energy`)
     await live.evaluate(() => { document.documentElement.style.fontSize = '200%' })
-    const cost = card(live, 'cost')
+    const note = live.locator('[data-energy="inactive"][data-reason="no_database"]')
     const message = german['energy.inactive_no_database']
-    await expect(cost.locator('.context')).toHaveText(message)
-    await expect.poll(() => cost.evaluate((slot, expected) => {
-      const note = slot.querySelector('.context')
-      if (!slot.isConnected || !note || note.textContent?.trim() !== expected) return false
+    await expect(note).toHaveText(message)
+    await expect.poll(() => note.evaluate(element => {
       const range = document.createRange()
-      range.selectNodeContents(note)
-      const card = slot.getBoundingClientRect()
+      range.selectNodeContents(element)
+      const box = element.getBoundingClientRect()
       const text = [...range.getClientRects()].filter(rect => rect.width > 0)
-      return text.length > 0 && text.every(r => r.left >= card.left - 1 && r.right <= card.right + 1)
-    }, message), 'the recorder hint fits the cost card').toBe(true)
+      return text.length > 0 && text.every(r => r.left >= box.left - 1 && r.right <= box.right + 1)
+    }), 'the recorder hint fits the energy page').toBe(true)
     expect(await live.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
   } finally {
     await live.close()
@@ -2074,30 +2085,37 @@ for (const width of [1280, 1920, 400]) {
         const mainBox = main.getBoundingClientRect()
         const mainStyle = getComputedStyle(main)
         const content = document.querySelector(selector)!.getBoundingClientRect()
-        const rows = Array.from(document.querySelectorAll('.board-cards[data-row="dashboard"] > .plot-grid')).flatMap((row) => {
-          const style = getComputedStyle(row)
-          const contentWidth = row.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
-          const gap = parseFloat(style.columnGap) || 0
-          const id = row.getAttribute('data-card-group')
-          const lines = new Map<number, DOMRect[]>()
-          for (const slot of Array.from(row.querySelectorAll(':scope > .slot'))) {
-            const r = slot.getBoundingClientRect()
-            lines.set(Math.round(r.top), [...(lines.get(Math.round(r.top)) ?? []), r])
+        const groups = Array.from(document.querySelectorAll('.board-cards[data-row="dashboard"] > .plot-grid'), group => {
+          const tiles = Array.from(group.querySelectorAll(':scope > .slot'), slot => {
+            const { top, bottom, left, right, width, height } = slot.getBoundingClientRect()
+            return { top, bottom, left, right, width, height }
+          })
+          const lines = new Map<number, typeof tiles>()
+          for (const tile of tiles) {
+            const line = Math.round(tile.top)
+            lines.set(line, [...(lines.get(line) ?? []), tile])
           }
           const bands = [...lines.values()]
-          return bands.map((boxes, i) => ({
-            id, container: contentWidth, gap, widths: boxes.map(b => b.width),
+          const rows = bands.map((boxes, i) => ({
+            count: boxes.length,
             gutters: boxes.slice(1).map((b, j) => b.left - boxes[j].right),
             above: i ? boxes[0].top - Math.max(...bands[i - 1].map(b => b.bottom)) : null,
-            filled: boxes[boxes.length - 1].right - boxes[0].left
           }))
+          return { id: group.getAttribute('data-card-group'), gap: parseFloat(getComputedStyle(group).columnGap), width: group.clientWidth, tiles, rows }
         })
         const charts = Array.from(document.querySelectorAll('.slot figure.chart svg.plot[data-drawing]')).map((svg) => {
           const figure = svg.closest('figure')!
           const style = getComputedStyle(figure)
           return { title: figure.querySelector('h3')?.textContent ?? '?', svg: svg.getBoundingClientRect().width, card: figure.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) }
         })
-        return { viewport, rem, main: { left: mainBox.left, right: mainBox.right, padLeft: parseFloat(mainStyle.paddingLeft), padRight: parseFloat(mainStyle.paddingRight) }, content: { left: content.left, right: content.right }, rows, charts }
+        const allLegendsFit = Array.from(document.querySelectorAll('.plot-grid .live-legend, .plot-grid .chart-ends')).every(el =>
+          el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1)
+        const controlsAlign = Array.from(document.querySelectorAll('.plot-grid > .slot[data-plot]')).every(slot => {
+          const menu = slot.querySelector('[data-chart-menu]')?.getBoundingClientRect()
+          const grip = slot.querySelector('[data-chart-grip]')?.getBoundingClientRect()
+          return !menu || !grip || Math.abs(menu.y + menu.height / 2 - grip.y - grip.height / 2) < 1
+        })
+        return { viewport, rem, main: { left: mainBox.left, right: mainBox.right, padLeft: parseFloat(mainStyle.paddingLeft), padRight: parseFloat(mainStyle.paddingRight) }, content: { left: content.left, right: content.right }, groups, charts, allLegendsFit, controlsAlign }
       }, section)
       const where = `${path} at ${width} px`
       expect(geometry.rem).toBe(16)
@@ -2107,36 +2125,46 @@ for (const width of [1280, 1920, 400]) {
       expect(Math.abs(geometry.content.left - geometry.rem), `${where}: ${section} starts at the gutter`).toBeLessThanOrEqual(1)
       expect(Math.abs(geometry.content.right - (geometry.viewport - geometry.rem)), `${where}: ${section} ends at the gutter`).toBeLessThanOrEqual(1)
       if (path === '/') {
-        const groups = page.locator('.board-cards[data-row="dashboard"] > .plot-grid')
-        const counts = await groups.evaluateAll(grids => grids.map(el => ({
-          group: el.getAttribute('data-card-group'),
-          columns: getComputedStyle(el).gridTemplateColumns.split(' ').length,
-          gap: parseFloat(getComputedStyle(el).columnGap),
-          width: el.clientWidth,
-          tiles: Array.from(el.querySelectorAll(':scope > .slot'), s => s.getBoundingClientRect().toJSON())
-        })))
-        expect(counts.map(g => [g.group, g.columns])).toEqual([['values', width === 400 ? 1 : 4], ['history', width === 400 ? 1 : 2]])
-        expect(counts[1].tiles.length).toBe(12)
-        for (const group of counts) {
+        expect(geometry.groups.map(group => group.id)).toEqual(['values', 'history'])
+        const [values, history] = geometry.groups
+        const valueColumns = width === 400 ? 1 : 4
+        const chartColumns = width === 400 ? 1 : 2
+        const free = (valueColumns - values.tiles.length % valueColumns) % valueColumns
+        const shared = Math.floor(free / 2)
+        expect(history.tiles).toHaveLength(12)
+        for (const [group, columns] of [[values, valueColumns], [history, chartColumns]] as const) {
           expect(group.gap).toBe(geometry.rem)
           expect(group.tiles.length).toBeGreaterThan(0)
           for (const tile of group.tiles) {
-            expect(Math.abs(tile.width - (group.width - (group.columns - 1) * group.gap) / group.columns), where).toBeLessThanOrEqual(2)
+            expect(Math.abs(tile.width - (group.width - (columns - 1) * group.gap) / columns), where).toBeLessThanOrEqual(2)
             expect(Math.abs(tile.height - group.tiles[0].height), where).toBeLessThanOrEqual(1)
           }
         }
-        const allLegendsFit = await page.locator('.plot-grid .live-legend, .plot-grid .chart-ends').evaluateAll(legends =>
-          legends.every(el => el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1))
-        expect(allLegendsFit, `${where}: every legend is fully visible without scrolling`).toBeTruthy()
-        const controlsAlign = await page.locator('.plot-grid > .slot[data-plot]').evaluateAll(slots => slots.every(slot => {
-          const menu = slot.querySelector('[data-chart-menu]')?.getBoundingClientRect()
-          const grip = slot.querySelector('[data-chart-grip]')?.getBoundingClientRect()
-          return !menu || !grip || Math.abs(menu.y + menu.height / 2 - grip.y - grip.height / 2) < 1
-        }))
-        expect(controlsAlign, `${where}: menus and drag handles share a centre line`).toBeTruthy()
+        const lastReading = values.tiles.at(-1)!
+        const firstChart = history.tiles[0]
+        if (shared) {
+          expect(Math.abs(firstChart.top - lastReading.top), `${where}: a chart uses the free spaces in the last reading row`).toBeLessThanOrEqual(1)
+          expect(Math.abs(firstChart.left - lastReading.right - geometry.rem), `${where}: the shared row keeps the gutter`).toBeLessThanOrEqual(1)
+        } else {
+          expect(Math.abs(firstChart.top - lastReading.bottom - geometry.rem), `${where}: the charts start after one gutter`).toBeLessThanOrEqual(1)
+        }
+        let remainingCharts = history.tiles.length
+        for (const [index, row] of history.rows.entries()) {
+          const capacity = index === 0 && shared ? shared : chartColumns
+          expect(row.count, `${where}: the charts fill their available columns`).toBe(Math.min(capacity, remainingCharts))
+          remainingCharts -= row.count
+        }
+        expect(remainingCharts).toBe(0)
+        for (const row of geometry.groups.flatMap(group => group.rows)) {
+          for (const gap of row.gutters) expect(Math.abs(gap - geometry.rem), `${where}: adjacent cards have one gutter`).toBeLessThanOrEqual(1)
+          if (row.above !== null) expect(Math.abs(row.above - geometry.rem), `${where}: adjacent rows have one gutter`).toBeLessThanOrEqual(1)
+        }
+        expect(geometry.allLegendsFit, `${where}: every legend is fully visible without scrolling`).toBeTruthy()
+        expect(geometry.controlsAlign, `${where}: menus and drag handles share a centre line`).toBeTruthy()
+        const groups = page.locator('.board-cards[data-row="dashboard"] > .plot-grid')
         await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
-        const enlarged = await groups.evaluateAll(grids => grids.map(el => getComputedStyle(el).gridTemplateColumns.split(' ').length))
-        expect(enlarged, where).toEqual([width === 1920 ? 2 : 1, 1])
+        await expect.poll(() => groups.evaluateAll(grids => grids.map(el => getComputedStyle(el).gridTemplateColumns.split(' ').length)), { message: where })
+          .toEqual([width === 1920 ? 2 : 1, 1])
         await page.evaluate(() => { document.documentElement.style.removeProperty('font-size') })
         expect(geometry.charts.length).toBeGreaterThanOrEqual(10)
         for (const chart of geometry.charts) expect(Math.abs(chart.svg - chart.card), `${where}: ${chart.title} takes the width of its card`).toBeLessThanOrEqual(1)

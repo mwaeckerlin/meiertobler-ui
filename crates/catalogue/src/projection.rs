@@ -3,7 +3,7 @@
 //! in every hour; the heating models follow the outdoor temperature.
 
 use crate::Unit;
-use crate::energy::{Consumer, EnergyRow, QUARTER, zurich};
+use crate::energy::{Consumer, EnergyRow, QUARTER, pump_allocation_inputs, zurich};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -170,14 +170,27 @@ pub struct Context {
     pub partial_circuit_shares: BTreeMap<(i64, i64), [(Consumer, f64); 2]>,
     /// The stored and fresh buckets of the last `FIT_DAYS` days before now.
     pub fit: Vec<EnergyRow>,
+    /// Confirmed historical consumers outside the fit, used only to attribute measured energy.
+    pub assignment_history: Vec<EnergyRow>,
+    /// The reader supplied original archive rows, including old shared rows without circuit masks.
+    pub use_legacy_circuit_topology: bool,
     /// The mean recorded outdoor temperature 1115 in °C of each hour, by the UTC start of the
     /// hour, for the fitted time and the range of the report.
     pub outdoor: BTreeMap<i64, f64>,
     /// The enabled circuits; each stands in the report, also without energy.
     pub circuits: Vec<Unit>,
+    /// Installed destinations of the heat pump, including a hot-water tank when present.
+    pub installed_recipients: BTreeSet<Consumer>,
 }
 
 impl Context {
+    pub(crate) fn with_legacy_circuit_allocations<'a>(&self, rows: std::borrow::Cow<'a, [EnergyRow]>) -> std::borrow::Cow<'a, [EnergyRow]> {
+        if self.use_legacy_circuit_topology && rows.iter().any(|r| matches!(r.consumer, Consumer::Heating | Consumer::Cooling)) {
+            return std::borrow::Cow::Owned(crate::energy::allocate_archived(rows.into_owned(), &self.circuits));
+        }
+        rows
+    }
+
     pub fn circuit_model_at(&self, time: i64) -> Option<&crate::circuit_model::CircuitModel> {
         self.circuit_models.get(&crate::circuit_model::block_start(time)).or(self.circuit_model.as_ref()).map(std::sync::Arc::as_ref)
     }
@@ -374,6 +387,59 @@ fn observed(rows: &[EnergyRow]) -> Vec<Observed> {
 /// Local calendar days on either side of a gap that may supply matching clock hours.
 pub const GAP_PROFILE_DAYS: i64 = 28;
 const GAP_RECENT_DAYS: i64 = 7;
+const YEAR_OFFSETS: [i64; 2] = [-365, 365];
+const YEAR_MATCH_DAYS: i64 = 14;
+
+fn annual_days(day: i64) -> impl Iterator<Item = (i64, std::ops::RangeInclusive<i64>)> {
+    YEAR_OFFSETS.into_iter().map(move |offset| {
+        let date = day + offset;
+        (date, date - YEAR_MATCH_DAYS..=date + YEAR_MATCH_DAYS)
+    })
+}
+
+/// Archive spans outside the regular fit which can supply comparisons for unresolved buckets.
+/// Nearby days may contribute other hours as a last resort. In the annual window only matching
+/// local clock hours qualify, including both occurrences of the repeated autumn hour.
+pub fn assignment_history_windows(buckets: impl IntoIterator<Item = i64>, before: i64) -> Vec<std::ops::Range<i64>> {
+    const ALL_HOURS: u32 = (1 << 24) - 1;
+    let mut target = BTreeMap::<i64, u32>::new();
+    for bucket in buckets {
+        *target.entry(zurich::local_day(bucket)).or_default() |= 1 << slot(bucket, 24);
+    }
+    let mut candidate = BTreeMap::<i64, u32>::new();
+    for (day, slots) in target {
+        for date in day - GAP_PROFILE_DAYS..=day + GAP_PROFILE_DAYS {
+            let hours = if date.abs_diff(day) <= GAP_RECENT_DAYS as u64 { ALL_HOURS } else { slots };
+            *candidate.entry(date).or_default() |= hours;
+        }
+        for (_, dates) in annual_days(day) {
+            for date in dates {
+                *candidate.entry(date).or_default() |= slots;
+            }
+        }
+    }
+    let mut windows: Vec<std::ops::Range<i64>> = Vec::new();
+    for (day, slots) in candidate {
+        let from = zurich::midnight(day);
+        if from >= before { break; }
+        let to = zurich::midnight(day + 1).min(before);
+        let mut add = |start, end| {
+            if let Some(last) = windows.last_mut().filter(|last| last.end == start) {
+                last.end = end;
+            } else {
+                windows.push(start..end);
+            }
+        };
+        if slots == ALL_HOURS {
+            add(from, to);
+        } else {
+            for hour in (from..to).step_by(HOUR as usize).filter(|&t| slots & (1 << slot(t, 24)) != 0) {
+                add(hour, (hour + HOUR).min(to));
+            }
+        }
+    }
+    windows
+}
 
 pub(crate) struct GapProfile(Vec<Observed>);
 
@@ -396,40 +462,86 @@ impl GapProfile {
         let (from, to) = (start.saturating_sub(reach), end.saturating_add(reach).min(now));
         let rows: Vec<_> = rows.iter().filter(|row| (from..to).contains(&row.bucket)).cloned().collect();
         let hours = if let Some(context) = context {
-            observed(&crate::energy::allocate_recorded_candidates(&rows, Some(context)))
-        } else { observed(&rows) };
+            let rows = context.with_legacy_circuit_allocations(std::borrow::Cow::Owned(rows));
+            let rows = crate::energy::allocate_recorded_candidates(&rows, Some(context));
+            observed(&pump_allocation_inputs(&rows))
+        } else { observed(&pump_allocation_inputs(&rows)) };
         (!hours.is_empty()).then_some(Self(hours))
     }
 
     pub(crate) fn at(&self, hour: i64) -> Option<GapEstimate> {
+        self.nearby(hour, true, |_| true)
+    }
+
+    /// The observations whose energy already has a confirmed consumer assignment.
+    pub(crate) fn for_allocation(rows: &[EnergyRow]) -> Self {
+        Self(observed(rows))
+    }
+
+    /// Compare matching local slots first. A matching hour near the same time of year is more
+    /// representative than a recent hour at a different time of day.
+    pub(crate) fn for_unassigned_with_recipients(&self, hour: i64, mask: u8) -> Option<GapEstimate> {
+        let eligible = |sample: &Observed| {
+            Consumer::MEASURED_RECIPIENTS.iter().enumerate().any(|(index, consumer)| {
+                mask & (1 << index) != 0 && sample.energy.get(consumer).is_some_and(|energy| *energy > 0.)
+            })
+        };
+        self.nearby(hour, false, eligible)
+            .or_else(|| self.annual(hour, eligible))
+            .or_else(|| self.nearby(hour, true, eligible))
+    }
+
+    fn annual(&self, hour: i64, eligible: impl Fn(&Observed) -> bool) -> Option<GapEstimate> {
+        let day = zurich::local_day(hour);
+        let clock = slot(hour, 24);
+        let weekday = zurich::weekday(day);
+        let mut best = None;
+        for (date, days) in annual_days(day) {
+            let start = zurich::midnight(*days.start());
+            let end = zurich::midnight(*days.end() + 1);
+            let from = self.0.partition_point(|s| s.hour < start);
+            let to = self.0.partition_point(|s| s.hour < end);
+            for sample in self.0[from..to].iter().filter(|s| slot(s.hour, 24) == clock && eligible(s)) {
+                let candidate_day = zurich::local_day(sample.hour);
+                let key = (zurich::weekday(candidate_day) != weekday, candidate_day.abs_diff(date), sample.hour > hour);
+                keep_comparison(&mut best, key, sample, Method::ProfileDay);
+            }
+        }
+        best.map(|(_, estimate)| estimate)
+    }
+
+    fn nearby(&self, hour: i64, use_other_hours: bool, eligible: impl Fn(&Observed) -> bool) -> Option<GapEstimate> {
         let day = zurich::local_day(hour);
         let week = slot(hour, 168);
         let clock = slot(hour, 24);
         let reach = (GAP_PROFILE_DAYS + 1) * zurich::DAY;
         let from = self.0.partition_point(|sample| sample.hour < hour.saturating_sub(reach));
         let to = self.0.partition_point(|sample| sample.hour <= hour.saturating_add(reach));
-        let mut best = None::<((usize, bool), GapEstimate)>;
+        let mut best = None;
         for sample in &self.0[from..to] {
-            if sample.hour == hour { continue; }
+            if sample.hour == hour || !eligible(sample) { continue; }
             let days = day.abs_diff(zurich::local_day(sample.hour));
             if days > GAP_PROFILE_DAYS as u64 { continue; }
             let (tier, method) = if slot(sample.hour, 168) == week { (0, Method::ProfileWeek) }
                 else if slot(sample.hour, 24) == clock { (1, Method::ProfileDay) }
-                else if days <= GAP_RECENT_DAYS as u64 { (2, Method::Mean) }
+                else if use_other_hours && days <= GAP_RECENT_DAYS as u64 { (2, Method::Mean) }
                 else { continue };
-            let key = (tier, sample.hour > hour);
-            if best.as_ref().is_some_and(|(current, _)| *current < key) { continue; }
-            if best.as_ref().is_none_or(|(current, _)| key < *current) {
-                best = Some((key, GapEstimate { energy: BTreeMap::new(), weight: 0., method }));
-            }
-            if let Some((_, estimate)) = &mut best {
-                for (&consumer, &energy) in &sample.energy {
-                    *estimate.energy.entry(consumer).or_default() += energy;
-                }
-                estimate.weight += sample.weight;
-            }
+            keep_comparison(&mut best, (tier, sample.hour > hour), sample, method);
         }
         best.map(|(_, value)| value)
+    }
+}
+
+fn keep_comparison<K: Ord>(best: &mut Option<(K, GapEstimate)>, key: K, sample: &Observed, method: Method) {
+    if best.as_ref().is_some_and(|(current, _)| *current < key) { return; }
+    if best.as_ref().is_none_or(|(current, _)| key < *current) {
+        *best = Some((key, GapEstimate { energy: BTreeMap::new(), weight: 0., method }));
+    }
+    if let Some((_, estimate)) = best {
+        for (&consumer, &energy) in &sample.energy {
+            *estimate.energy.entry(consumer).or_default() += energy;
+        }
+        estimate.weight += sample.weight;
     }
 }
 
@@ -502,9 +614,9 @@ fn methods(consumer: Consumer) -> &'static [Method] {
     match consumer {
         Consumer::Cooling => &[Method::DegreeHoursCooling, Method::Mean],
         Consumer::HotWater => &[Method::ProfileWeek, Method::ProfileDay, Method::Mean],
-        Consumer::Other | Consumer::HeaterBuffer | Consumer::HeaterHotWater => &[Method::Mean],
+        Consumer::PumpTotal | Consumer::HeaterBuffer | Consumer::HeaterHotWater => &[Method::Mean],
         Consumer::Circuit1 | Consumer::Circuit2 | Consumer::Circuit3 | Consumer::Heating => &[Method::DegreeHoursHeating, Method::Mean],
-        Consumer::Pool => &[],
+        Consumer::Other | Consumer::Pool => &[],
     }
 }
 
@@ -572,8 +684,9 @@ fn fit(consumer: Consumer, hours: &[Observed], context: &Context) -> Model {
 
 /// The model of every heat pump consumer, fitted to `context.fit`.
 pub fn models(context: &Context) -> BTreeMap<Consumer, Model> {
-    let rows = crate::energy::allocate_recorded_candidates(&context.fit, Some(context));
-    let hours = observed(&rows);
+    let original = context.with_legacy_circuit_allocations(std::borrow::Cow::Borrowed(&context.fit));
+    let rows = crate::energy::allocate_recorded_candidates(&original, Some(context));
+    let hours = observed(&pump_allocation_inputs(&rows));
     Consumer::HEAT_PUMP.into_iter().map(|c| (c, fit(c, &hours, context))).collect()
 }
 
@@ -683,6 +796,67 @@ mod tests {
     }
 
     #[test]
+    fn projected_pump_consumption_uses_recipients_and_the_tariff_in_both_paths() {
+        let day = day("2026-01-19");
+        let start = midnight(day);
+        let past = midnight(day - 7);
+        let restored_at = start + 8 * HOUR;
+        let now = start + 23 * HOUR;
+        let mut tariff = settings(true);
+        tariff.fee_allocation = FeeAllocation::Energy;
+        tariff.periods[0].fees.push(crate::energy::Fee {
+            name: "Grundgebühr".into(), amount: 365.0, interval: crate::energy::Interval::Year,
+        });
+        let mut fit = quarters(Consumer::PumpTotal, past + 8 * HOUR, 1, |_| 12.0);
+        fit.extend(quarters(Consumer::Circuit1, past + 8 * HOUR, 1, |_| 4.0));
+        fit.extend(quarters(Consumer::Circuit2, past + 23 * HOUR, 1, |_| 3.0));
+        let context = Context { fit, ..Context::default() };
+        let report = |context| crate::energy::report_window(&[], &tariff, start, start + DAY, now, context);
+        let expected = models(&context);
+        let future = |consumer| expected[&consumer].projected_energy(consumer, now, 0, HOUR, &context);
+        let future_total = expected.keys().copied().map(future).sum::<f64>();
+        let with_recipients = report(&context);
+        let restored = with_recipients.rows.iter().find(|row| row.start == restored_at).unwrap();
+        let forecast = with_recipients.rows.iter().find(|row| row.start == now).unwrap();
+        assert_eq!((restored.covered, restored.projected_seconds, restored.forecast_seconds), (0, HOUR, 0));
+        assert_eq!((forecast.covered, forecast.projected_seconds, forecast.forecast_seconds), (0, 0, HOUR));
+        assert_eq!(with_recipients.total.kwh, 0.0);
+        assert!(!with_recipients.total.has_unknown_pump_use(true));
+        assert!(close(restored.consumers[Consumer::Circuit1.code()].projected_kwh, 12.0));
+        assert!(close(restored.projected_chf, 12.0 * 0.30));
+        assert!(close(restored.tariff_breakdown.high.projected_chf.unwrap(), 12.0 * 0.30));
+        assert!(close(forecast.consumers[Consumer::Circuit2.code()].projected_kwh, future(Consumer::Circuit2) + future(Consumer::PumpTotal)));
+        assert!(close(forecast.projected_kwh, future_total));
+        assert!(close(forecast.tariff_breakdown.low.projected_chf.unwrap(), future_total * 0.10));
+        assert!(close(forecast.projected_chf, future_total * 0.10 + 1.0 / 24.0));
+
+        let mut legacy = context.clone();
+        legacy.fit.iter_mut().filter(|row| row.consumer == Consumer::PumpTotal).for_each(|row| {
+            row.consumer = Consumer::Other;
+            row.amount -= 1.0;
+        });
+        assert_eq!(report(&legacy), with_recipients);
+
+        let fit = quarters(Consumer::PumpTotal, past + 8 * HOUR, 1, |_| 8.0);
+        let installation = Context {
+            fit: fit.clone(),
+            installed_recipients: [Consumer::Circuit1, Consumer::HotWater].into_iter().collect(),
+            ..Context::default()
+        };
+        let installed = report(&installation);
+        let without_recipients = report(&Context { fit, ..Context::default() });
+        for (at, energy) in [(restored_at, 8.0), (now, 8.0)] {
+            let assigned = installed.rows.iter().find(|row| row.start == at).unwrap();
+            assert!(close(assigned.consumers[Consumer::Circuit1.code()].projected_kwh, energy / 2.0));
+            assert!(close(assigned.consumers[Consumer::HotWater.code()].projected_kwh, energy / 2.0));
+            let whole = without_recipients.rows.iter().find(|row| row.start == at).unwrap();
+            assert!(close(whole.projected_kwh, energy));
+            assert!(!whole.consumers.contains_key(Consumer::Other.code()));
+            assert!(!whole.consumers.contains_key(Consumer::PumpTotal.code()));
+        }
+    }
+
+    #[test]
     fn rolling_day_fills_only_uncovered_time_from_swiss_weekday_hours() {
         let start = midnight(day("2026-03-30"));
         let prior_monday = midnight(day("2026-03-23"));
@@ -694,7 +868,7 @@ mod tests {
         let destination = start + 8 * HOUR;
         let mut recorded = quarters(Consumer::HotWater, destination, 1, |_| 16.0);
         recorded.truncate(1);
-        recorded.extend(quarters(Consumer::Other, start + 11 * HOUR, 1, |_| 0.));
+        recorded.extend(quarters(Consumer::PumpTotal, start + 11 * HOUR, 1, |_| 0.));
         fit.extend(recorded.iter().cloned());
         let context = Context { fit, ..Context::default() };
         let now = start + 23 * HOUR;
@@ -705,7 +879,7 @@ mod tests {
         assert_eq!((row(9).covered, row(9).projected_seconds, row(9).projected_kwh), (0, HOUR, 0.));
         assert!(close(row(10).projected_kwh, 8.0), "same local hour on Tuesday is the next choice");
         assert_eq!((row(11).covered, row(11).projected_seconds, row(11).kwh, row(11).projected_kwh), (HOUR, 0, 0., 0.),
-            "system coverage under Other preserves a measured zero across every consumer");
+            "a measured zero of the whole pump preserves coverage across every consumer");
         let fitted = models(&context);
         let future = &fitted[&Consumer::HotWater];
         assert_eq!((row(23).projected_seconds, row(23).forecast_seconds), (0, HOUR));
@@ -1106,10 +1280,14 @@ mod tests {
         let start = midnight(d - 3);
         // 72 hours alternating 1 and 3 kW: mean 2 kW, standard deviation 1 kW
         let alternating = |hour: i64| if (hour / HOUR).rem_euclid(2) == 0 { 1.0 } else { 3.0 };
-        let context = Context { fit: quarters(Consumer::Other, start, 72, alternating), ..Context::default() };
-        assert!(models(&context)[&Consumer::Other].sigma.is_some_and(|s| close(s, 1.0)));
+        let context = Context {
+            fit: quarters(Consumer::PumpTotal, start, 72, alternating),
+            installed_recipients: [CIRCUIT].into_iter().collect(),
+            ..Context::default()
+        };
+        assert!(models(&context)[&Consumer::PumpTotal].sigma.is_some_and(|s| close(s, 1.0)));
         let r = report_projected(&[], &settings(false), d, d, Step::Day, midnight(d + 1), &context);
-        assert!(close(projected(&r, "other"), 48.0), "{}", projected(&r, "other"));
+        assert!(close(projected(&r, CIRCUIT.code()), 48.0), "{}", projected(&r, CIRCUIT.code()));
         let margin = 1.96 * 24f64.sqrt();
         let [low, high] = r.projection.range_kwh.expect("72 covered hours give an uncertainty");
         assert!(close(low, 48.0 - margin) && close(high, 48.0 + margin), "{low} {high}");
@@ -1125,9 +1303,9 @@ mod tests {
         // each kWh of the margin costs between −0.10 and 0.30 CHF, whichever way it goes
         assert!(close(chf_low, estimate - margin * 0.30) && close(chf_high, estimate + margin * 0.30), "{chf_low} {chf_high}");
         // 47 covered hours: no uncertainty
-        let short = Context { fit: quarters(Consumer::Other, start, 47, alternating), ..Context::default() };
+        let short = Context { fit: quarters(Consumer::PumpTotal, start, 47, alternating), ..context };
         let r = report_projected(&[], &settings(false), d, d, Step::Day, midnight(d + 1), &short);
-        assert!(projected(&r, "other") > 0.0);
+        assert!(projected(&r, CIRCUIT.code()) > 0.0);
         assert_eq!((r.projection.range_kwh, r.projection.range_chf), (None, None));
     }
 }

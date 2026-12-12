@@ -623,7 +623,7 @@ try {
     await small.keyboard.press('Escape')
     await chooseLevel('standard')
     await small.goto(`${app}/system`)
-    const phoneDownload = small.locator('section.system > section.export [data-export="download"]')
+    const phoneDownload = small.locator('section.system section.export [data-export="download"]')
     await expect(phoneDownload).toBeDisabled()
     await expect(small.locator('section.system .document dl')).toHaveCount(2)
     await small.locator('header.top .status[data-state="ok"]').waitFor({ timeout: 60_000 })

@@ -5,30 +5,49 @@
 //! The menu contains series switches, reference settings and the data table.
 
 use crate::format::{date_time, number, tick};
-use crate::board::{CardHeading, CardMenu};
-use crate::icons::{Icon, icon};
+use crate::board::{CardHeading, CardMenu, EditableLabel};
+use crate::icons::{Icon, icon, menu_item_label};
 use crate::text::{abbr_title, abbreviated, t, table_label, tf};
 use crate::view::{Level, layout, level, update_layout};
 use leptos::prelude::*;
 pub use crate::chart_focus::before_update as preserve_chart_focus;
 
+pub(crate) fn editable_chart_label(label: &str, key: Option<&str>) -> AnyView {
+    chart_label(label, key, None)
+}
+
+pub(crate) fn table_chart_label(label: &str, key: Option<&str>, suffix: &str) -> AnyView {
+    chart_label(label, key, Some(suffix))
+}
+
+fn chart_label(label: &str, key: Option<&str>, table_suffix: Option<&str>) -> AnyView {
+    match key.filter(|s| !s.is_empty()) {
+        Some(key) => {
+            let name = label.to_owned();
+            let value = Signal::derive(move || name.clone());
+            if let Some(suffix) = table_suffix { crate::text::editable_table_label(value, key.to_owned(), suffix.to_owned()) }
+            else { view! { <EditableLabel value=value label_key=key.to_owned() /> }.into_any() }
+        }
+        None if table_suffix.is_some() => table_label(&format!("{label}{}", table_suffix.unwrap_or_default())),
+        None => abbreviated(label),
+    }
+}
+
 /// Fallback before a chart measures its own card, in logical units at a 16-unit root font.
 const W: f64 = 640.0;
-const H: f64 = 260.0;
 const ML: f64 = 56.0;
 const MR: f64 = 16.0;
-/// The unit of the y axis stands above the plot, in a row of its own; the ticks start below it.
 const MT: f64 = 42.0;
 const UNIT_BASELINE: f64 = 20.0;
-const MB: f64 = 30.0;
-// SVG text bounds can span 22 units at the chart font size. Reserve a full
-// row for each set of tick labels and for each wrapped line of an axis name.
-const AXIS_TEXT_ROW: f64 = 26.0;
-const SCATTER_Y_TICK_OFFSET: f64 = 4.0;
-const SCATTER_X_TICK_OFFSET: f64 = SCATTER_Y_TICK_OFFSET + AXIS_TEXT_ROW;
-const MB_SCATTER: f64 = MB + AXIS_TEXT_ROW + 2.0;
 const AXIS_NAME_MARGIN: f64 = 4.0;
-const AXIS_NAME_BOTTOM: f64 = 8.0;
+// The tick labels and optional horizontal caption share this layout in all Cartesian charts.
+const AXIS_TEXT_ROW: f64 = 26.0;
+const X_TICK_OFFSET: f64 = 20.0;
+const AXIS_NAME_BOTTOM: f64 = 10.0;
+const MB: f64 = X_TICK_OFFSET + AXIS_TEXT_ROW + AXIS_NAME_BOTTOM;
+const PLOT_HEIGHT: f64 = 188.0;
+const H: f64 = MT + PLOT_HEIGHT + MB;
+const Y_TICK_OFFSET: f64 = 4.0;
 /// The width of a character of the labels at the size of their text (`--size-tick`, 0.875rem,
 /// 14 viewBox units), in viewBox units: the estimate where no browser measures the text.
 const CHAR: f64 = 7.6;
@@ -155,12 +174,6 @@ pub fn remember_disclosure(details: &web_sys::HtmlDetailsElement) {
     }
 }
 
-fn remember_open(event: leptos::ev::Event) {
-    if let Some(details) = event.target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlDetailsElement>(t).ok()) {
-        remember_disclosure(&details);
-    }
-}
-
 /// Forgets every pointer position, when the page of the charts closes.
 pub fn forget_pointers() {
     POINTERS.with(|p| p.borrow_mut().clear());
@@ -266,16 +279,6 @@ fn drawing_kind(w: f64) -> &'static str {
 }
 
 /// Keeps an x-axis tick inside both edges of the plot; inner ticks remain centred.
-fn x_label_place(x: f64, label: &str, right: f64, w: f64) -> (f64, &'static str) {
-    let half = text_width(label, false) / 2.0;
-    // Leave room between the first time label and the lowest value on the vertical axis.
-    let left = ML + 4.0;
-    if 2.0 * half > right - left { (centered_tick(x, half, w), "middle") }
-    else if x - half < left { (left, "start") }
-    else if x + half > right { (right, "end") }
-    else { (x, "middle") }
-}
-
 /// A centred tick may use the margins outside the plot.
 fn centered_tick(x: f64, half: f64, w: f64) -> f64 {
     x.max(half + 2.0).min(w - half - 2.0)
@@ -642,7 +645,12 @@ pub(crate) fn download_table(event: leptos::ev::MouseEvent) {
         let Ok(cells) = row.query_selector_all("th, td") else { continue };
         for j in 0..cells.length() {
             if j > 0 { csv.push(','); }
-            let text = cells.item(j).and_then(|cell| cell.text_content()).unwrap_or_default();
+            let text = cells.item(j).and_then(|cell| cell.dyn_into::<web_sys::Element>().ok()).map(|cell| {
+                let text = cell.text_content().unwrap_or_default();
+                let caption = cell.query_selector("[data-label-caption]").ok().flatten()
+                    .and_then(|label| label.get_attribute("data-label-caption"));
+                match caption { Some(label) => label + &text, None => text }
+            }).unwrap_or_default();
             let value = text.trim();
             csv.push('"');
             if value.starts_with(['=', '+', '-', '@']) && value.parse::<f64>().is_err() { csv.push('\''); }
@@ -766,7 +774,11 @@ impl ChartMenu {
                     label=Signal::derive(|| t("ui.chart.options")) closable=Signal::derive(|| true) top_layer=true omit_close=mode>
                     <div class="chart-config" hidden=move || mode.get()>
                         {options}
-                        {has_table.then(|| view! { <button type="button" class="menu-item" data-chart-table="" on:click=move |_| switch.set(true, true)>{t("ui.chart.table")}</button> })}
+                        {has_table.then(|| view! {
+                            <button type="button" class="menu-item" data-chart-table="" on:click=move |_| switch.set(true, true)>
+                                {menu_item_label(Icon::Table, move || t("ui.chart.table"))}
+                            </button>
+                        })}
                     </div>
                     <div class="table" role="group" data-chart-table-content="" tabindex="-1" aria-label=t("ui.chart.table") hidden=move || !mode.get()>
                         {chart_table_tools(close)}
@@ -775,15 +787,6 @@ impl ChartMenu {
                 </crate::popover::Popover>
             </div>
         }.into_any()
-    }
-}
-
-/// A text of a drawing, such as the name of a reference line, a tick with words or the unit of an
-/// axis; one with an abbreviation of the glossary stands in a group with its expansion as `<title>`.
-fn svg_text(class: &'static str, x: f64, y: f64, anchor: Option<&'static str>, text: String) -> AnyView {
-    match abbr_title(&text) {
-        Some(title) => view! { <g><text class=class x={at(x)} y={at(y)} text-anchor=anchor>{text}</text><title>{title}</title></g> }.into_any(),
-        None => view! { <text class=class x={at(x)} y={at(y)} text-anchor=anchor>{text}</text> }.into_any(),
     }
 }
 
@@ -811,13 +814,128 @@ fn axis_name_lines(mut name: &str, width: f64) -> Vec<&str> {
     lines
 }
 
-fn axis_name(lines: Vec<&str>, x: f64, y: f64, anchor: &'static str) -> AnyView {
-    view! { <text class="tick axis-label" x={at(x)} y={at(y)} text-anchor=anchor>
+#[derive(Clone, Copy)]
+enum AxisCaption {
+    Unit,
+    Vertical,
+    Horizontal(f64),
+}
+
+fn axis_caption(name: &str, w: f64, y: f64, caption: AxisCaption) -> Option<AnyView> {
+    if name.is_empty() { return None; }
+    let available = w - 2.0 * AXIS_NAME_MARGIN;
+    let shown = if text_width(name, false) <= available { name.to_owned() } else {
+        let lines = axis_name_lines(name, available - text_width("…", false));
+        format!("{}…", lines[0].trim_end())
+    };
+    let (x, anchor) = match caption {
+        AxisCaption::Horizontal(center) => (centered_tick(center, text_width(&shown, false) / 2.0, w), "middle"),
+        _ => (AXIS_NAME_MARGIN, "start"),
+    };
+    let class = if matches!(caption, AxisCaption::Unit) { "tick unit" } else { "tick axis-label" };
+    let title = if shown == name { abbr_title(name) } else { Some(name.to_owned()) };
+    Some(view! {
+        <g>{title.map(|title| view! { <title>{title}</title> })}<text class=class x={at(x)} y={at(y)} text-anchor=anchor>{shown}</text></g>
+    }.into_any())
+}
+
+fn tick_lines(lines: Vec<String>, x: f64, y: f64, anchor: &'static str) -> AnyView {
+    view! { <text class="tick" x=at(x) y=at(y) text-anchor=anchor>
         {lines.into_iter().enumerate().map(|(index, line)| {
-            let line = line.to_owned();
-            view! { <tspan x={at(x)} y={at(y + index as f64 * AXIS_TEXT_ROW)}>{line}</tspan> }
+            view! { <tspan x=at(x) y=at(y + index as f64 * AXIS_TEXT_ROW)>{line}</tspan> }
         }).collect_view()}
     </text> }.into_any()
+}
+
+struct HorizontalTickPosition {
+    x: f64,
+    anchor: &'static str,
+    left: f64,
+    right: f64,
+}
+
+fn horizontal_tick_position(lines: &[impl AsRef<str>], x: f64, scale: Scale) -> HorizontalTickPosition {
+    let width = lines.iter().map(|line| text_width(line.as_ref().trim_end(), false)).fold(0.0, f64::max);
+    let half = width / 2.0;
+    // Keep the first horizontal label clear of the lowest vertical label.
+    let left = scale.left + 4.0;
+    let right = scale.plot_right();
+    if width <= right - left {
+        if x - half < left {
+            return HorizontalTickPosition { x: left, anchor: "start", left, right: left + width };
+        }
+        if x + half > right {
+            return HorizontalTickPosition { x: right, anchor: "end", left: right - width, right };
+        }
+    }
+    let x = centered_tick(x, half, scale.w);
+    HorizontalTickPosition { x, anchor: "middle", left: x - half, right: x + half }
+}
+
+fn horizontal_tick(lines: Vec<String>, x: f64, plot_bottom: f64, scale: Scale) -> AnyView {
+    let position = horizontal_tick_position(&lines, x, scale);
+    tick_lines(lines, position.x, plot_bottom + X_TICK_OFFSET, position.anchor)
+}
+
+fn numeric_ticks(ticks: &[f64], decimals: usize) -> Vec<(f64, Vec<String>)> {
+    ticks.iter().map(|&value| (value, vec![number(value, decimals)])).collect()
+}
+
+/// Shared Cartesian chart geometry. Chart variants supply their scale and tick values.
+#[component]
+fn CartesianGrid(scale: Scale, ticks: Vec<(f64, Vec<String>)>, caption: String,
+    #[prop(optional)] named: bool, #[prop(optional)] inset: f64) -> impl IntoView {
+    let left = scale.left;
+    let right = scale.plot_right();
+    let bottom = scale.h - scale.bottom;
+    let heading = if named { AxisCaption::Vertical } else { AxisCaption::Unit };
+    view! {
+        <rect class="plot-ground" x=at(left) y=at(MT) width=at(right - left) height=at(bottom - MT) />
+        <g class="gridlines">
+            {ticks.into_iter().map(|(value, lines)| {
+                let y = scale.y(value);
+                let offset = lines.len().saturating_sub(1) as f64 * AXIS_TEXT_ROW / 2.0;
+                view! {
+                    <line x1=at(left) x2=at(right) y1=at(y) y2=at(y) />
+                    {tick_lines(lines, left - 6.0, y + Y_TICK_OFFSET - offset, "end")}
+                }
+            }).collect_view()}
+        </g>
+        {axis_caption(&caption, scale.w, UNIT_BASELINE - inset, heading)}
+    }
+}
+
+fn cartesian_baseline(scale: Scale, zero_line: bool) -> impl IntoView {
+    let y = if zero_line { scale.y(0.0) } else { scale.h - scale.bottom };
+    view! { <line class="axis" data-zero=zero_line.then_some("true") x1=at(scale.left) x2=at(scale.plot_right()) y1=at(y) y2=at(y) /> }
+}
+
+struct HorizontalCaption {
+    name: String,
+    plot_bottom: f64,
+    tick_rows: usize,
+    center: f64,
+}
+
+#[component]
+fn CartesianPlot(title: String, width: f64, clear: Callback<()>, content: AnyView,
+    #[prop(optional)] horizontal: Option<HorizontalCaption>, #[prop(optional)] scatter: bool,
+    #[prop(optional)] inspect: Option<Callback<web_sys::PointerEvent>>) -> impl IntoView {
+    let (height, caption) = horizontal.map_or((H, None), |axis| {
+        let y = axis.plot_bottom + X_TICK_OFFSET + AXIS_TEXT_ROW * axis.tick_rows as f64;
+        (y + AXIS_NAME_BOTTOM, axis_caption(&axis.name, width, y, AxisCaption::Horizontal(axis.center)))
+    });
+    let class = if scatter { "plot scatter-plot" } else { "plot" };
+    let read = move |event| { if let Some(inspect) = inspect { inspect.run(event); } };
+    view! {
+        <svg class=class font-size="14" viewBox=format!("0 0 {width} {height}") data-drawing=drawing_kind(width) role="img" aria-label=title
+            on:pointerdown=read on:pointermove=read on:pointerleave=move |event: web_sys::PointerEvent| {
+                let kind = event.pointer_type();
+                if kind != "touch" && (!scatter || kind == "mouse") { clear.run(()); }
+            } on:pointercancel=move |_| clear.run(())>
+            {content}{caption}
+        </svg>
+    }
 }
 
 /// A series colour marker for a line, a point, or a stacked part.
@@ -956,7 +1074,7 @@ pub fn LineChart(
                         <thead>
                             <tr>
                                 <th scope="col">{t("ui.chart.time")}</th>
-                                {table_lines.iter().map(|l| view! { <th scope="col">{table_label(&l.label)}</th> }).collect_view()}
+                                {table_lines.iter().map(|l| view! { <th scope="col">{table_chart_label(&l.label, Some(&l.key), "")}</th> }).collect_view()}
                             </tr>
                         </thead>
                         <tbody>
@@ -1014,7 +1132,7 @@ pub fn LineChart(
             return view! {
                 <p class="empty" data-awaiting-series=pending.then_some("")>{t("ui.chart.no_data")}</p>
                 <div class="live-legend"><ul class="chart-ends">{shown.iter().map(|l| view! {
-                    <li data-series=l.key.clone()><SeriesKey colour=l.slot dashed=false /><span>{abbreviated(&l.label)}</span><span class="series-value">{t("ui.chart.no_reading")}</span></li>
+                    <li data-series=l.key.clone()><SeriesKey colour=l.slot dashed=false /><span>{editable_chart_label(&l.label, Some(&l.key))}</span><span class="series-value">{t("ui.chart.no_reading")}</span></li>
                 }).collect_view()}</ul></div>
                 {panel(().into_any())}
             }.into_any();
@@ -1036,21 +1154,21 @@ pub fn LineChart(
         let values = drawn.iter().flat_map(|l| l.points.iter().map(|p| p.1));
         let (m0, m1) = values.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
         let reach = ((m1 - m0).abs().max(1.0)) * REFERENCE_REACH;
-        let mut above: Vec<(String, f64)> = Vec::new();
-        let mut below: Vec<(String, f64)> = Vec::new();
+        let mut above = Vec::new();
+        let mut below = Vec::new();
         let mut references: Vec<&Line> = Vec::new();
         for line in &constant {
             let v = line.last().unwrap_or_default();
             if band || drawn.is_empty() || all_references.get() || (v >= m0 - reach && v <= m1 + reach) {
                 references.push(line);
             } else if v > m1 {
-                above.push((plain(&line.short), v));
+                above.push((line.key.as_str(), line.short.as_str(), v));
             } else {
-                below.push((plain(&line.short), v));
+                below.push((line.key.as_str(), line.short.as_str(), v));
             }
         }
-        above.sort_by(|a, b| b.1.total_cmp(&a.1));
-        below.sort_by(|a, b| b.1.total_cmp(&a.1));
+        above.sort_by(|a, b| b.2.total_cmp(&a.2));
+        below.sort_by(|a, b| b.2.total_cmp(&a.2));
         let in_scale: Vec<&Line> = drawn.iter().chain(references.iter()).copied().collect();
         let times = in_scale.iter().flat_map(|l| l.points.iter().map(|p| p.0));
         let (x0, x1) = times.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), t| (a.min(t), b.max(t)));
@@ -1146,7 +1264,10 @@ pub fn LineChart(
             })
         };
         let facts_above = (!above.is_empty() || !below.is_empty()).then(|| {
-            let list = |items: &[(String, f64)]| items.iter().map(|(n, v)| format!("{n} {}", with_unit(*v, &unit))).collect::<Vec<_>>().join(" · ");
+            let list = |items: &[(&str, &str, f64)]| items.iter().enumerate().map(|(index, (key, name, value))| view! {
+                {(index != 0).then_some(" · ")}
+                {editable_chart_label(name, Some(*key))}" "{with_unit(*value, &unit)}
+            }).collect_view();
             view! {
                 <p class="facts" data-facts="outside">
                     {(!above.is_empty()).then(|| view! { <span><strong>{t("ui.chart.above")}</strong>" "{list(&above)}</span> })}
@@ -1178,7 +1299,7 @@ pub fn LineChart(
                         let highlight = row_key.clone();
                         let constant = is_constant(&line);
                         let slot = line.slot;
-                        let label = abbreviated(&line.label);
+                        let label = editable_chart_label(&line.label, Some(&line.key));
                         let reading = line.last().map(|value| with_unit(value, &unit)).unwrap_or_else(|| t("ui.chart.no_reading"));
                         view! {
                             <li data-series=row_key on:pointerenter=move |_| focused.set(Some(highlight.clone())) on:pointerleave=move |_| focused.set(None)>
@@ -1210,42 +1331,14 @@ pub fn LineChart(
             <div class="chart-drawing" role="slider" tabindex="0" node_ref=slider data-inspector=pointer_key.clone() data-inspected-time=move || hover.get().map(|time| time.to_string()) aria-label=format!("{} · {}", drawing_title, t("ui.chart.time"))
                 aria-valuemin="1" aria-valuemax=times.with_value(Vec::len).to_string() aria-valuenow=move || (selected() + 1).to_string() aria-valuetext=spoken_value
                 on:keydown=inspect on:focus=move |_| { if !crate::chart_focus::restoring() && hover.get_untracked().is_none() { hover.set(times.with_value(|v| v.last().copied())); } } on:blur=move |_| hover.set(None)>
-            <svg
-                class="plot" font-size="14"
-                viewBox=format!("0 0 {w} {h}")
-                data-drawing=drawing_kind(w)
-                role="img"
-                aria-label=drawing_title.clone()
-                on:pointerdown=move_pointer.clone()
-                on:pointermove=move_pointer
-                on:pointerleave={let clear = clear_pointer.clone(); move |event: web_sys::PointerEvent| {
-                    if event.pointer_type() != "touch" { clear(); }
-                }}
-                on:pointercancel=move |_| clear_pointer()
-            >
-                <rect class="plot-ground" x={at(ML)} y={at(MT)} width={at(plot_right - ML)} height={at(h - MB - MT)} />
-                <g class="gridlines">
-                    {y_ticks
-                        .iter()
-                        .map(|v| {
-                            let y = scale.y(*v);
-                            view! {
-                                <line x1={at(ML)} x2={at(plot_right)} y1={at(y)} y2={at(y)} />
-                                <text class="tick" x={at(ML - 6.0)} y={at(y + 4.0)} text-anchor="end">{number(*v, y_decimals)}</text>
-                            }
-                        })
-                        .collect_view()}
-                    {x_ticks
-                        .iter()
-                        .map(|t| {
-                            let label = tick(*t, x_step, span);
-                            let (x, anchor) = x_label_place(scale.x(*t), &label, plot_right, w);
-                            view! { <text class="tick" x={at(x)} y={at(h - 10.0)} text-anchor=anchor>{label}</text> }
-                        })
-                        .collect_view()}
-                    <line class="axis" x1={at(ML)} x2={at(plot_right)} y1={at(h - MB)} y2={at(h - MB)} />
-                </g>
-                {svg_text("tick unit", 4.0, UNIT_BASELINE, None, unit.clone())}
+            <CartesianPlot title=drawing_title.clone() width=w clear=Callback::new(move |()| clear_pointer())
+                inspect=Callback::new(move_pointer) content={view! {
+                <CartesianGrid scale=scale ticks=numeric_ticks(&y_ticks, y_decimals) caption=unit.clone() />
+                {cartesian_baseline(scale, false)}
+                {x_ticks.iter().map(|t| {
+                    let label = tick(*t, x_step, span);
+                    horizontal_tick(vec![label], scale.x(*t), h - MB, scale)
+                }).collect_view()}
                 {references
                     .iter()
                     .map(|l| {
@@ -1269,7 +1362,7 @@ pub fn LineChart(
                     })
                     .collect_view()}
                 {crosshair}
-            </svg>
+            }.into_any()} />
             {readout}
             </div>
             {names_below}
@@ -1295,11 +1388,11 @@ fn bar_path(x: f64, y: f64, w: f64, base: f64) -> String {
 
 /// Columns per category, with a readout for the selected column and all values in the table.
 #[component]
-pub fn BarChart(title: String, unit: String, bars: Vec<(String, f64)>, series: usize) -> impl IntoView {
-    responsive_chart(move |w| bar_drawing(title.clone(), unit.clone(), bars.clone(), series, w))
+pub fn BarChart(title: String, unit: String, bars: Vec<(String, f64)>, series: usize, #[prop(optional)] label_source: Option<(String, String)>) -> impl IntoView {
+    responsive_chart(move |w| bar_drawing(title.clone(), unit.clone(), bars.clone(), series, label_source.as_ref(), w))
 }
 
-fn bar_drawing(title: String, unit: String, bars: Vec<(String, f64)>, series: usize, w: f64) -> AnyView {
+fn bar_drawing(title: String, unit: String, bars: Vec<(String, f64)>, series: usize, label_source: Option<&(String, String)>, w: f64) -> AnyView {
     let id = title.to_lowercase().replace(|c: char| !c.is_alphanumeric(), "-");
     let menu = ChartMenu::new(&id, false, false);
     if bars.is_empty() {
@@ -1334,27 +1427,17 @@ fn bar_drawing(title: String, unit: String, bars: Vec<(String, f64)>, series: us
         chart_readout(label.clone(), [(readout_title.clone(), with_unit(*value, &readout_unit))], point / w)
     }));
     let (last_label, last_value) = &bars[bars.len() - 1];
+    let end_label = label_source.map_or_else(|| abbreviated(last_label), |(key, label)| editable_chart_label(label, Some(key)));
+    let column_label = label_source.map_or_else(|| abbreviated(&table_unit), |(key, label)| {
+        let suffix = if table_unit.is_empty() { String::new() } else { format!(" ({table_unit})") };
+        table_chart_label(label, Some(key), &suffix)
+    });
     view! {
         <figure class="chart" data-chart=id>
             {menu.heading(&title)}
             <div class="chart-drawing">
-            <svg class="plot" on:pointerleave=move |event: web_sys::PointerEvent| {
-                if event.pointer_type() != "touch" { hovered.set(None); }
-            } on:pointercancel=move |_| hovered.set(None) font-size="14" viewBox=format!("0 0 {w} {H}") data-drawing=drawing_kind(w) role="img" aria-label=title.clone()>
-                <rect class="plot-ground" x={at(ML)} y={at(MT)} width={at(w - ML - MR)} height={at(H - MT - MB)} />
-                <g class="gridlines">
-                    {ticks
-                        .iter()
-                        .map(|v| {
-                            let y = scale.y(*v);
-                            view! {
-                                <line x1={at(ML)} x2={at(w - MR)} y1={at(y)} y2={at(y)} />
-                                <text class="tick" x={at(ML - 6.0)} y={at(y + 4.0)} text-anchor="end">{number(*v, decimals)}</text>
-                            }
-                        })
-                        .collect_view()}
-                </g>
-                {svg_text("tick unit", 4.0, UNIT_BASELINE, None, unit.clone())}
+            <CartesianPlot title=title.clone() width=w clear=Callback::new(move |()| hovered.set(None)) content={view! {
+                <CartesianGrid scale=scale ticks=numeric_ticks(&ticks, decimals) caption=unit.clone() />
                 {bars
                     .iter()
                     .enumerate()
@@ -1370,21 +1453,20 @@ fn bar_drawing(title: String, unit: String, bars: Vec<(String, f64)>, series: us
                                 }>
                                 <path class=format!("fill s{series}") d=bar_path(x, y, width, H - MB) />
                                 {(i % every == 0).then(|| {
-                                    let at_x = centered_tick(x + width / 2.0, text_width(label, false) / 2.0, w);
-                                    svg_text("tick", at_x, H - 10.0, Some("middle"), label.clone())
+                                    horizontal_tick(vec![label.clone()], x + width / 2.0, H - MB, scale)
                                 })}
                             </g>
                         }
                     })
                     .collect_view()}
-                <line class="axis" x1={at(ML)} x2={at(w - MR)} y1={at(H - MB)} y2={at(H - MB)} />
-            </svg>
+                {cartesian_baseline(scale, false)}
+            }.into_any()} />
             {readout}
             </div>
-            <ul class="chart-ends"><li><SeriesKey colour=series dashed=false filled=true /><span>{abbreviated(last_label)}</span><span class="series-value">{with_unit(*last_value, &unit)}</span></li></ul>
+            <ul class="chart-ends"><li><SeriesKey colour=series dashed=false filled=true /><span>{end_label}</span><span class="series-value" title=last_label.clone()>{with_unit(*last_value, &unit)}</span></li></ul>
             {menu.panel(().into_any(), Some(view! { <div class="scroll">
                     <table>
-                        <thead><tr><th scope="col">{t("ui.chart.day")}</th><th scope="col">{abbreviated(&table_unit)}</th></tr></thead>
+                        <thead><tr><th scope="col">{t("ui.chart.day")}</th><th scope="col">{column_label}</th></tr></thead>
                         <tbody>
                             {table.into_iter().map(|(label, value)| view! { <tr><th scope="row">{abbreviated(&label)}</th><td>{number(value, 1)}</td></tr> }).collect_view()}
                         </tbody>
@@ -1396,36 +1478,39 @@ fn bar_drawing(title: String, unit: String, bars: Vec<(String, f64)>, series: us
 }
 
 mod scatter;
-pub use scatter::{Scatter, ScatterSeries};
+pub use scatter::{ReferenceLine, Scatter, ScatterSeries};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Segment {
     pub from: f64,
     pub to: f64,
-    pub slot: usize,
     pub label: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TimelineRow {
     pub label: String,
+    pub label_key: Option<String>,
     /// The segments, each ending at the next reading or where the recording has a gap.
     pub segments: Vec<Segment>,
-    /// The number of readings the segments come from.
-    pub readings: usize,
 }
 
-impl TimelineRow {
-    /// Whether the row held one value through the period from `from` to `to`: at least two
-    /// readings, one value, segments without a hole between them, covering at least half the
-    /// period. One reading, or a gap, proves nothing.
-    fn unchanged(&self, from: f64, to: f64) -> bool {
-        let (Some(first), Some(last)) = (self.segments.first(), self.segments.last()) else { return false };
-        self.readings >= 2
-            && to > from
-            && last.to - first.from >= (to - from) / 2.0
-            && self.segments.windows(2).all(|w| w[0].label == w[1].label && (w[1].from - w[0].to).abs() < 1e-6)
+/// Assign one colour to each distinct displayed state, in the order it first occurs.
+pub(crate) fn state_colours<'a>(rows: impl Iterator<Item = &'a TimelineRow>, mut colours: std::collections::BTreeMap<String, usize>) -> std::collections::BTreeMap<String, usize> {
+    for state in rows.flat_map(|row| &row.segments) {
+        let next = colours.len();
+        colours.entry(state.label.clone()).or_insert(next);
     }
+    colours
+}
+
+fn state_hue(colour: usize) -> String {
+    // The golden angle separates adjacent entries and extends the palette to large state sets.
+    format!("{:.4}", (250.0 + colour as f64 * 137.507764) % 360.0)
+}
+
+pub(crate) fn state_swatch(colour: usize) -> AnyView {
+    view! { <span class="state-swatch" aria-hidden="true" node_ref=properties(vec![("--state-hue", state_hue(colour))])></span> }.into_any()
 }
 
 /// Custom properties of an element, set through the CSSOM: a content security policy with
@@ -1442,11 +1527,10 @@ pub fn properties(values: Vec<(&'static str, String)>) -> NodeRef<leptos::html::
     node
 }
 
-/// One row per state; each stretch of equal value is a block in the colour of its value. The rows
-/// that held one value through the whole period are folded into one line that names each of them
-/// with its value; the table keeps every row.
+/// One row per series with recorded states. Each interval is drawn in the colour of its state.
 #[component]
-pub fn Timeline(title: String, rows: Vec<TimelineRow>, from: f64, to: f64, #[prop(optional)] band: bool) -> impl IntoView {
+pub fn Timeline(title: String, rows: Vec<TimelineRow>, from: f64, to: f64, #[prop(optional)] band: bool,
+    #[prop(optional)] colours: Option<std::collections::BTreeMap<String, usize>>) -> impl IntoView {
     let rows: Vec<TimelineRow> = rows.into_iter().filter(|r| !r.segments.is_empty()).collect();
     let menu = ChartMenu::new("timeline", band, false);
     if rows.is_empty() {
@@ -1458,8 +1542,10 @@ pub fn Timeline(title: String, rows: Vec<TimelineRow>, from: f64, to: f64, #[pro
         }
         .into_any();
     }
-    let (unchanged, changed): (Vec<&TimelineRow>, Vec<&TimelineRow>) = rows.iter().partition(|r| r.unchanged(from, to));
     let span = (to - from).max(1.0);
+    let colours = state_colours(rows.iter(), colours.unwrap_or_default());
+    let visible_states: std::collections::BTreeMap<_, _> = rows.iter().flat_map(|row| &row.segments)
+        .map(|s| (colours[&s.label], s.label.as_str())).collect();
     let percent = move |t: f64| ((t - from) / span * 100.0).clamp(0.0, 100.0);
     let (axis_track, axis_width) = drawing_size();
     let (ticks, step) = time_ticks(from, to, 6.0);
@@ -1476,7 +1562,7 @@ pub fn Timeline(title: String, rows: Vec<TimelineRow>, from: f64, to: f64, #[pro
             Some(view! { <span class="timeline-tick" node_ref=properties(vec![("--at", format!("{at:.3}"))])>{label.clone()}</span> })
         }).collect_view()
     };
-    let bars = changed
+    let bars = rows
         .iter()
         .map(|row| {
             let segments = row
@@ -1487,13 +1573,15 @@ pub fn Timeline(title: String, rows: Vec<TimelineRow>, from: f64, to: f64, #[pro
                     let width = (percent(s.to) - start).max(0.0);
                     view! {
                         <span
-                            class=format!("bar s{}", s.slot)
+                            class="bar"
                             node_ref=properties(vec![
+                                ("--state-hue", state_hue(colours[&s.label])),
                                 ("--start", format!("{start:.3}")),
                                 ("--width", format!("{width:.3}")),
                                 ("--chars", s.label.chars().count().to_string()),
                             ])
                             data-from=s.from.to_string()
+                            data-to=s.to.to_string()
                             title=format!("{}: {} – {}", s.label, date_time(s.from), date_time(s.to))
                         >
                             <span class="bar-text">{abbreviated(&s.label)}</span>
@@ -1502,49 +1590,30 @@ pub fn Timeline(title: String, rows: Vec<TimelineRow>, from: f64, to: f64, #[pro
                 })
                 .collect_view();
             view! {
-                <div class="timeline-row" data-row=row.label.clone()>
-                    <span class="timeline-label" title=row.label.clone()>{abbreviated(&row.label)}</span>
+                <div class="timeline-row" data-row=row.label.clone() data-series=row.label_key.clone()>
+                    <span class="timeline-label" title=row.label.clone()>{editable_chart_label(&row.label, row.label_key.as_deref())}</span>
                     <div class="timeline-track">{segments}</div>
                 </div>
             }
         })
         .collect_view();
-    let folded = (!unchanged.is_empty()).then(|| {
-        let count = unchanged.len();
-        let items = unchanged
-            .iter()
-            .map(|r| {
-                let value = r.segments.first().map(|s| s.label.clone()).unwrap_or_default();
-                view! { <dt>{abbreviated(&r.label)}</dt><dd>{abbreviated(&value)}</dd> }
-            })
-            .collect_view();
-        view! {
-            <details class="unchanged" data-disclosure="timeline:unchanged" open=is_open("timeline:unchanged", false) on:toggle=remember_open>
-                <summary>{tf("ui.chart.unchanged_states", &[("count", count.to_string())])}</summary>
-                <dl>{items}</dl>
-            </details>
-        }
-    });
-    let any_changed = !changed.is_empty();
     view! {
         <div class="chart-frame">
         <figure class="chart timeline" data-chart="timeline" data-from=from.to_string() data-to=to.to_string()>
             {menu.heading(&title)}
-            {any_changed.then(|| view! {
-                <div class="timeline-rows" role="img" aria-label=title.clone()>
-                    {bars}
-                    <div class="timeline-row timeline-axis" aria-hidden="true">
-                        <span class="timeline-label"></span>
-                        <div class="timeline-track" node_ref=axis_track>{axis}</div>
-                    </div>
+            <div class="timeline-rows" role="group" aria-label=title.clone()>
+                {bars}
+                <div class="timeline-row timeline-axis" aria-hidden="true">
+                    <span class="timeline-label"></span>
+                    <div class="timeline-track" node_ref=axis_track>{axis}</div>
                 </div>
-            })}
-            <ul class="chart-ends">
-                {rows.iter().filter_map(|row| row.segments.last().map(|segment| view! {
-                    <li><SeriesKey colour=segment.slot dashed=false filled=true /><span>{abbreviated(&row.label)}</span><span class="series-value">{abbreviated(&segment.label)}</span></li>
-                })).collect_view()}
+            </div>
+            <ul class="state-legend">
+                {visible_states.into_iter().map(|(colour, state)| view! {
+                    <li>{state_swatch(colour)}<span class="state-name">{abbreviated(state)}</span></li>
+                }).collect_view()}
             </ul>
-            {(!band).then(|| menu.panel(folded.into_any(), Some(timeline_table(&rows))))}
+            {(!band).then(|| menu.panel(().into_any(), Some(timeline_table(&rows))))}
         </figure>
         </div>
     }
@@ -1555,7 +1624,7 @@ pub(crate) fn timeline_table(rows: &[TimelineRow]) -> AnyView {
     let intervals = rows.iter().flat_map(|row| {
         row.segments.iter().map(move |segment| view! {
             <tr>
-                <th scope="row">{table_label(&row.label)}</th>
+                <th scope="row">{table_chart_label(&row.label, row.label_key.as_deref(), "")}</th>
                 <td>{abbreviated(&segment.label)}</td>
                 <td>{date_time(segment.from)}</td>
                 <td>{date_time(segment.to)}</td>
@@ -1583,9 +1652,54 @@ pub(crate) fn timeline_table(rows: &[TimelineRow]) -> AnyView {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stack {
     pub label: String,
+    pub label_key: Option<String>,
+    pub edit_label: Option<String>,
     pub slot: usize,
     pub values: Vec<Option<f64>>,
     pub projected: bool,
+}
+
+struct StackSource<'a> {
+    stack: &'a Stack,
+    values: Vec<Option<f64>>,
+}
+
+impl StackSource<'_> {
+    fn caption(&self) -> &str {
+        if self.stack.projected {
+            return self.stack.edit_label.as_deref().unwrap_or(&self.stack.label);
+        }
+        &self.stack.label
+    }
+}
+
+/// Split amounts share a source key. Independent, unkeyed series keep separate columns.
+fn stack_sources(stacks: &[Stack], interval_count: usize) -> Vec<StackSource<'_>> {
+    let mut sources: Vec<StackSource<'_>> = Vec::new();
+    for stack in stacks {
+        let existing = stack.label_key.as_deref().filter(|key| !key.is_empty()).and_then(|key| {
+            sources.iter().position(|source| source.stack.label_key.as_deref() == Some(key))
+        });
+        let index = existing.unwrap_or_else(|| {
+            sources.push(StackSource { stack, values: vec![None; interval_count] });
+            sources.len() - 1
+        });
+        let source = &mut sources[index];
+        if source.stack.projected && !stack.projected {
+            source.stack = stack;
+        }
+        for (combined, part) in source.values.iter_mut().zip(&stack.values) {
+            if let Some(amount) = part {
+                *combined.get_or_insert(0.0) += amount;
+            }
+        }
+    }
+    sources
+}
+
+fn stack_reading_label(period: &str, entries: &[(String, String)]) -> String {
+    let values = entries.iter().map(|(name, value)| format!("{name} {value}")).collect::<Vec<_>>().join(", ");
+    format!("{period}, {values}")
 }
 
 /// The class of a part of a stack or of its swatch: its colour slot, and the mark of the
@@ -1594,9 +1708,8 @@ fn stack_class(slot: usize, projected: bool) -> String {
     if projected { format!("fill s{slot} projected") } else { format!("fill s{slot}") }
 }
 
-/// A column per period with the series stacked in it, a readout with the selected total and a table whose
-/// last column, `total`, sums each row. A column without any value stays empty, so a gap in the
-/// data shows as a gap; `empty` is the sentence when no column has a value.
+/// A stacked column per period, with one amount per source in the readout and table.
+/// The last table column sums each row. Periods without any value stay empty.
 #[component]
 pub fn StackedBarChart(title: String, unit: String, labels: Vec<String>, stacks: Vec<Stack>, decimals: usize, empty: String, total: String) -> impl IntoView {
     responsive_chart(move |w| stacked_drawing(title.clone(), unit.clone(), labels.clone(), stacks.clone(), decimals, empty.clone(), total.clone(), w))
@@ -1616,10 +1729,11 @@ fn stacked_drawing(title: String, unit: String, labels: Vec<String>, stacks: Vec
         }
         .into_any();
     }
+    let sources = stack_sources(&stacks, labels.len());
     let totals: Vec<Option<f64>> = (0..labels.len())
         .map(|i| {
-            let parts: Vec<f64> = stacks.iter().filter_map(|s| value(s, i)).collect();
-            (!parts.is_empty()).then(|| parts.iter().sum())
+            let mut values = sources.iter().filter_map(|source| source.values[i]);
+            values.next().map(|first| first + values.sum::<f64>())
         })
         .collect();
     // positive parts stack up from zero, negative parts, such as a credit, down from zero
@@ -1634,11 +1748,20 @@ fn stacked_drawing(title: String, unit: String, labels: Vec<String>, stacks: Vec
     let h = H;
     let scale = Scale::new(w, 0.0, labels.len() as f64, bottom_value, top_value);
     let plot_right = scale.plot_right();
-    let zero = scale.y(0.0);
     let band = (plot_right - ML) / labels.len() as f64;
     let width = (band * 0.7).min(28.0);
-    let readings = StoredValue::new(labels.iter().zip(&totals).map(|(label, amount)| amount.map(|amount|
-        (label.clone(), format!("{} {unit}", number(amount, decimals)).trim_end().to_owned()))).collect::<Vec<_>>());
+    let formatted = |amount| format!("{} {unit}", number(amount, decimals)).trim_end().to_owned();
+    let readings = StoredValue::new(labels.iter().zip(&totals).enumerate().map(|(i, (label, amount))| {
+        amount.map(|amount| {
+            let mut entries: Vec<_> = sources.iter().filter_map(|source| {
+                source.values[i].map(|amount| (source.caption().to_owned(), formatted(amount)))
+            }).collect();
+            if entries.len() > 1 {
+                entries.push((total.clone(), formatted(amount)));
+            }
+            (label.clone(), entries)
+        })
+    }).collect::<Vec<_>>());
     let occupied: Vec<_> = totals.iter().enumerate().filter_map(|(index, value)| value.map(|_| index)).collect();
     let count = occupied.len();
     let occupied = StoredValue::new(occupied);
@@ -1657,16 +1780,14 @@ fn stacked_drawing(title: String, unit: String, labels: Vec<String>, stacks: Vec
         event.prevent_default();
         selected_column.set(Some(occupied.with_value(|columns| columns[index])));
     };
-    let readout_total = total.clone();
     let readout = move || selected_column.get().and_then(|column| readings.with_value(|items| {
-        let (label, value) = items.get(column)?.as_ref()?;
-        Some(chart_readout(label.clone(), [(readout_total.clone(), value.clone())], (ML + band * (column as f64 + 0.5)) / w))
+        let (label, entries) = items.get(column)?.as_ref()?;
+        Some(chart_readout(label.clone(), entries.iter().cloned(), (ML + band * (column as f64 + 0.5)) / w))
     }));
-    let spoken_total = total.clone();
     let spoken = move || {
         let index = selected();
         let column = occupied.with_value(|columns| columns[index]);
-        readings.with_value(|items| items[column].as_ref().map(|(label, value)| format!("{label}, {spoken_total} {value}")))
+        readings.with_value(|items| items[column].as_ref().map(|(label, entries)| stack_reading_label(label, entries)))
     };
     let label_width = labels.iter().map(|name| text_width(name, false)).fold(0.0, f64::max) + 12.0;
     let fitted = ((plot_right - ML) / label_width).floor().max(1.0) as usize;
@@ -1682,26 +1803,23 @@ fn stacked_drawing(title: String, unit: String, labels: Vec<String>, stacks: Vec
                     let base = if v > 0.0 { &mut up } else { &mut down };
                     let (from, to) = (scale.y(*base), scale.y(*base + v));
                     *base += v;
-                    let text = format!("{}: {}: {} {unit}", labels[i], s.label, number(v, decimals));
-                    let title = match abbr_title(&text) {
-                        Some(expansion) => format!("{text}\n{expansion}"),
-                        None => text,
-                    };
                     Some(view! {
-                        <rect class=stack_class(s.slot, s.projected) aria-label=title data-value=v.to_string() data-projected=s.projected.then_some("true") x={at(x)} y={at(from.min(to))} width={at(width)} height={at((from - to).abs())} />
+                        <rect class=stack_class(s.slot, s.projected) aria-hidden="true" data-series=s.label_key.clone() data-value=v.to_string() data-projected=s.projected.then_some("true") x={at(x)} y={at(from.min(to))} width={at(width)} height={at((from - to).abs())} />
                     })
                 })
                 .collect_view();
             let label = (i % every == 0).then(|| {
-                let (at_x, anchor) = x_label_place(x + width / 2.0, &labels[i], plot_right, w);
-                svg_text("tick", at_x, h - 10.0, Some(anchor), labels[i].clone())
+                horizontal_tick(vec![labels[i].clone()], x + width / 2.0, h - MB, scale)
             });
-            view! { <g class="bar" data-column=i.to_string()>{parts}{label}</g> }
+            let reading = readings.with_value(|items| items[i].as_ref().map(|(label, entries)| stack_reading_label(label, entries)));
+            view! { <g class="bar" data-column=i.to_string() role="group" aria-label=reading>{parts}{label}</g> }
         })
         .collect_view();
     let rows = (0..labels.len())
         .map(|i| {
-            let cells = stacks.iter().map(|s| view! { <td data-label=s.label.clone()>{value(s, i).map(|v| number(v, decimals)).unwrap_or_default()}</td> }).collect_view();
+            let cells = sources.iter().map(|source| {
+                view! { <td data-label=source.caption().to_owned()>{source.values[i].map(|v| number(v, decimals)).unwrap_or_default()}</td> }
+            }).collect_view();
             view! {
                 <tr>
                     <th scope="row">{abbreviated(&labels[i])}</th>
@@ -1717,27 +1835,12 @@ fn stacked_drawing(title: String, unit: String, labels: Vec<String>, stacks: Vec
             <div class="chart-drawing" role="slider" tabindex="0" aria-label=title.clone()
                 aria-valuemin="1" aria-valuemax=count.to_string() aria-valuenow=move || (selected() + 1).to_string()
                 aria-valuetext=spoken on:keydown=inspect on:blur=move |_| selected_column.set(None)>
-            <svg class="plot" font-size="14" viewBox=format!("0 0 {w} {h}") data-drawing=drawing_kind(w) role="img" aria-label=title.clone()
-                on:pointerdown=move_pointer on:pointermove=move_pointer on:pointerleave=move |event: web_sys::PointerEvent| {
-                    if event.pointer_type() != "touch" { selected_column.set(None); }
-                } on:pointercancel=move |_| selected_column.set(None)>
-                <rect class="plot-ground" x={at(ML)} y={at(MT)} width={at(plot_right - ML)} height={at(h - MB - MT)} />
-                <g class="gridlines">
-                    {ticks
-                        .iter()
-                        .map(|v| {
-                            let y = scale.y(*v);
-                            view! {
-                                <line x1={at(ML)} x2={at(plot_right)} y1={at(y)} y2={at(y)} />
-                                <text class="tick" x={at(ML - 6.0)} y={at(y + 4.0)} text-anchor="end">{number(*v, tick_places)}</text>
-                            }
-                        })
-                        .collect_view()}
-                </g>
-                {svg_text("tick unit", 4.0, UNIT_BASELINE, None, unit.clone())}
+            <CartesianPlot title=title.clone() width=w clear=Callback::new(move |()| selected_column.set(None))
+                inspect=Callback::new(move_pointer) content={view! {
+                <CartesianGrid scale=scale ticks=numeric_ticks(&ticks, tick_places) caption=unit.clone() />
                 {columns}
-                <line class="axis" data-zero="true" x1={at(ML)} x2={at(plot_right)} y1={at(zero)} y2={at(zero)} />
-            </svg>
+                {cartesian_baseline(scale, true)}
+            }.into_any()} />
             {readout}
             </div>
             {menu.panel(view! { <p class="period-totals">{t("ui.chart.period_totals")}</p> }.into_any(), Some(view! { <div class="scroll">
@@ -1745,7 +1848,13 @@ fn stacked_drawing(title: String, unit: String, labels: Vec<String>, stacks: Vec
                         <thead>
                             <tr>
                                 <th scope="col">{t("ui.chart.time")}</th>
-                                {stacks.iter().map(|s| view! { <th scope="col">{table_label(&s.label)}</th> }).collect_view()}
+                                {sources.iter().map(|source| {
+                                    let s = source.stack;
+                                    let caption = source.caption();
+                                    let name = s.edit_label.as_deref().filter(|name| caption.starts_with(name)).unwrap_or(caption);
+                                    let qualifier = &caption[name.len()..];
+                                    view! { <th scope="col">{table_chart_label(name, s.label_key.as_deref(), qualifier)}</th> }
+                                }).collect_view()}
                                 <th scope="col">{abbreviated(&total)}</th>
                             </tr>
                         </thead>
@@ -1784,7 +1893,7 @@ mod tests {
         assert_eq!(super::tick_decimals(&[1., 2.], 1), 1);
     }
 
-    use super::{Segment, TimelineRow, unchanged};
+    use super::unchanged;
 
     const DAY: f64 = 86400.0;
 
@@ -1793,19 +1902,37 @@ mod tests {
         (0_u32..).map(|i| from + 300.0 * f64::from(i)).take_while(|t| *t <= to).map(|t| (t, value)).collect()
     }
 
-    fn row(segments: &[(f64, f64, &str)], readings: usize) -> TimelineRow {
-        TimelineRow {
-            label: "Betriebsart".into(),
-            segments: segments.iter().map(|(from, to, label)| Segment { from: *from, to: *to, slot: 1, label: (*label).into() }).collect(),
-            readings,
-        }
-    }
-
     #[test]
     fn f24_a_projected_part_keeps_the_colour_of_its_consumer() {
         assert_eq!(super::stack_class(3, false), "fill s3");
         assert_eq!(super::stack_class(3, true), "fill s3 projected");
         assert_eq!(super::stack_class(0, true), "fill s0 projected", "the projection of every consumer together");
+    }
+
+    #[test]
+    fn f24_a_stack_reports_one_value_per_source_and_interval() {
+        let stack = |label: &str, key: Option<&str>, edit_label: Option<&str>, projected, values| super::Stack {
+            label: label.into(),
+            label_key: key.map(str::to_owned),
+            edit_label: edit_label.map(str::to_owned),
+            slot: 0,
+            projected,
+            values,
+        };
+        let inputs = [
+            stack("Haus: Hochrechnung", Some("house"), Some("Haus"), true, vec![Some(3.0), Some(11.0)]),
+            stack("Haus", Some("house"), None, false, vec![Some(7.0), None, Some(0.0)]),
+            stack("Pool: Hochrechnung", Some("pool"), Some("Pool"), true, vec![None, Some(4.0)]),
+            stack("Pool", None, None, false, vec![Some(5.0)]),
+        ];
+        let sources = super::stack_sources(&inputs, 4);
+        assert_eq!(sources.len(), 3);
+        assert_eq!(sources[0].caption(), "Haus");
+        assert_eq!(sources[0].values, [Some(10.0), Some(11.0), Some(0.0), None]);
+        assert_eq!(sources[1].caption(), "Pool");
+        assert_eq!(sources[1].values, [None, Some(4.0), None, None]);
+        assert_eq!(sources[2].caption(), "Pool");
+        assert_eq!(sources[2].values, [Some(5.0), None, None, None]);
     }
 
     #[test]
@@ -1884,16 +2011,6 @@ mod tests {
         let week = 7.0 * DAY;
         assert!(!unchanged(&steady(week - 7200.0, week, 20.0), None, &[], 0.0, week));
         assert!(unchanged(&steady(week - 7200.0, week, 20.0), None, &[], week - 7200.0, week));
-    }
-
-    #[test]
-    fn f30_a_state_row_is_unchanged_only_with_two_readings_without_a_hole_over_half_the_period() {
-        assert!(row(&[(0.0, DAY, "Heizen")], 288).unchanged(0.0, DAY));
-        assert!(!row(&[(0.0, DAY, "Heizen")], 1).unchanged(0.0, DAY), "one reading");
-        assert!(!row(&[(0.0, 3600.0, "Heizen"), (7200.0, DAY, "Heizen")], 100).unchanged(0.0, DAY), "a hole between the segments");
-        assert!(!row(&[(0.0, 3600.0, "Heizen"), (3600.0, DAY, "Kühlen")], 100).unchanged(0.0, DAY), "a change");
-        assert!(!row(&[(0.0, 3600.0, "Heizen")], 13).unchanged(0.0, DAY), "less than half the period");
-        assert!(!row(&[], 0).unchanged(0.0, DAY));
     }
 
     #[test]

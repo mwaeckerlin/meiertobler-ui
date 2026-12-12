@@ -34,6 +34,10 @@ impl DeviceTrust {
         DeviceTrust { pin, provider: provider() }
     }
 
+    pub(crate) fn has_pin(&self) -> bool {
+        self.pin.is_some()
+    }
+
     pub fn client_config(self: Arc<Self>) -> Result<rustls::ClientConfig, String> {
         let config = rustls::ClientConfig::builder_with_provider(self.provider.clone())
             .with_protocol_versions(&[&rustls::version::TLS13])

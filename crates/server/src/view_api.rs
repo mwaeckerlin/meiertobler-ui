@@ -8,6 +8,7 @@ use crate::error::ApiError;
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
+use catalogue::graphs::{DerivedSeries, ReportSeries, Series};
 use catalogue::levels::Level;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -43,7 +44,8 @@ async fn answer(state: &AppState, active: &Active) -> Result<Value, ApiError> {
     let (level, layout, changed_at) = match stored {
         Some(view) => {
             // a stored document that no longer reads as an object counts as no change of the overview
-            let layout: Value = serde_json::from_str(&view.layout).ok().filter(Value::is_object).unwrap_or(Value::Null);
+            let layout = serde_json::from_str(&view.layout).ok().filter(Value::is_object)
+                .map(without_obsolete_energy_sources).unwrap_or(Value::Null);
             (Level::parse(&view.level).map(Level::code), layout, Some(view.changed_at))
         }
         None => (None, Value::Null, None),
@@ -80,7 +82,8 @@ pub(crate) fn layout_shape(layout: &Value) -> Result<(), ApiError> {
     if layout.is_object() {
         check_dashboard_order(layout)?;
         check_card_display(layout)?;
-        check_chart_axes(layout)
+        check_chart_axes(layout)?;
+        check_source_labels(layout)
     } else {
         Err(ApiError::new(StatusCode::BAD_REQUEST, "view_bad_layout", "the overview must be a JSON object", json!({})))
     }
@@ -105,7 +108,7 @@ fn check_dashboard_order(layout: &Value) -> Result<(), ApiError> {
 /// Value cards can refer to any supported unit, including one currently out of service.
 fn value_card(key: &str) -> bool {
     let catalogue = catalogue::Catalogue::embedded();
-    let Some((kind, id)) = key.split_once(':') else { return matches!(key, "outdoor" | "hot_water" | "cost" | "grid") };
+    let Some((kind, id)) = key.split_once(':') else { return matches!(key, "outdoor" | "hot_water" | "cost" | "consumption" | "grid") };
     if kind == "value" {
         return catalogue::graphs::Series::parse(id).is_some_and(|s| s.key() == id && catalogue.knows(s.unit) && catalogue.find(s.unit, s.id).is_some());
     }
@@ -120,17 +123,19 @@ fn chart_card(key: &str) -> bool {
 }
 
 fn check_card_display(layout: &Value) -> Result<(), ApiError> {
-    for field in ["display", "daily_extrema"] {
+    for field in ["display", "daily_extrema", "feature_value", "feature_labels", "card_sums"] {
         let Some(entries) = layout.get(field) else { continue };
         let invalid = || ApiError::new(StatusCode::BAD_REQUEST, "view_bad_layout",
             format!("invalid dashboard preference in {field}"), json!({"field": field}));
         for (card, value) in entries.as_object().ok_or_else(invalid)? {
             let valid_value = match field {
                 "display" => match value.as_str() {
-                    Some("values" | "history") => true,
-                    Some("distribution") => matches!(card.as_str(), "cost" | "chart:cost_day" | "chart:energy_day"),
+                    Some("values" | "history" | "distribution") => true,
                     _ => false,
                 },
+                "card_sums" => matches!(value.as_str(), Some("disabled" | "footer" | "featured"))
+                    && !(value.as_str() == Some("featured")
+                        && layout.get("feature_value").and_then(|features| features.get(card)).and_then(Value::as_bool) == Some(true)),
                 _ => value.is_boolean(),
             };
             if !valid_value || (!chart_card(card) && !value_card(card)) { return Err(invalid()); }
@@ -146,8 +151,32 @@ fn check_chart_axes(layout: &Value) -> Result<(), ApiError> {
     let catalogue = catalogue::Catalogue::embedded();
     for (card, axis) in axes.as_object().ok_or_else(invalid)? {
         if !chart_card(card) && !value_card(card) { return Err(invalid()); }
-        if !axis.is_null() && !axis.as_str().and_then(catalogue::graphs::Series::parse)
-            .is_some_and(|series| catalogue.find(series.unit, series.id).is_some()) {
+        if !axis.is_null() && !axis.as_str().is_some_and(|key| {
+            ReportSeries::parse(key).is_some()
+                || DerivedSeries::parse(key).is_some_and(|series| series.key() == key)
+                || Series::parse(key).is_some_and(|series| catalogue.find(series.unit, series.id).is_some())
+        }) {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+fn check_source_labels(layout: &Value) -> Result<(), ApiError> {
+    let Some(labels) = layout.get("labels") else { return Ok(()) };
+    let invalid = || ApiError::new(StatusCode::BAD_REQUEST, "view_bad_layout", "invalid data source label", json!({"field":"labels"}));
+    let catalogue = catalogue::Catalogue::embedded();
+    for (key, name) in labels.as_object().ok_or_else(invalid)? {
+        let pump_reading = key.rsplit_once('/').is_some_and(|(unit_key, reading)| {
+            matches!(reading, "hours" | "cycles")
+                && catalogue::Unit::parse(unit_key).is_some_and(|unit| unit.key() == unit_key
+                    && unit.kind() == catalogue::UnitKind::HeatPump && catalogue.knows(unit))
+        });
+        let known = pump_reading || ReportSeries::parse(key).is_some_and(|series| series.key() == *key)
+            || DerivedSeries::parse(key).is_some_and(|series| series.key() == *key)
+            || Series::parse(key).is_some_and(|series| series.key() == *key
+                && catalogue.knows(series.unit) && catalogue.find(series.unit, series.id).is_some());
+        if !known || name.as_str().is_none_or(|s| s.trim().is_empty() || s.chars().any(char::is_control)) {
             return Err(invalid());
         }
     }
@@ -157,7 +186,8 @@ fn check_chart_axes(layout: &Value) -> Result<(), ApiError> {
 /// Validates a stored layout and enforces `MAX_LAYOUT_BYTES`.
 /// Browser-preference exports use `layout_shape` without this stored-view limit.
 pub(crate) fn checked_layout(layout: &Value) -> Result<String, ApiError> {
-    layout_shape(layout)?;
+    let layout = without_obsolete_energy_sources(layout.clone());
+    layout_shape(&layout)?;
     let encoded = layout.to_string();
     if encoded.len() > MAX_LAYOUT_BYTES {
         return Err(ApiError::new(
@@ -181,7 +211,11 @@ pub(crate) fn checked_layout(layout: &Value) -> Result<String, ApiError> {
                 "chart_groups" => matches!(change.as_str(), Some("temperatures" | "power" | "compressor" | "curve" | "states" | "custom")),
                 _ => change.as_array().is_some_and(|keys| {
                     let mut seen = std::collections::BTreeSet::new();
-                    keys.iter().all(|key| key.as_str().and_then(catalogue::graphs::Series::parse).is_some_and(|series| seen.insert(series)))
+                    keys.iter().all(|key| key.as_str().and_then(|key| {
+                        ReportSeries::parse(key).map(ReportSeries::key)
+                            .or_else(|| DerivedSeries::parse(key).map(|series| series.key()))
+                            .or_else(|| Series::parse(key).map(|series| series.key()))
+                    }).is_some_and(|key| seen.insert(key)))
                 }),
             };
             if !valid { return Err(invalid()); }
@@ -209,6 +243,33 @@ pub(crate) fn checked_layout(layout: &Value) -> Result<String, ApiError> {
     Ok(encoded)
 }
 
+/// Remove the old report categories while retaining the user's other chart settings.
+pub(crate) fn without_obsolete_energy_sources(mut layout: Value) -> Value {
+    fn obsolete(key: &str) -> bool {
+        matches!(key.strip_prefix("report/kwh/").or_else(|| key.strip_prefix("report/chf/")),
+            Some("other" | "heating" | "cooling" | "pool"))
+    }
+
+    for field in ["custom", "chart_series", "series_off"] {
+        if let Some(charts) = layout.get_mut(field).and_then(Value::as_object_mut) {
+            for sources in charts.values_mut().filter_map(Value::as_array_mut) {
+                sources.retain(|key| !key.as_str().is_some_and(obsolete));
+            }
+        }
+    }
+    if let Some(axes) = layout.get_mut("chart_x").and_then(Value::as_object_mut) {
+        for axis in axes.values_mut() {
+            if axis.as_str().is_some_and(obsolete) {
+                *axis = Value::Null;
+            }
+        }
+    }
+    if let Some(labels) = layout.get_mut("labels").and_then(Value::as_object_mut) {
+        labels.retain(|key, _| !obsolete(key));
+    }
+    layout
+}
+
 /// Stores the level and the overview of the signed-in user as a save of the view alone and answers
 /// with the stored view: the arranging of the overview, the level in the account menu and the
 /// count of the visits store through here. A changed level or overview is one entry of the change
@@ -225,22 +286,75 @@ mod chart_layout_tests {
     use super::*;
 
     #[test]
+    fn data_source_labels_accept_only_known_keys_and_nonempty_text() {
+        assert!(checked_layout(&json!({"labels": {
+            "1/1/1001": "Vorlauf West",
+            "1/1/effective_heating_target": "Heizvorgabe",
+            "controller/1115": "Aussenluft",
+            "1007/1/cop": "Effizienz",
+            "report/chf/tariff_low": "Nachttarif"
+        }, "chart_series":{"custom:1":["1007/1/cop","1/1/effective_heating_target"]},
+            "chart_x":{"custom:1":"1/1/effective_heating_target"}})).is_ok());
+        for labels in [
+            json!([]),
+            json!({"1/1/999999": "Vorlauf"}),
+            json!({"1/1/01001": "Vorlauf"}),
+            json!({"1/1/cop": "Effizienz"}),
+            json!({"1007/1/effective_heating_target": "Heizvorgabe"}),
+            json!({"1/1/1001": "   "}),
+            json!({"1/1/1001": "Vorlauf\nWest"}),
+            json!({"1/1/1001": 4}),
+        ] {
+            assert!(checked_layout(&json!({"labels": labels})).is_err(), "{labels}");
+        }
+    }
+    #[test]
     fn f36_card_display_and_extrema_survive_profile_storage_and_export_validation() {
         let layout = json!({
-            "display": {"outdoor": "history", "chart:outdoor": "values", "custom:1": "values", "cost": "distribution", "chart:cost_day": "distribution", "chart:energy_day": "distribution"},
-            "daily_extrema": {"outdoor": false, "value:controller/1115": true, "custom:1": true}
+            "display": {"outdoor": "history", "chart:outdoor": "values", "custom:1": "distribution", "cost": "distribution", "consumption": "distribution", "chart:cost_day": "distribution", "chart:energy_day": "distribution"},
+            "daily_extrema": {"outdoor": false, "value:controller/1115": true, "custom:1": true},
+            "feature_value": {"cost": false, "consumption": true, "hot_water": true, "custom:1": true},
+            "feature_labels": {"cost": true, "custom:1": true},
+            "card_sums": {"cost": "featured", "custom:1": "footer", "consumption": "disabled"}
         });
         let change = ViewChange { level: "standard".into(), layout: layout.clone() };
         assert_eq!(serde_json::from_str::<Value>(&checked(&change).unwrap().1).unwrap(), layout);
         for invalid in [
+            json!({"card_sums":{"cost":"both"}}),
+            json!({"card_sums":{"unknown":"footer"}}),
+            json!({"card_sums":{"cost":"featured"},"feature_value":{"cost":true}}),
             json!({"display": []}), json!({"display": {"outdoor":"plot"}}),
             json!({"display":{"unknown":"values"}}), json!({"display":{"chart:":"history"}}),
-            json!({"display":{"outdoor":"distribution"}}),
+            json!({"display":{"unknown":"distribution"}}),
             json!({"daily_extrema":{"outdoor":"true"}}), json!({"daily_extrema":{"pump:1/1":true}}),
+            json!({"feature_value":{"hot_water":"true"}}), json!({"feature_value":{"unknown":true}}),
         ] {
             assert!(checked_layout(&invalid).is_err(), "{invalid}");
             assert!(layout_shape(&invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn obsolete_energy_sources_are_removed_from_saved_views_and_old_saves() {
+        let old = json!({
+            "custom": {"custom:1": ["report/kwh/heating", "controller/1115", "report/kwh/pool"]},
+            "chart_series": {"cost": ["report/chf/other", "report/chf/total"]},
+            "chart_x": {"custom:1": "report/kwh/cooling", "cost": "report/kwh/total"},
+            "series_off": {"cost": ["report/chf/other", "report/chf/hot_water"]},
+            "labels": {"report/chf/other": "Alt", "report/chf/total": "Strom"},
+            "titles": {"custom:1": "Verlauf"}
+        });
+        let expected = json!({
+            "custom": {"custom:1": ["controller/1115"]},
+            "chart_series": {"cost": ["report/chf/total"]},
+            "chart_x": {"custom:1": null, "cost": "report/kwh/total"},
+            "series_off": {"cost": ["report/chf/hot_water"]},
+            "labels": {"report/chf/total": "Strom"},
+            "titles": {"custom:1": "Verlauf"}
+        });
+        assert_eq!(without_obsolete_energy_sources(old.clone()), expected);
+        assert_eq!(serde_json::from_str::<Value>(&checked_layout(&old).unwrap()).unwrap(), expected);
+        assert!(checked_layout(&json!({"chart_series": {"cost": ["report/chf/pump_total"]}})).is_err());
     }
 
     #[test]
@@ -258,9 +372,9 @@ mod chart_layout_tests {
         let layout = json!({
             "version": 2,
             "titles": {"chart:outdoor": "Betrieb", "custom:1": "Betrieb"},
-            "custom": {"custom:1": ["controller/1115"]},
-            "chart_series": {"chart:outdoor": ["controller/1115", "1/1/5003", "1/1/1001", "1007/1/1049", "3/1/4191"]},
-            "chart_x": {"chart:outdoor": "1/1/5003", "custom:1": null},
+            "custom": {"custom:1": ["controller/1115", "report/kwh/hot_water"]},
+            "chart_series": {"chart:outdoor": ["controller/1115", "1/1/5003", "1/1/1001", "1007/1/1049", "3/1/4191"], "cost": ["report/chf/total", "report/chf/circuit_1_1", "report/chf/hot_water"], "consumption": ["report/kwh/tariff_high", "report/kwh/tariff_low"]},
+            "chart_x": {"chart:outdoor": "1/1/5003", "custom:1": null, "cost": "report/kwh/total"},
             "chart_groups": {"custom:1": "power"}, "order": {"power": ["custom:1"]}
         });
         assert_eq!(serde_json::from_str::<Value>(&checked_layout(&layout).unwrap()).unwrap(), layout);
@@ -270,6 +384,9 @@ mod chart_layout_tests {
             json!({"titles":{"custom:1":false}}), json!({"titles":{"custom:1":"  "}}),
             json!({"chart_series":{"chart:outdoor":["invalid"]}}), json!({"chart_series":{"chart:outdoor":["controller/1115","controller/1115"]}}),
             json!({"custom":{"custom:1":["bad/device/code"]}}),
+            json!({"chart_series":{"cost":["report/kwh/fees"]}}),
+            json!({"chart_series":{"cost":["report/chf/hot_water","report/chf/hot_water"]}}),
+            json!({"chart_x":{"cost":"report/kwh/unknown"}}),
             json!({"chart_x":{"chart:outdoor":"1/1/0"}}), json!({"chart_x":{"custom:":null}}),
             json!({"chart_groups":{"custom:1":"now"}}), json!({"chart_groups":{"custom:1":17}}),
             json!({"chart_groups":{"custom:1":"made-up"}}),

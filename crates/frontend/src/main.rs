@@ -1,5 +1,6 @@
 //! The browser application: Leptos, rendered on the client, served by the backend.
 
+mod auth;
 mod changes;
 mod circuit_preferences;
 mod energy;
@@ -8,6 +9,7 @@ mod energy_summary;
 mod errors;
 mod export;
 mod format;
+mod labels;
 mod live;
 mod operating;
 mod overview;
@@ -20,7 +22,7 @@ mod userview;
 mod widgets;
 
 use crate::format::{unit_href, unit_name};
-use crate::state::{Failure, SessionInfo, base, get, load_units, post, session, set_auth_mode, set_login_reason, set_session, t, units, url};
+use crate::state::{Failure, SessionInfo, auth_mode, base, get, load_units, post, session, set_auth_mode, set_login_reason, set_session, t, units, url};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::{Route, Router, Routes};
@@ -61,11 +63,25 @@ fn page_refresh() -> RwSignal<u32> {
 #[component]
 fn Navigation() -> impl IntoView {
     let active_refresh = expect_context::<ActivePageRefresh>().0;
+    let logout_failure = RwSignal::new(None::<Failure>);
     let logout = move |_: ()| {
+        let oidc = auth_mode().as_deref() == Some("oidc");
+        let generation = state::generation();
+        logout_failure.set(None);
         spawn_local(async move {
             let answer = post::<LogoutAnswer>("/api/logout", &json!({})).await;
+            if session().is_some() && !state::is_current(generation) { return; }
+            let answer = match answer {
+                Ok(answer) => Some(answer),
+                Err(failure) if oidc && session().is_some() => {
+                    let _ = logout_failure.try_set(Some(failure));
+                    return;
+                }
+                Err(_) => None,
+            };
+            if oidc { auth::signed_out(); }
             set_session(None);
-            if let Some(target) = answer.ok().and_then(|a| a.logout_url) {
+            if let Some(target) = answer.and_then(|a| a.logout_url) {
                 if let Some(window) = web_sys::window() {
                     let _ = window.location().set_href(&target);
                 }
@@ -86,6 +102,7 @@ fn Navigation() -> impl IntoView {
     let is_current = Callback::new(move |href: String| {
         let prefix = base().trim_end_matches('/').to_owned();
         let relative = |path: &str| {
+            let path = path.split(['?', '#']).next().unwrap_or(path);
             let rest = path.strip_prefix(prefix.as_str()).filter(|r| r.is_empty() || r.starts_with('/')).unwrap_or(path);
             let rest = rest.trim_end_matches('/');
             if rest.is_empty() { "/".to_owned() } else { rest.to_owned() }
@@ -94,30 +111,44 @@ fn Navigation() -> impl IntoView {
     });
     let system_page = move || is_current.run(url("system"));
     let refresh_label = move || t(if system_page() { "system.units_reload" } else { "unit.refresh" });
-    // the pages of the level: «Einsteiger» the overview, the room temperature and the costs;
-    // «Standard» also the parts, the changes, the errors and the system; «Profi» also the settings
+    let page = |key: &str, path: &str, icon| NavLink { label: t(key), href: url(path), icon };
     let nav = Signal::derive(move || {
-        let page = |key: &str, path: &str, symbol: Icon| NavEntry::Link(NavLink { label: t(key), href: url(path), icon: Some(symbol) });
+        let link = |key, path, symbol| NavEntry::Link(page(key, path, symbol));
         let level = level();
-        let mut entries = vec![page("nav.overview", "", Icon::Overview)];
+        let mut entries = vec![link("nav.overview", "", Icon::Overview)];
         let room_controls = units().and_then(Result::ok).is_none_or(|discovery| discovery.enabled().into_iter().any(circuit_preferences::temperature_control));
-        if room_controls { entries.push(page("shift.title", "temperature", Icon::Temperature)); }
+        if room_controls { entries.push(link("shift.title", "temperature", Icon::Temperature)); }
         if level >= Level::Standard {
             let parts: Vec<NavLink> = match units() {
-                Some(Ok(discovery)) => discovery.enabled().into_iter().map(|u| NavLink { label: unit_name(u), href: unit_href(u), icon: None }).collect(),
+                Some(Ok(discovery)) => discovery.enabled().into_iter().map(|unit| {
+                    let symbol = match unit.kind() {
+                        catalogue::UnitKind::Controller => Icon::System,
+                        catalogue::UnitKind::Circuit | catalogue::UnitKind::Circulation => Icon::Circuit,
+                        catalogue::UnitKind::HeatPump => Icon::Brand,
+                        catalogue::UnitKind::HotWater => Icon::Water,
+                        _ => Icon::Parts,
+                    };
+                    NavLink { label: unit_name(unit), href: unit_href(unit), icon: symbol }
+                }).collect(),
                 _ => Vec::new(),
             };
             if !parts.is_empty() {
-                entries.push(NavEntry::Group { label: t("nav.parts"), icon: Some(Icon::Parts), links: parts });
+                entries.push(NavEntry::Group { label: t("nav.parts"), icon: Icon::Parts, links: parts });
             }
         }
-        entries.push(page("nav.energy", "energy", Icon::Energy));
-        if level >= Level::Standard {
-            entries.extend([page("nav.changes", "changes", Icon::Changes), page("nav.errors", "errors", Icon::Errors), page("nav.system", "system", Icon::System)]);
+        entries.push(link("nav.energy", "energy", Icon::Energy));
+        entries
+    });
+    let account_links = Signal::derive(move || {
+        let mut entries = Vec::new();
+        if level() >= Level::Standard {
+            entries.extend([
+                page("nav.changes", "changes", Icon::Changes),
+                page("nav.errors", "errors", Icon::Errors),
+                page("nav.system", "system", Icon::System),
+            ]);
         }
-        if level == Level::Expert {
-            entries.push(page("operating.title", "settings", Icon::Settings));
-        }
+        entries.push(page("operating.title", &format!("settings?{}", operating::SHOW_ALL), Icon::Settings));
         entries
     });
     view! {
@@ -128,7 +159,10 @@ fn Navigation() -> impl IntoView {
             is_current=is_current
             status=Signal::derive(status::status)
             user=Signal::derive(|| session().map(|s| s.username).unwrap_or_default())
-            settings=Signal::derive(|| NavLink { label: t("nav.all_settings"), href: url(&format!("settings?{}", operating::SHOW_ALL)), icon: Some(Icon::Settings) })
+            account_links=account_links
+            account_notice=ViewFn::from(move || {
+                (move || logout_failure.get().map(|failure| view! { <widgets::ErrorBox failure=failure write_failure=true /> })).into_any()
+            })
             on_logout=Callback::new(logout)
         >
             {move || active_refresh.get().map(|refresh| view! {
@@ -142,48 +176,46 @@ fn Navigation() -> impl IntoView {
     }
 }
 
-/// Takes `?login_error=<code>` of a failed sign-in into the login page and removes it from the address.
-fn take_login_error() {
-    let Some(window) = web_sys::window() else { return };
-    let search = window.location().search().unwrap_or_default();
-    let code = search
-        .trim_start_matches('?')
-        .split('&')
-        .find_map(|pair| pair.strip_prefix("login_error="))
-        .filter(|c| c.chars().all(|ch| ch.is_ascii_lowercase() || ch == '_'))
-        .map(str::to_owned);
-    if let Some(code) = code {
-        set_login_reason(Some(code));
-        if let Ok(history) = window.history() {
-            let _ = history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&base()));
-        }
-    }
-}
-
 #[component]
 fn App() -> impl IntoView {
     provide_context(ActivePageRefresh(RwSignal::new(None)));
+    provide_context(ui_kit::board::LabelEdits(Callback::new(labels::save)));
+    provide_context(ui_kit::board::LabelDrafts(Callback::new(labels::draft)));
     let checked = RwSignal::new(false);
     let startup_failure = RwSignal::new(None::<Failure>);
     let online = window_event_listener(leptos::ev::online, |_| state::check_connection());
     let offline = window_event_listener(leptos::ev::offline, |_| state::check_connection());
     on_cleanup(move || { online.remove(); offline.remove(); });
-    take_login_error();
     spawn_local(async move {
-        if let Ok(auth) = get::<AuthAnswer>("/api/auth").await {
-            set_auth_mode(auth.mode);
-        }
+        let mode = get::<AuthAnswer>("/api/auth").await;
+        let oidc = mode.as_ref().is_ok_and(|auth| auth.mode == "oidc");
+        if let Ok(auth) = &mode { set_auth_mode(auth.mode.clone()); }
+        let landing = auth::landing();
         let result: Result<SessionInfo, Failure> = get("/api/session").await;
         match result {
             Ok(info) => {
+                if oidc && auth::signed_in(landing.completed) { return; }
+                set_login_reason(None);
                 set_session(Some(info));
                 load_units(false);
             }
-            Err(Failure::Api { body, .. }) if body.code == "session_expired" => set_login_reason(Some(body.code)),
-            Err(failure) if failure.is_connection_loss() || matches!(failure, Failure::Api { status: 500..=599, .. }) => {
-                startup_failure.set(Some(failure));
+            Err(Failure::Api { status: 401, body }) if matches!(body.code.as_str(), "session_expired" | "no_session") => {
+                if let Err(failure) = mode {
+                    startup_failure.set(Some(failure));
+                } else if let Some(failure) = landing.failure.filter(|_| oidc) {
+                    set_login_reason(Some(failure));
+                } else if body.code == "session_expired" {
+                    set_login_reason(Some(body.code));
+                } else if oidc && landing.completed {
+                    set_login_reason(Some("oidc_session".into()));
+                } else if oidc && auth::may_start() {
+                    match auth::start() {
+                        Ok(()) => return,
+                        Err(failure) => startup_failure.set(Some(failure)),
+                    }
+                }
             }
-            Err(_) => {}
+            Err(failure) => startup_failure.set(Some(failure)),
         }
         checked.set(true);
     });

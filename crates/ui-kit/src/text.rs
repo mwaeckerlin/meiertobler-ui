@@ -220,19 +220,28 @@ fn definitions(pieces: &[Piece]) -> Vec<(&str, String)> {
 /// Shows the original label and its abbreviation definitions.
 pub fn table_label(text: &str) -> AnyView {
     let text = text.to_owned();
-    label_with_definitions(Signal::derive(move || text.clone()), false, None, None)
+    label_with_definitions(Signal::derive(move || text.clone()), false, None, None, None, String::new())
+}
+
+pub(crate) fn editable_table_label(text: Signal<String>, key: String, suffix: String) -> AnyView {
+    label_with_definitions(text, false, None, None, Some(key), suffix)
 }
 
 /// Datapoint rows reveal the definitions when the reader taps or focuses the name.
 pub fn datapoint_label(text: Signal<String>, number: Signal<Option<u32>>) -> AnyView {
-    label_with_definitions(text, true, Some(number), None)
+    label_with_definitions(text, true, Some(number), None, None, String::new())
 }
 
 pub fn datapoint_label_with_help(text: Signal<String>, number: Signal<Option<u32>>, trigger: AnyView) -> AnyView {
-    label_with_definitions(text, true, Some(number), Some(trigger))
+    label_with_definitions(text, true, Some(number), Some(trigger), None, String::new())
 }
 
-fn label_with_definitions(text: Signal<String>, focusable: bool, number: Option<Signal<Option<u32>>>, trigger: Option<AnyView>) -> AnyView {
+pub fn editable_datapoint_label(text: Signal<String>, number: Signal<Option<u32>>, trigger: Option<AnyView>, key: String) -> AnyView {
+    label_with_definitions(text, false, Some(number), trigger, Some(key), String::new())
+}
+
+fn label_with_definitions(text: Signal<String>, focusable: bool, number: Option<Signal<Option<u32>>>, trigger: Option<AnyView>, key: Option<String>, suffix: String) -> AnyView {
+    let has_attachment = number.is_some() || trigger.is_some();
     let notes = Memo::new(move |_| text.with(|text| {
         let pieces = GLOSSARY.with(|g| abbreviations(text, g.borrow().as_slice()));
         let label = text.to_lowercase();
@@ -242,12 +251,18 @@ fn label_with_definitions(text: Signal<String>, focusable: bool, number: Option<
             .collect::<Vec<_>>()
     }));
     let number = move || number.and_then(|number| number.get()).map(|id| view! { <small class="id">{id}</small> });
-    let name = match trigger {
-        Some(trigger) => crate::help::attach_help(text, view! { {number}{trigger} }.into_any(), abbreviated),
-        None => view! { {move || text.with(|text| abbreviated(text))}{number} }.into_any(),
+    let name = match (key, trigger) {
+        (Some(label_key), trigger) => view! {
+            <span class="editable-point-name">
+                <crate::board::EditableLabel value=text label_key=label_key />
+                {has_attachment.then(|| view! { <span class="help-attachment">{number}{trigger}</span> })}
+            </span>
+        }.into_any(),
+        (None, Some(trigger)) => crate::help::attach_help(text, view! { {number}{trigger} }.into_any(), abbreviated),
+        (None, None) => view! { {move || text.with(|text| abbreviated(text))}{number} }.into_any(),
     };
     view! {
-        <span class="name" tabindex=move || (focusable && notes.with(|notes| !notes.is_empty())).then_some("0")>{name}</span>
+        <span class="name" tabindex=move || (focusable && notes.with(|notes| !notes.is_empty())).then_some("0")>{name}{suffix}</span>
         {move || notes.with(|notes| (!notes.is_empty()).then(|| view! { <small class="abbr-definitions">{notes.join(" · ")}</small> }))}
     }.into_any()
 }

@@ -15,8 +15,8 @@ test('F22 a building shows its effective heating target and an external pool sho
   await fake('values', 'POST', { unit: '1/2', id: 5803, value: 45 })
   await fake('values', 'POST', { unit: '1/2', id: 5801, value: 30 })
   await loggedIn(page, 'postgres')
-  const target = card(page, 'circuit:1/1').locator('.metric-pair')
-    .filter({ has: page.getByText('Raumtemperatur SOLL Heizen', { exact: true }) })
+  const target = card(page, 'circuit:1/1').locator('.metric-pair[data-series="1/1/effective_heating_target"]')
+  await expect(target.locator('dt')).toHaveText('Raumtemperatur SOLL Heizen')
   await expect(target.locator('.metric-value')).toHaveText(/19\.0\s*°C/)
   const pool = card(page, 'circuit:1/2')
   await expect(pool.getByText('Vorlauftemperatur (Vorgabe)', { exact: true })).toBeVisible()
@@ -26,13 +26,15 @@ test('F22 a building shows its effective heating target and an external pool sho
   await expect(poolTarget.locator('.metric-value')).toHaveText(/30\.0\s*°C/)
 })
 
-test('F28 dashboard readings, dashboard charts and standalone charts share title typography and insets', async ({ page }) => {
+test('F28 dashboard readings, charts and System cards share title typography', async ({ page }) => {
   await loggedIn(page, 'postgres')
   const titleStyle = (heading: Locator) => heading.evaluate(el => {
     const box = getComputedStyle(el)
     const text = getComputedStyle(el.querySelector('button') ?? el)
-    return [text.fontFamily, text.fontSize, text.fontWeight, text.lineHeight, text.color,
-      box.paddingBlockStart, box.paddingBlockEnd, box.paddingInlineStart, box.paddingInlineEnd]
+    return {
+      typography: [text.fontFamily, text.fontSize, text.fontWeight, text.lineHeight, text.color],
+      insets: [box.paddingBlockStart, box.paddingBlockEnd, box.paddingInlineStart, box.paddingInlineEnd]
+    }
   })
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 900 })
@@ -46,6 +48,16 @@ test('F28 dashboard readings, dashboard charts and standalone charts share title
     const standalone = page.locator('.energy-page figure .card-heading h3').first()
     await expect(standalone).toBeVisible()
     expect(await titleStyle(standalone)).toEqual(expected)
+    await page.goto(base('postgres') + '/system')
+    const systemTitles = page.locator('.system').getByRole('heading', { level: 2 })
+    await expect(systemTitles).toHaveCount(8)
+    for (const title of await systemTitles.all()) {
+      await expect(title).toBeVisible()
+      await expect(title).toHaveClass('card-title')
+      const style = await titleStyle(title)
+      expect(style.typography).toEqual(expected.typography)
+      expect(style.insets).toEqual(['0px', '0px', '0px', '0px'])
+    }
   }
 })
 
@@ -92,9 +104,14 @@ test('F28 readings and charts have one card heading with the same menu and movem
     const panel = slot.locator('.chart-options .popover:not([hidden])')
     commonActions.push(await panel.locator('[data-board-action], [data-chart-table]').evaluateAll(elements =>
       elements.map(el => el.getAttribute('data-board-action') || 'table').sort()))
+    for (const command of ['Tabelle', 'Bearbeiten', 'Entfernen']) {
+      const item = panel.getByRole('button', { name: command, exact: true })
+      await expect(item).toBeVisible()
+      await expect(item.locator('.menu-item-label svg[aria-hidden="true"]')).toBeVisible()
+      await expect(item.locator('.menu-item-label > span')).toHaveText(command)
+    }
     await expect(panel.getByRole('button', { name: 'Schliessen', exact: true })).toBeVisible()
     await expect(panel.getByRole('link')).toHaveCount(0)
-    await expect(panel.getByRole('button',{name:'Bearbeiten',exact:true})).toBeVisible()
     await expect(panel.locator('[data-chart-table]')).toBeVisible()
     await panel.locator('[data-chart-table]').click()
     const table = panel.getByRole('table')
@@ -132,6 +149,7 @@ test('F28 readings and charts have one card heading with the same menu and movem
   await dialog.getByRole('searchbox').fill('1/1/1001')
   const extra = dialog.locator('input[value="1/1/1001"]')
   await extra.check()
+  await dialog.getByRole('checkbox', { name: '1. Wert', exact: true }).uncheck()
   await expect.poll(async () => {
     const view = await (await page.request.get(base('postgres') + '/api/view')).json()
     return view.layout?.chart_series?.outdoor
@@ -274,7 +292,6 @@ test('F28 the first chart uses two free value slots and one free slot shows the 
   await loggedIn(page, 'postgres')
   const api = base('postgres') + '/api/view'
   const headers = { 'x-csrf-token': await csrf(page, base('postgres')) }
-  const previous = await (await page.request.get(api)).json()
   const values = ['outdoor', 'hot_water', 'cost', 'circuit:1/1', 'circuit:1/2', 'pump:1007/1']
   const plots = ['chart:outdoor', 'chart:timeline']
   await expect(card(page, plots[1])).toBeVisible()
@@ -286,33 +303,31 @@ test('F28 the first chart uses two free value slots and one free slot shows the 
     } })).ok()).toBe(true)
     await page.reload()
   }
-  try {
-    await configure([...values, ...plots])
-    const board = page.locator('.board-cards')
-    await expect(board).toHaveAttribute('data-share-row', '')
-    const [last, first, second] = await Promise.all([box(card(page, values[5])), box(card(page, plots[0])), box(card(page, plots[1]))])
-    expect(Math.abs(last.y - first.y)).toBeLessThan(2)
-    expect(first.x).toBeGreaterThan(last.x + last.width)
-    expect(second.y).toBeGreaterThan(first.y + first.height)
-    await card(page, plots[0]).locator('[data-chart-grip]').press('ArrowRight')
-    await expect.poll(() => order(page)).toEqual([...values, ...plots.slice().reverse()])
+  await configure([...values, ...plots])
+  const board = page.locator('.board-cards')
+  await expect(board).toHaveAttribute('data-share-row', '')
+  const [last, first, second] = await Promise.all([box(card(page, values[5])), box(card(page, plots[0])), box(card(page, plots[1]))])
+  expect(Math.abs(last.y - first.y)).toBeLessThan(2)
+  expect(first.x).toBeGreaterThan(last.x + last.width)
+  expect(second.y).toBeGreaterThan(first.y + first.height)
+  await card(page, plots[0]).locator('[data-chart-grip]').press('ArrowRight')
+  const moved = [...values, ...plots.slice().reverse()]
+  await expect.poll(() => order(page)).toEqual(moved)
+  await expect.poll(() => savedOrder(page)).toEqual(moved)
 
-    await configure([...values.slice(0, 5), ...plots])
-    await expect(board).toHaveAttribute('data-illustration', '')
-    await expect(board).toHaveAttribute('data-share-row', '')
-    const art = page.locator('.board-gap-illustration')
-    await expect(art).toBeVisible()
-    await expect(art).toHaveAttribute('aria-hidden', 'true')
-    const position = await box(art)
-    const plot = await box(card(page, plots[0]))
-    expect(Math.abs(position.y - plot.y)).toBeLessThan(2)
-    expect(position.x).toBeGreaterThan(plot.x + plot.width)
-    await page.setViewportSize({ width: 390, height: 850 })
-    await expect(board).not.toHaveAttribute('data-share-row', '')
-    await expect(art).toBeHidden()
-  } finally {
-    expect((await page.request.post(api, { headers, data: { level: previous.level, layout: previous.layout } })).ok()).toBe(true)
-  }
+  await configure([...values.slice(0, 5), ...plots])
+  await expect(board).toHaveAttribute('data-illustration', '')
+  await expect(board).toHaveAttribute('data-share-row', '')
+  const art = page.locator('.board-gap-illustration')
+  await expect(art).toBeVisible()
+  await expect(art).toHaveAttribute('aria-hidden', 'true')
+  const position = await box(art)
+  const plot = await box(card(page, plots[0]))
+  expect(Math.abs(position.y - plot.y)).toBeLessThan(2)
+  expect(position.x).toBeGreaterThan(plot.x + plot.width)
+  await page.setViewportSize({ width: 390, height: 850 })
+  await expect(board).not.toHaveAttribute('data-share-row', '')
+  await expect(art).toBeHidden()
 })
 
 test('F28 dropping in the free end of a board row inserts after its last card and dropping outside cancels', async ({ page }) => {
@@ -412,12 +427,15 @@ test('F28 an open card menu keeps its focus when the heating unit list is refres
     const tile = card(page, 'circuit:1/1')
     const menu = actions(tile).locator('[data-chart-menu]')
     await menu.click()
-    const edit = tile.locator('.popover:not([hidden]) [data-board-action="configure"]')
+    const panel = tile.locator('.popover:popover-open')
+    await expect(panel).toBeVisible()
+    const edit = panel.locator('[data-board-action="configure"]')
     await edit.focus()
-    for (const phase of [start, finish]) {
+    await expect(edit).toBeFocused()
+    for (const [stage, phase] of [['while the request is pending', start], ['after the response', finish]] as const) {
       await phase()
-      await expect(menu).toHaveAttribute('aria-expanded', 'true')
-      await expect(edit).toBeFocused()
+      await expect(menu, stage).toHaveAttribute('aria-expanded', 'true')
+      await expect(edit, stage).toBeFocused()
     }
   })
 })
@@ -426,11 +444,12 @@ test('F28 a dragged circuit remains attached to the pointer through a heating un
   await page.setViewportSize({ width: 1720, height: 1440 })
   // Keep the grid card present while the initial status readings and discovery arrive.
   await fake('values', 'POST', { unit: 'controller', id: 2703, value: 1 })
+  await useHttpReadings(page)
   await duringDiscovery(page, async (start, finish) => {
     const source = card(page, 'circuit:1/1')
     const target = card(page, 'circuit:1/2')
     await expect(target).toBeVisible()
-    const gridStatus = card(page, 'grid').locator('.metric-pair[data-series="controller/2703"] > dd')
+    const gridStatus = card(page, 'grid').locator('.metric-pair[data-series="controller/2703"] > .metric-value')
     await expect(gridStatus).toHaveText('Normalbetrieb')
     await expect(card(page, 'chart:timeline')).toBeVisible()
     const original = await order(page)

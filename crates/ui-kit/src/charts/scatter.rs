@@ -18,8 +18,16 @@ struct ScatterData {
     x_unit: String,
     x_categories: Vec<(f64, String)>,
     series: Vec<ScatterSeries>,
-    references: Vec<(String, f64)>,
-    legacy: bool,
+    references: Vec<ReferenceLine>,
+    editable_y: bool,
+    x_label_key: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReferenceLine {
+    pub label: String,
+    pub value: f64,
+    pub label_key: Option<String>,
 }
 
 /// Scatter series share their horizontal scale. Vertical series with compatible
@@ -30,19 +38,21 @@ pub fn Scatter(
     x_unit: String,
     #[prop(optional)] y_unit: String,
     #[prop(optional)] points: Vec<(f64, f64, f64)>,
-    #[prop(optional)] references: Vec<(String, f64)>,
+    #[prop(optional)] references: Vec<ReferenceLine>,
     #[prop(optional)] unit: String,
     #[prop(optional)] chart: Option<String>,
     #[prop(optional)] series: Vec<ScatterSeries>,
     #[prop(optional)] x_value_unit: Option<String>,
     #[prop(optional)] x_categories: Vec<(f64, String)>,
+    #[prop(optional)] x_label_key: Option<String>,
+    #[prop(optional)] y_label_key: Option<String>,
 ) -> impl IntoView {
     let key = chart.unwrap_or_else(|| format!("scatter:{title}"));
     let mut series = series;
-    let legacy = series.is_empty();
-    if legacy {
+    let editable_y = !series.is_empty() || y_label_key.is_some();
+    if series.is_empty() {
         series.push(ScatterSeries {
-            key: key.clone(), label: y_unit, unit: unit.clone(), slot: 1, points, categories: Vec::new(),
+            key: y_label_key.unwrap_or_else(|| key.clone()), label: y_unit, unit: unit.clone(), slot: 1, points, categories: Vec::new(),
         });
     }
     for line in &mut series {
@@ -57,7 +67,7 @@ pub fn Scatter(
         let key = key.clone();
         Memo::new(move |_| layout().references.contains(&key))
     };
-    let data = ScatterData { x_label: x_unit, x_unit: x_value_unit.unwrap_or(unit), x_categories, series, references, legacy };
+    let data = ScatterData { x_label: x_unit, x_unit: x_value_unit.unwrap_or(unit), x_categories, series, references, editable_y, x_label_key };
     responsive_chart(move |w| scatter_drawing(&title, &key, &data, all_references.get(), selection, w))
 }
 
@@ -92,7 +102,7 @@ fn scatter_ticks(values: impl Iterator<Item = f64>, categories: &Categories, des
     (low, high, ticks.into_iter().map(|value| (value, number(value, decimals))).collect())
 }
 
-type ReferenceLines = Vec<(String, f64)>;
+type ReferenceLines = Vec<ReferenceLine>;
 
 fn reference_lines(data: &ScatterData, show_all: bool) -> (ReferenceLines, ReferenceLines, ReferenceLines) {
     let (mut inside, mut above, mut below) = (Vec::new(), Vec::new(), Vec::new());
@@ -100,26 +110,28 @@ fn reference_lines(data: &ScatterData, show_all: bool) -> (ReferenceLines, Refer
     if data.series.len() == 1 && first.categories.is_empty() {
         let (low, high) = first.points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.2), b.max(p.2)));
         let reach = (high - low).abs().max(1.0) * REFERENCE_REACH;
-        for (label, value) in data.references.iter().filter(|(_, value)| value.is_finite()) {
-            let reference = (label.clone(), *value);
-            if show_all || (*value >= low - reach && *value <= high + reach) { inside.push(reference); }
-            else if *value > high { above.push(reference); }
-            else { below.push(reference); }
+        for reference in data.references.iter().filter(|reference| reference.value.is_finite()) {
+            if show_all || (reference.value >= low - reach && reference.value <= high + reach) { inside.push(reference.clone()); }
+            else if reference.value > high { above.push(reference.clone()); }
+            else { below.push(reference.clone()); }
         }
-        above.sort_by(|a, b| b.1.total_cmp(&a.1));
-        below.sort_by(|a, b| b.1.total_cmp(&a.1));
+        above.sort_by(|a, b| b.value.total_cmp(&a.value));
+        below.sort_by(|a, b| b.value.total_cmp(&a.value));
     }
     (inside, above, below)
 }
 
-fn reference_options(key: &str, unit: &str, above: &[(String, f64)], below: &[(String, f64)]) -> AnyView {
-    let list = |items: &[(String, f64)]| items.iter().map(|(label, value)| format!("{label} {}", with_unit(*value, unit))).collect::<Vec<_>>().join(" · ");
+fn reference_options(key: &str, unit: &str, above: &[ReferenceLine], below: &[ReferenceLine]) -> AnyView {
+    let list = |items: &[ReferenceLine]| items.iter().enumerate().map(|(index, reference)| view! {
+        {(index != 0).then_some(" · ")}
+        {editable_chart_label(&reference.label, reference.label_key.as_deref())}" "{with_unit(reference.value, unit)}
+    }).collect_view();
     let key = key.to_owned();
     view! {
         {(!above.is_empty() || !below.is_empty()).then(|| view! {
             <p class="facts" data-facts="outside">
-                {(!above.is_empty()).then(|| view! { <span><strong>{t("ui.chart.above")}</strong>" "{abbreviated(&list(above))}</span> })}
-                {(!below.is_empty()).then(|| view! { <span><strong>{t("ui.chart.below")}</strong>" "{abbreviated(&list(below))}</span> })}
+                {(!above.is_empty()).then(|| view! { <span><strong>{t("ui.chart.above")}</strong>" "{list(above)}</span> })}
+                {(!below.is_empty()).then(|| view! { <span><strong>{t("ui.chart.below")}</strong>" "{list(below)}</span> })}
                 " "
                 <button type="button" class="link" on:click=move |_| {
                     let key = key.clone();
@@ -173,8 +185,20 @@ fn panel_groups(data: &ScatterData) -> Vec<Vec<usize>> {
     groups
 }
 
-fn display_width(lines: &[&str]) -> f64 {
-    lines.iter().map(|line| text_width(line.trim_end(), false)).fold(0.0, f64::max)
+struct VerticalAxis {
+    low: f64,
+    high: f64,
+    ticks: Vec<(f64, String)>,
+}
+
+impl VerticalAxis {
+    fn new(data: &ScatterData, group: &[usize], references: &[ReferenceLine]) -> Self {
+        let categories = &data.series[group[0]].categories;
+        let values = group.iter().flat_map(|index| data.series[*index].points.iter().map(|p| p.2))
+            .chain(references.iter().map(|reference| reference.value));
+        let (low, high, ticks) = scatter_ticks(values, categories, 5.0);
+        Self { low, high, ticks }
+    }
 }
 
 struct HorizontalAxis {
@@ -183,39 +207,39 @@ struct HorizontalAxis {
 }
 
 impl HorizontalAxis {
-    fn new(data: &ScatterData, w: f64) -> Self {
-        let widest = data.series.iter().flat_map(|line| &line.categories)
+    fn new(data: &ScatterData, vertical_axes: &[VerticalAxis], w: f64) -> Self {
+        let widest = vertical_axes.iter().flat_map(|axis| &axis.ticks)
             .map(|(_, label)| text_width(label, false)).fold(0.0, f64::max);
         let left = ML.max((widest + 12.0).min(w * 0.4));
         let values = data.series.iter().flat_map(|line| line.points.iter().map(|point| point.1));
         let (x0, x1, ticks) = scatter_ticks(values, &data.x_categories, most_ticks(w - left - MR));
-        let scale = Scale { left, bottom: MB_SCATTER, ..Scale::new(w, x0, x1, 0.0, 1.0) };
+        let scale = Scale { left, ..Scale::new(w, x0, x1, 0.0, 1.0) };
         Self { scale, ticks }
     }
 
     /// Keep the first and last labels where room permits. The tick marks still show
     /// every category when some of the names would overlap on a narrow chart.
     fn labels(&self) -> Vec<(f64, Vec<&str>)> {
-        let w = self.scale.w;
+        let width = self.scale.plot_right() - self.scale.left - 4.0;
         let items: Vec<_> = self.ticks.iter().map(|(coordinate, label)| {
-            let lines = axis_name_lines(label, w - 2.0 * AXIS_NAME_MARGIN);
-            let half = display_width(&lines) / 2.0;
-            (centered_tick(self.scale.x(*coordinate), half, w), half, lines)
+            let lines = axis_name_lines(label, width);
+            let x = self.scale.x(*coordinate);
+            (x, horizontal_tick_position(&lines, x, self.scale), lines)
         }).collect();
         let Some(last) = items.last() else { return Vec::new(); };
         // Tick labels use tabular figures. Reserve space for their wider glyphs as well.
         let gap = 6.0;
-        let limit = last.0 - last.1 - gap;
-        if items.len() > 1 && items[0].0 + items[0].1 > limit {
+        let limit = last.1.left - gap;
+        if items.len() > 1 && items[0].1.right > limit {
             let middle = &items[items.len() / 2];
             return vec![(middle.0, middle.2.clone())];
         }
         let mut left = f64::NEG_INFINITY;
         let mut labels = Vec::new();
-        for (x, half, lines) in &items[..items.len() - 1] {
-            if x - half >= left && x + half <= limit {
+        for (x, position, lines) in &items[..items.len() - 1] {
+            if position.left >= left && position.right <= limit {
                 labels.push((*x, lines.clone()));
-                left = x + half + gap;
+                left = position.right + gap;
             }
         }
         labels.push((last.0, last.2.clone()));
@@ -223,26 +247,24 @@ impl HorizontalAxis {
     }
 }
 
-fn tick_lines(lines: Vec<&str>, x: f64, y: f64, anchor: &'static str) -> AnyView {
-    view! { <text class="tick" x=at(x) y=at(y) text-anchor=anchor>
-        {lines.into_iter().enumerate().map(|(index, text)| {
-            let text = text.to_owned();
-            view! { <tspan x=at(x) y=at(y + index as f64 * AXIS_TEXT_ROW)>{text}</tspan> }
-        }).collect_view()}
-    </text> }.into_any()
-}
-
 fn scatter_table(data: &ScatterData) -> AnyView {
     let mut times: Vec<_> = data.series.iter().flat_map(|line| line.points.iter().map(|p| (p.0, p.1))).collect();
     times.sort_by(|a, b| b.0.total_cmp(&a.0));
     times.dedup_by(|a, b| a.0 == b.0);
     let cell = |value, categories: &Categories| category(value, categories).map(str::to_owned).unwrap_or_else(|| number(value, 1));
+    let column = |label: &str, key: Option<&str>, unit: &str| {
+        let suffix = if unit.is_empty() { String::new() } else { format!(" ({unit})") };
+        table_chart_label(label, key, &suffix)
+    };
     view! {
         <div class="scroll">
             <table>
                 <thead><tr>
-                    <th scope="col">{abbreviated(&axis_title(&data.x_label, &data.x_unit))}</th>
-                    {data.series.iter().map(|line| view! { <th scope="col">{abbreviated(&axis_title(&line.label, &line.unit))}</th> }).collect_view()}
+                    <th scope="col">{column(&data.x_label, data.x_label_key.as_deref(), &data.x_unit)}</th>
+                    {data.series.iter().map(|line| {
+                        let key = data.editable_y.then_some(line.key.as_str());
+                        view! { <th scope="col">{column(&line.label, key, &line.unit)}</th> }
+                    }).collect_view()}
                 </tr></thead>
                 <tbody>{times.into_iter().take(MAX_ROWS).map(|(time, x)| view! {
                     <tr>
@@ -271,7 +293,9 @@ fn scatter_drawing(title: &str, key: &str, data: &ScatterData, show_all: bool, s
         }.into_any();
     }
     let groups = panel_groups(data);
-    let x_axis = HorizontalAxis::new(data, w);
+    let (inside, above, below) = reference_lines(data, show_all);
+    let vertical_axes: Vec<_> = groups.iter().map(|group| VerticalAxis::new(data, group, &inside)).collect();
+    let x_axis = HorizontalAxis::new(data, &vertical_axes, w);
     let scale = x_axis.scale;
     let samples = StoredValue::new(points_for_drawing(data, selection.get_untracked()));
     let last = samples.with_value(|points| points.len() - 1);
@@ -306,22 +330,17 @@ fn scatter_drawing(title: &str, key: &str, data: &ScatterData, show_all: bool, s
         chart_readout(date_time(point.time), entries(point), scale.x(x) / w)
     });
 
-    let (inside, above, below) = reference_lines(data, show_all);
     let x_title = axis_title(&data.x_label, &data.x_unit);
-    let x_lines = axis_name_lines(&x_title, w - 2.0 * AXIS_NAME_MARGIN);
-    let x_center = centered_tick((scale.left + scale.plot_right()) / 2.0, display_width(&x_lines) / 2.0, w);
+    let x_center = (scale.left + scale.plot_right()) / 2.0;
     let x_ticks = x_axis.labels();
     let x_tick_rows = x_ticks.iter().map(|(_, lines)| lines.len()).max().unwrap_or(1);
     let mut y = 0.0;
     let mut panels = Vec::new();
-    for group in &groups {
-        let (panel, end) = scatter_panel(data, group, scale, y, samples, selection, sample, &inside);
+    for (group, axis) in groups.iter().zip(&vertical_axes) {
+        let (panel, end) = scatter_panel(data, group, axis, scale, y, samples, selection, sample, &inside);
         panels.push(panel);
         y = end;
     }
-    let bottom_ticks = y + SCATTER_X_TICK_OFFSET;
-    let x_name_y = bottom_ticks + AXIS_TEXT_ROW * x_tick_rows as f64;
-    let h = x_name_y + AXIS_NAME_BOTTOM + x_lines.len().saturating_sub(1) as f64 * AXIS_TEXT_ROW;
     let options = reference_options(key, &data.series[0].unit, &above, &below);
     let table = scatter_table(data);
     view! {
@@ -332,28 +351,28 @@ fn scatter_drawing(title: &str, key: &str, data: &ScatterData, show_all: bool, s
                 data-inspected-series=move || active().map(|_| legend_series.with_value(|lines| lines[sample().line].0.clone()))
                 aria-label=title.to_owned() aria-valuemin="1" aria-valuemax=(last + 1).to_string() aria-valuenow=move || (active().unwrap_or(last) + 1).to_string()
                 aria-valuetext=spoken on:keydown=inspect on:blur=move |_| selection.set(None)>
-                <svg class="plot scatter-plot" on:pointerleave=move |event: web_sys::PointerEvent| {
-                    if event.pointer_type() == "mouse" { selection.set(None); }
-                } on:pointercancel=move |_| selection.set(None) font-size="14" viewBox=format!("0 0 {w} {h}") role="img"
-                    data-drawing=drawing_kind(w) aria-label=title.to_owned()>
+                <CartesianPlot title=title.to_owned() width=w scatter=true clear=Callback::new(move |()| selection.set(None))
+                    horizontal={HorizontalCaption { name: x_title, plot_bottom: y, tick_rows: x_tick_rows, center: x_center }}
+                    content={view! {
                     {panels}
                     {(!data.x_categories.is_empty()).then(|| x_axis.ticks.iter().map(|(value, _)| {
                         let x = at(scale.x(*value));
                         view! { <line class="axis" x1=x.clone() x2=x y1=at(y) y2=at(y + 5.0) /> }
                     }).collect_view())}
-                    {x_ticks.into_iter().map(|(x, lines)| tick_lines(lines, x, bottom_ticks, "middle")).collect_view()}
-                    {axis_name(x_lines, x_center, x_name_y, "middle")}
-                </svg>
+                    {x_ticks.into_iter().map(|(x, lines)| {
+                        horizontal_tick(lines.into_iter().map(str::to_owned).collect(), x, y, scale)
+                    }).collect_view()}
+                }.into_any()} />
                 {readout}
             </div>
             <ul class="chart-ends">
-                {data.series.iter().filter(|_| !data.legacy).filter_map(|line| line.points.last().map(|p| view! {
+                {data.series.iter().filter_map(|line| line.points.last().map(|p| view! {
                     <li data-series=line.key.clone()><SeriesKey colour=line.slot dashed=false point=true />
-                        <span>{abbreviated(&line.label)}</span><span class="series-value">{reading(p.2, &line.unit, &line.categories)}</span>
+                        <span>{editable_chart_label(&line.label, data.editable_y.then_some(line.key.as_str()))}</span><span class="series-value">{reading(p.2, &line.unit, &line.categories)}</span>
                     </li>
                 })).collect_view()}
-                {inside.iter().map(|(name, value)| view! {
-                    <li><SeriesKey colour=0 dashed=true /><span>{abbreviated(name)}</span><span class="series-value">{with_unit(*value, &data.series[0].unit)}</span></li>
+                {inside.iter().map(|reference| view! {
+                    <li><SeriesKey colour=0 dashed=true /><span>{editable_chart_label(&reference.label, reference.label_key.as_deref())}</span><span class="series-value">{with_unit(reference.value, &data.series[0].unit)}</span></li>
                 }).collect_view()}
             </ul>
             {menu.panel(options, Some(table))}
@@ -363,24 +382,24 @@ fn scatter_drawing(title: &str, key: &str, data: &ScatterData, show_all: bool, s
 
 #[allow(clippy::too_many_arguments)]
 fn scatter_panel(
-    data: &ScatterData, group: &[usize], horizontal: Scale, top: f64, samples: StoredValue<Vec<ScatterPoint>>,
-    selection: RwSignal<Option<(usize, f64)>>, sample: impl Fn() -> ScatterPoint + Copy + Send + 'static, references: &[(String, f64)],
+    data: &ScatterData, group: &[usize], axis: &VerticalAxis, horizontal: Scale, top: f64, samples: StoredValue<Vec<ScatterPoint>>,
+    selection: RwSignal<Option<(usize, f64)>>, sample: impl Fn() -> ScatterPoint + Copy + Send + 'static, references: &[ReferenceLine],
 ) -> (AnyView, f64) {
     let first = &data.series[group[0]];
     let categories = &first.categories;
     let label = group.iter().map(|index| data.series[*index].label.as_str()).collect::<Vec<_>>().join(" · ");
     let title = axis_title(&label, &first.unit);
-    let y_lines = axis_name_lines(&title, horizontal.w - 2.0 * AXIS_NAME_MARGIN);
-    let name_x = horizontal.left.min(horizontal.w - display_width(&y_lines) - AXIS_NAME_MARGIN);
-    let above = y_lines.len().saturating_sub(1) as f64 * AXIS_TEXT_ROW;
-    let values = group.iter().flat_map(|index| data.series[*index].points.iter().map(|p| p.2)).chain(references.iter().map(|p| p.1));
-    let (y0, y1, ticks) = scatter_ticks(values, categories, 5.0);
     let tick_width = horizontal.left - 8.0;
-    let max_lines = ticks.iter().map(|(_, label)| axis_name_lines(label, tick_width).len()).max().unwrap_or(1);
-    let label_rows = if categories.is_empty() { 0.0 } else { max_lines as f64 * categories.len() as f64 * AXIS_TEXT_ROW };
-    let plot_height = (H - MB_SCATTER - MT).max(label_rows);
-    let scale = Scale { y0, y1, h: MT + plot_height + MB_SCATTER, ..horizontal };
-    let base = top + above;
+    let ticks: Vec<_> = axis.ticks.iter().map(|(value, label)| {
+        (*value, axis_name_lines(label, tick_width).into_iter().map(str::to_owned).collect::<Vec<_>>())
+    }).collect();
+    let max_lines = ticks.iter().map(|(_, lines)| lines.len()).max().unwrap_or(1);
+    let intervals = if categories.is_empty() { ticks.len().saturating_sub(1) } else { ticks.len() };
+    let plot_height = PLOT_HEIGHT.max((max_lines * intervals) as f64 * AXIS_TEXT_ROW);
+    // Wrapped tick labels extend on both sides of their usual baseline.
+    let tick_inset = max_lines.saturating_sub(1) as f64 * AXIS_TEXT_ROW / 2.0;
+    let scale = Scale { y0: axis.low, y1: axis.high, h: MT + plot_height + MB, ..horizontal };
+    let base = top + tick_inset;
     let left = scale.left;
     let right = scale.plot_right();
     let bottom = MT + plot_height;
@@ -408,28 +427,33 @@ fn scatter_panel(
         Some(view! { <circle class="scatter-selection" cx=at(x) cy=at(y) r="7" /> })
     };
     let panel = view! {
-        {axis_name(y_lines, name_x, top + MT + SCATTER_Y_TICK_OFFSET - AXIS_TEXT_ROW, "start")}
         <g class="scatter-panel" transform=translate>
-            <rect class="plot-ground" x=at(left) y=at(MT) width=at(right - left) height=at(plot_height) />
-            <g class="gridlines">
-                {ticks.iter().map(|(value, label)| {
-                    let y = scale.y(*value);
-                    let lines = axis_name_lines(label, tick_width);
-                    let offset = lines.len().saturating_sub(1) as f64 * AXIS_TEXT_ROW / 2.0;
-                    view! {
-                        <line x1=at(left) x2=at(right) y1=at(y) y2=at(y) />
-                        {tick_lines(lines, left - 6.0, y + SCATTER_Y_TICK_OFFSET - offset, "end")}
-                    }
-                }).collect_view()}
-                <line class="axis" x1=at(left) x2=at(right) y1=at(bottom) y2=at(bottom) />
-            </g>
-            {references.iter().map(|(_, value)| {
-                let y = scale.y(*value);
+            <CartesianGrid scale=scale ticks=ticks caption=title named=true inset=tick_inset />
+            {cartesian_baseline(scale, false)}
+            {references.iter().map(|reference| {
+                let y = scale.y(reference.value);
                 view! { <line class="series ref dashed" x1=at(left) x2=at(right) y1=at(y) y2=at(y) /> }
             }).collect_view()}
             {points}
             {mark}
         </g>
     }.into_any();
-    (panel, base + bottom)
+    (panel, base + bottom + tick_inset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HorizontalAxis, Scale, horizontal_tick_position};
+
+    #[test]
+    fn category_labels_use_the_rendered_space_at_the_plot_edges() {
+        let scale = Scale::new(300.0, -0.5, 3.5, 0.0, 1.0);
+        let ticks = ["Heating now", "On", "Off", "Ready"].into_iter().enumerate()
+            .map(|(i, label)| (i as f64, label.to_owned())).collect();
+        let axis = HorizontalAxis { scale, ticks };
+        let labels = axis.labels();
+        assert_eq!(labels.iter().map(|(_, text)| text.join(" ")).collect::<Vec<_>>(), ["Heating now", "Off", "Ready"]);
+        let bounds: Vec<_> = labels.iter().map(|(x, lines)| horizontal_tick_position(lines, *x, scale)).collect();
+        assert!(bounds.windows(2).all(|pair| pair[0].right < pair[1].left));
+    }
 }

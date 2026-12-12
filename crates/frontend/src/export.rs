@@ -6,6 +6,7 @@ use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde::Deserialize;
+use ui_kit::board::{CardTitle, CardTitleLevel};
 use wasm_bindgen::{JsCast, JsValue};
 
 const JOBS: &str = "/api/export/jobs";
@@ -307,7 +308,7 @@ pub fn ExportPanel(database: Signal<Option<bool>>) -> impl IntoView {
     });
     view! {
         <section class="export" aria-labelledby="export-title">
-            <h2 id="export-title">{move || t("system.export.title")}</h2>
+            <CardTitle level=CardTitleLevel::Section id="export-title">{move || t("system.export.title")}</CardTitle>
             <div class="export-form">
                 <div class="export-choices">
                     <fieldset class="choices" aria-labelledby="export-title" disabled=move || monitor.busy.get()>

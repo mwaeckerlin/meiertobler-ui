@@ -1598,14 +1598,10 @@ pub async fn sample(state: &AppState, credentials: &Credentials, serial: u64, se
                 let reading = interpret(dp, &raw);
                 if matches!(reading, catalogue::Reading::Invalid { .. }) {
                     state.monitor.invalid_answer();
-                } else if state.store.is_some() {
-                    let shown = match &reading {
-                        catalogue::Reading::Missing { .. } => catalogue::Reading::Missing { raw: serde_json::Value::Null },
-                        reading => reading.clone(),
-                    };
-                    live.insert(s.key(), shown);
                 }
-                Observation::of(&reading)
+                let observation = Observation::of(&reading);
+                if state.store.is_some() { live.insert(s.key(), reading); }
+                observation
             }
             Err(error @ (DeviceError::Unauthorized | DeviceError::Unreachable { .. } | DeviceError::Trust { .. } | DeviceError::Timeout { .. })) => {
                 state.monitor.round_failed(&error);

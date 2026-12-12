@@ -185,7 +185,7 @@ async function clickWhileLoading (page: Page, scenario: 'healthy' | 'fault' | 'c
     expect(await file.failure()).toBeNull()
     expect(JSON.parse(readFileSync(await file.path(), 'utf8')).header.selection.areas).toEqual(['log'])
     expect(starts).toBe(1)
-    await expect(page.locator('section.system > h1 + section.export')).toHaveCount(1)
+    await expect(page.locator('section.system > h1 + .system-tools section.export')).toHaveCount(1)
   } finally {
     release()
     if (pointerDown) await page.mouse.up()
@@ -217,13 +217,13 @@ test('F34 System spaces its export and equipment panels by the same gutter as th
         left,
         right: left + main.clientWidth,
         title: bounds(':scope > h1'),
-        exportBox: bounds(':scope > .export'),
+        exportBox: bounds('.export'),
         exportTitle: bounds('#export-title'),
         exportChoices: bounds('.export-choices'),
-        facts: bounds(':scope > .system-facts'),
-        units: bounds(':scope > .system-units'),
-        models: bounds(':scope > .system-models'),
-        catalogue: bounds(':scope > .system-catalogue'),
+        facts: bounds('.system-facts'),
+        units: bounds(':scope > .system-inventory'),
+        models: bounds('.system-models'),
+        catalogue: bounds('.system-catalogue'),
         equipment: ['[data-document="system.identity"]', '[data-document="system.versions"]', '.recorder'].map(bounds),
         choiceRows: new Set(choices.map(box => Math.round(box.top))).size
       }
@@ -235,21 +235,23 @@ test('F34 System spaces its export and equipment panels by the same gutter as th
     expect(layout.exportTitle.bottom, `${width}px: export title above its choices`).toBeLessThan(layout.exportChoices.top)
     expect(layout.choiceRows, `${width}px: rows of export choices`).toBe(choiceRows)
     for (const [index, panel] of equipment.entries()) {
-      expect(panel.left, `${width}px: device information stays inside its region`).toBeGreaterThanOrEqual(facts.left)
-      expect(panel.right).toBeLessThanOrEqual(facts.right)
+      expect(panel.left, `${width}px: device information stays inside its region`).toBeGreaterThanOrEqual(facts.left - 0.5)
+      expect(panel.right).toBeLessThanOrEqual(facts.right + 0.5)
       const previous = equipment[index - 1]
       if (previous) gaps.push(panel.top === previous.top ? panel.left - previous.right : panel.top - previous.bottom)
     }
     if (sideBySide) {
-      expect(facts.top).toBeCloseTo(exportBox.top)
+      expect(models.top).toBeCloseTo(exportBox.top)
       expect(units.left).toBeCloseTo(exportBox.left)
-      expect(units.right).toBeCloseTo(facts.right)
-      expect(models.left).toBeCloseTo(exportBox.left)
-      expect(catalogue.left).toBeCloseTo(facts.left)
-      expect(catalogue.top).toBeCloseTo(models.top)
-      gaps.push(facts.left - exportBox.right, catalogue.left - models.right, units.top - Math.max(exportBox.bottom, facts.bottom), models.top - units.bottom)
+      expect(units.right).toBeCloseTo(models.right)
+      expect(facts.left).toBeCloseTo(exportBox.left)
+      expect(facts.right).toBeCloseTo(exportBox.right)
+      expect(catalogue.left).toBeCloseTo(models.left)
+      expect(catalogue.right).toBeCloseTo(models.right)
+      gaps.push(models.left - exportBox.right, facts.top - exportBox.bottom,
+        catalogue.top - models.bottom, units.top - Math.max(facts.bottom, catalogue.bottom))
     } else {
-      const panels = [exportBox, facts, units, models, catalogue]
+      const panels = [exportBox, facts, models, catalogue, units]
       for (const [index, panel] of panels.entries()) {
         expect(panel.left, `${width}px: System sections stack in one column`).toBeCloseTo(exportBox.left)
         expect(panel.right).toBeCloseTo(exportBox.right)
@@ -287,14 +289,14 @@ test('F34 the choices of the page System: nothing chosen gives an instruction an
     expect(tile.separated, 'the label is beside the checkbox').toBe(true)
   }
   const placement = await group.evaluate(element => {
-    const form = element.closest('.export-form')!
+    const container = element.closest('.export-choices')!
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
     const top = Array.from(element.querySelectorAll('label')).slice(0, 4).map(label => label.offsetTop)
-    return { widthInRem: form.clientWidth / rem, top }
+    return { widthInRem: container.getBoundingClientRect().width / rem, top }
   })
   if (placement.widthInRem >= 58) {
     expect(new Set(placement.top).size).toBe(1)
-  } else if (placement.widthInRem > 28) {
+  } else if (placement.widthInRem > 24) {
     expect(placement.top[0]).toBe(placement.top[1])
     expect(placement.top[2]).toBeGreaterThan(placement.top[0])
     expect(placement.top[2]).toBe(placement.top[3])

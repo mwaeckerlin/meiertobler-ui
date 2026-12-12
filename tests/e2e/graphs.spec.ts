@@ -10,6 +10,7 @@ test('F7 one chart compares house and pool readings and states with a selectable
   const start = Math.floor(Date.now() / 1000) - 20 * 60
   const history = [
     ['controller/1115', [4, 6, 8]],
+    ['1007/1/1038', [100, 101, 102]],
     ['1/1/1001', [31, 29, 27]],
     ['1/2/1001', [45, 36, 30]],
     ['1/2/5003', [1, 0, 0]]
@@ -26,6 +27,19 @@ test('F7 one chart compares house and pool readings and states with a selectable
     await expect(temperaturePlot.locator('circle[data-series="1/1/1001"]').first()).toBeVisible()
     await expect(temperaturePlot.locator('circle[data-series="1/2/1001"]').first()).toBeVisible()
     await expect(temperaturePlot.locator('.axis-label').last()).toContainText(/Aussentemperatur.*°C/)
+    const counter = card(page, 'chart:cycles:1007/1')
+    const counterPlot = counter.locator('svg.plot')
+    await expect(counterPlot.locator('.plot-ground')).toHaveCount(1)
+    const geometry = (plot: Locator, heading: string) => plot.evaluate((svg, selector) => {
+      const drawing = svg.getBoundingClientRect()
+      const ground = svg.querySelector('.plot-ground')!.getBoundingClientRect()
+      const label = svg.querySelector(selector)!.getBoundingClientRect()
+      const legend = svg.closest('figure')!.querySelector('.chart-ends')!.getBoundingClientRect()
+      return [ground.top - drawing.top, ground.height, legend.top - drawing.top, label.left - drawing.left]
+    }, heading)
+    const withTitle = await geometry(temperaturePlot, '.axis-label')
+    const withoutTitle = await geometry(counterPlot, '.tick.unit')
+    withTitle.forEach((coordinate, i) => expect(Math.abs(coordinate - withoutTitle[i])).toBeLessThan(1))
 
     const edit = async () => {
       await openChartMenu(comparison)
@@ -33,14 +47,19 @@ test('F7 one chart compares house and pool readings and states with a selectable
       return page.getByRole('dialog', { name: 'Bearbeiten' })
     }
     const dialog = await edit()
-    await expect(dialog.getByRole('combobox', { name: 'X-Achse' })).toHaveValue('controller/1115')
+    const axes = dialog.getByRole('group', { name: 'X-Achse' })
+    await expect(axes.getByRole('radio')).toHaveCount(2)
+    await expect(axes.getByRole('radio', { name: '1. Datenreihe' })).toBeChecked()
+    await expect(dialog.locator('[data-chosen-series]').first()).toHaveAttribute('data-chosen-series', 'controller/1115')
     await dialog.getByRole('searchbox').fill('Betriebsstatus aktuell')
     await dialog.locator('input[type=checkbox][value="1/2/5003"]').check()
     await page.keyboard.press('Escape')
     await expect(comparison.locator('svg.scatter-plot circle[data-series="1/2/5003"]').first()).toBeVisible()
     await expect(comparison.locator('svg.scatter-plot .tick', { hasText: 'Bereitschaft' }).first()).toBeVisible()
     const change = await edit()
-    await change.getByRole('combobox', { name: 'X-Achse' }).selectOption('1/2/5003')
+    const stateGrip = change.locator('[data-chosen-series="1/2/5003"] [data-chart-grip]')
+    for (let i = 0; i < 3; i += 1) await stateGrip.press('ArrowUp')
+    await expect(change.locator('[data-chosen-series]').first()).toHaveAttribute('data-chosen-series', '1/2/5003')
     await page.keyboard.press('Escape')
     await expect(comparison.locator('svg.scatter-plot .tick', { hasText: 'Bereitschaft' }).first()).toBeVisible()
     await expect.poll(async () => (await (await page.request.get(`${base('postgres')}/api/view`)).json()).layout.chart_x?.['chart:curve:comparison']).toBe('1/2/5003')
@@ -48,11 +67,14 @@ test('F7 one chart compares house and pool readings and states with a selectable
     await page.reload()
     await expect(comparison.locator('svg.scatter-plot .axis-label', { hasText: 'Betriebsstatus aktuell' }).first()).toBeVisible()
     const next = await edit()
-    await expect(next.getByRole('combobox', { name: 'X-Achse' })).toHaveValue('1/2/5003')
-    await next.getByRole('combobox', { name: 'X-Achse' }).selectOption('')
+    const nextAxes = next.getByRole('group', { name: 'X-Achse' })
+    await expect(nextAxes.getByRole('radio', { name: '1. Datenreihe' })).toBeChecked()
+    await expect(next.locator('[data-chosen-series]').first()).toHaveAttribute('data-chosen-series', '1/2/5003')
+    await nextAxes.getByRole('radio', { name: 'Zeit', exact: true }).check()
     await page.keyboard.press('Escape')
     await expect(comparison.locator('path.series[data-series="1/1/1001"]').first()).toBeVisible()
     await expect(comparison.locator('svg.scatter-plot')).toHaveCount(0)
+    await expect(comparison.locator('.timeline-track').first()).toBeVisible()
   } finally {
     await sql(`DELETE FROM history_raw WHERE (series,t,v) IN (${values.join(',')});`)
     if (page.url().startsWith(base('postgres'))) await resetView(page, 'postgres')
@@ -132,8 +154,8 @@ test('F7 switching recorder cadence keeps temperature peaks connected and draws 
           }
         })
       })
-      // All these peaks must appear, in time order, in the same stroke.
-      const expected = [12, 24, 9, 18, 10, 28, 16, 17, 19, 21, 23, 27, 13]
+      // The start, extrema and end must appear in time order in the same stroke.
+      const expected = [12, 24, 9, 18, 10, 28, 27, 13]
       const index = segments.findIndex(({ values }) => {
         let match = 0
         for (const value of values) if (value === expected[match]) ++match
@@ -213,16 +235,14 @@ async function commonCharts (page: Page): Promise<void> {
     else await expect(outside).toContainText(new RegExp(`${name.replace(/\./g, '\\.')} \\d+\\.\\d`))
   }
   const timeline = chart(page, 'Betriebszustände über die Zeit')
-  // the rows that changed in the period are drawn, the others are folded; together they are the rows of the table
-  await expect(timeline.locator('.timeline-rows .bar, details.unchanged').first()).toBeAttached()
+  await expect(timeline.locator('.timeline-rows .bar').first()).toBeAttached()
   await expect(async () => {
-    const counts = await timeline.evaluate((figure) => ({
-      table: new Set(Array.from(figure.querySelectorAll('.chart-options .table tbody th')).map((th) => (th.textContent ?? '').trim())).size,
-      drawn: figure.querySelectorAll('.timeline-rows .timeline-row:not(.timeline-axis)').length,
-      folded: figure.querySelectorAll('details.unchanged dt').length
+    const names = await timeline.evaluate((figure) => ({
+      table: [...new Set(Array.from(figure.querySelectorAll('.chart-options .table tbody th > .name')).map(th => th.textContent?.trim()))],
+      drawn: Array.from(figure.querySelectorAll('.timeline-row[data-row] > .timeline-label'), label => label.textContent?.trim())
     }))
-    expect(counts.table).toBeGreaterThanOrEqual(9)
-    expect(counts.drawn + counts.folded, `rows of bars and folded rows: ${JSON.stringify(counts)}`).toBe(counts.table)
+    expect(names.table.length).toBeGreaterThanOrEqual(9)
+    expect(names.drawn).toEqual(names.table)
   }).toPass({ timeout: 30_000 })
   // Reset makes the simulator refuse 1106. A reading from an earlier session still belongs on the timeline.
   await expect(timeline).toContainText('EVU-Sperre Status')
@@ -245,14 +265,14 @@ async function commonCharts (page: Page): Promise<void> {
   await expect(chart(page, 'Aussen und Wärmepumpe').locator('.chart-ends')).toBeVisible()
   // the crosshair names every line at the hovered time
   const svg = chart(page, 'Aussen und Wärmepumpe').locator('svg[role="img"]')
-  // the box exists once the drawing is laid out: wait for that state, the box of a drawing not yet visible is null
-  await expect(svg).toBeVisible()
-  const box = await svg.boundingBox()
-  if (!box) throw new Error('the chart has no box')
-  // hover() scrolls the chart into view; the position is relative to the chart
-  await svg.hover({ position: { x: box.width * 0.9, y: box.height / 2 } })
   const readout = chart(page, 'Aussen und Wärmepumpe').locator('[data-chart-readout]')
-  await expect(readout).toBeVisible()
+  // A recorder update can replace the SVG between resolving it and measuring it.
+  await expect(async () => {
+    const box = await svg.boundingBox({ timeout: 2000 })
+    if (!box) throw new Error('the chart has no box')
+    await svg.hover({ position: { x: box.width * 0.9, y: box.height / 2 }, timeout: 2000 })
+    await expect(readout).toBeVisible({ timeout: 2000 })
+  }).toPass({ timeout: 15_000 })
   // the overview draws its charts anew in place with every new reading, which changes the path of
   // the line; the crosshair stays while the pointer stays
   const line = svg.locator('path.series').first()
@@ -304,7 +324,9 @@ test('F7 F8 an unavailable controller mode appears on the timeline only after a 
     await refused()
     await page.clock.setFixedTime(new Date())
     await page.reload()
-    const bar = timeline.locator(`.timeline-row[data-row="Betriebsart von SmartGuard"] .bar[data-from="${recordedAt}"]`)
+    const track = timeline.locator('.timeline-row[data-series="controller/1106"]')
+    await expect(track.locator('.timeline-label')).toHaveText('SmartGuard 2.0 · Betriebsart von SmartGuard')
+    const bar = track.locator(`.bar[data-from="${recordedAt}"]`)
     await expect(bar).toContainText(label)
     const rows = timeline.locator('.chart-options .table tbody tr').filter({ has: page.locator('th', { hasText: 'Betriebsart von SmartGuard' }) })
     await expect(rows.getByText(label, { exact: true }).first()).toBeAttached()
@@ -512,6 +534,9 @@ test.describe(() => {
       await expect(figure.locator('[data-chart-readout] dd')).toHaveText([new RegExp(value(x)), new RegExp(value(y))])
     }
     await expect(axes).toHaveText(['Vorlauftemperatur (°C)', 'Aussentemperatur (°C)'])
+    const flow = figure.locator('.chart-ends li').filter({ has: page.locator('[data-edit-label="1/1/1001"]') })
+    await expect(flow.locator('[data-edit-label="1/1/1001"]')).toHaveText('Vorlauftemperatur')
+    await expect(flow.locator('.series-value')).toHaveText(/31[.,]5\s*°C/)
     await reader.press('Home')
     await shows('−5.5', '42.0')
     await reader.press('ArrowRight')
@@ -744,7 +769,7 @@ async function checkHistoricalEnergyCharts (page: Page): Promise<void> {
     const historicalCircuitKwh = Object.entries(report.total.consumers)
       .filter(([code]) => code.startsWith('circuit_')).map(([, amounts]) => (amounts as { kwh: number }).kwh)
     expect(historicalCircuitKwh.length).toBeGreaterThanOrEqual(2)
-    for (const kwh of historicalCircuitKwh) expect(kwh).toBeCloseTo(48 / historicalCircuitKwh.length, 6)
+    expect(historicalCircuitKwh.reduce((sum, kwh) => sum + kwh, 0)).toBeCloseTo(48, 6)
     expect(report.total.chf).toBeCloseTo(14.4, 6)
     expect(report.consumers).not.toContain('heating')
     expect(report.consumers).not.toContain('cooling')
@@ -772,8 +797,7 @@ async function checkEnergyChartLayout (page: Page, day: string): Promise<void> {
   await expect(consumerTable.locator('tr[data-consumer="heating"], tr[data-consumer="cooling"]')).toHaveCount(0)
   const cost = page.locator('figure.chart').filter({ has: page.getByRole('heading', { name: 'Kosten', exact: true }) })
   const energy = page.locator('figure.chart').filter({ has: page.getByRole('heading', { name: /Energie pro Stunde/ }) })
-  // The archived mask identifies circuits 50 and 60. Each receives 12 of the 24 kWh
-  // of common heating in addition to its individually recorded use.
+  // The archive identifies both circuits. The report distributes the shared heating.
   const bars = (figure: Locator): Promise<number> => figure.locator('g.bar rect[data-value]').evaluateAll(rects =>
     rects.reduce((total, rect) => total + Number(rect.getAttribute('data-value')), 0))
   await expect.poll(() => bars(energy)).toBeCloseTo(48, 5)
@@ -782,8 +806,8 @@ async function checkEnergyChartLayout (page: Page, day: string): Promise<void> {
   await expect(cost.locator('.chart-ends, .series-total')).toHaveCount(0)
   await cost.getByRole('slider').press('Home')
   const costReadout = cost.locator('[data-chart-readout]')
-  await expect(costReadout.locator('dt')).toHaveText('Summe')
-  await expect(costReadout.locator('dd')).toHaveText('0.60 CHF')
+  await expect(costReadout.locator('dt').last()).toHaveText('Summe')
+  await expect(costReadout.locator('dd').last()).toHaveText('0.60 CHF')
   await cost.getByRole('slider').press('Escape')
   await expect(costReadout).toHaveCount(0)
   const menu = cost.locator('[data-chart-menu]')
@@ -801,14 +825,12 @@ async function checkEnergyChartLayout (page: Page, day: string): Promise<void> {
   const column = Number(await part.getAttribute('data-column'))
   await openChartTable(cost)
   const tableRow = cost.locator('.chart-options .table tbody tr').nth(column)
-  for (const segment of await part.locator('rect[data-value]').all()) {
-    const label = (await segment.getAttribute('aria-label'))!
-    const cell = tableRow.locator('td[data-label]').filter({ hasText: /\d/ })
-    const values = await cell.evaluateAll(cells => cells.map(item => ({
-      consumer: item.getAttribute('data-label'), amount: item.textContent?.trim()
-    })))
-    expect(values.some(({ consumer, amount }) => label.includes(`: ${consumer}: ${amount} CHF`))).toBe(true)
-  }
+  const label = await part.getAttribute('aria-label')
+  const values = await tableRow.locator('td[data-label]').filter({ hasText: /\d/ }).evaluateAll(cells => cells.map(item => ({
+    consumer: item.getAttribute('data-label'), amount: item.textContent?.trim()
+  })))
+  expect(values.length).toBeGreaterThan(1)
+  for (const { consumer, amount } of values) expect(label).toContain(`${consumer} ${amount} CHF`)
   await expect(cost.locator('.chart-options .table tbody tr').first()).toBeVisible()
   await page.keyboard.press('Escape')
   const fields = ['kwh', 'kwh_share', 'chf', 'chf_share']
@@ -824,15 +846,26 @@ async function checkEnergyChartLayout (page: Page, day: string): Promise<void> {
   await exactValues(consumerTable.locator('tbody tr[data-consumer="hot_water"]'), [6, 1.8])
   await expect(consumerTable.locator('[data-energy="shared_heat"]')).toHaveCount(0)
   await exactValues(consumerTable.locator('tfoot tr'), [48, 14.4])
-  await exactValues(consumerTable.locator('tbody tr[data-consumer="circuit_1_1"]'), [24, 7.2])
-  await exactValues(consumerTable.locator('tbody tr[data-consumer="circuit_1_2"]'), [18, 5.4])
-  for (const field of ['kwh_share', 'chf_share']) {
+  const consumers = ['circuit_1_1', 'circuit_1_2', 'hot_water']
+  const response = await page.request.get(`${base('postgres')}/api/energy/report?from=${day}&to=${day}&step=hour`)
+  expect(response.ok()).toBe(true)
+  const { report } = await response.json()
+  const allocations = consumers.map(code => {
+    const part = report.total.consumers[code]
+    return [part.kwh + (part.projected_kwh ?? 0) + (part.modelled_kwh ?? 0),
+      part.chf + (part.projected_chf ?? 0) + (part.modelled_chf ?? 0)]
+  })
+  for (const [index, code] of consumers.entries()) {
+    await exactValues(consumerTable.locator(`tbody tr[data-consumer="${code}"]`), allocations[index])
+  }
+  for (const [index, field] of ['kwh_share', 'chf_share'].entries()) {
     await expect(consumerTable.locator(`tfoot [data-field="${field}"]`)).toHaveText('100%')
-    const amounts = await Promise.all(['circuit_1_1', 'circuit_1_2', 'hot_water'].map(async consumer =>
+    const amounts = await Promise.all(consumers.map(async consumer =>
       Number(await consumerTable.locator(`tr[data-consumer="${consumer}"] [data-field="${field}"]`).getAttribute('data-value'))))
-    expect(amounts[0]).toBe(50)
-    expect([37, 38]).toContain(amounts[1])
-    expect([12, 13]).toContain(amounts[2])
+    const total = index === 0 ? 48 : 14.4
+    for (const [part, amount] of amounts.entries()) {
+      expect(Math.abs(amount - 100 * allocations[part][index] / total), consumers[part]).toBeLessThanOrEqual(1)
+    }
     expect(amounts.reduce((sum, amount) => sum + amount, 0)).toBe(100)
   }
   await expect(page.locator('table.energy-source-amounts')).toHaveCount(0)

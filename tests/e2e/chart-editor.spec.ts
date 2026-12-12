@@ -13,12 +13,264 @@ async function choose(dialog: Locator, key: string) {
 }
 const selected = (dialog: Locator) => dialog.locator('[data-chosen-series]')
 const order = (dialog: Locator) => selected(dialog).evaluateAll(rows => rows.map(row => row.getAttribute('data-chosen-series')))
-const create = (dialog: Locator) => dialog.getByRole('button', { name: 'Grafik hinzufügen', exact: true })
+const create = (dialog: Locator) => dialog.locator('button[type="submit"]')
 const chartTitle = 'Temperatur und Leistung'
 const ids = ['1/1/1001','1/2/1001','1007/1/1049','1007/1/1050','controller/1115']
 
 test.beforeEach(async ({ page }) => { await reset(); await loggedIn(page, 'postgres'); await add(page).waitFor() })
 test.afterEach(async ({ page }) => { if (page.url().startsWith(base('postgres'))) await resetView(page,'postgres') })
+
+test('F28 a split compressor hour counter keeps the combined value when switching its large display', async ({ page }) => {
+  const root = base('postgres'), unit = '1002/1', key = unit + '/hours', tileKey = 'chart:hours:' + unit
+  await fake('config', 'POST', { unit, config: { enabled: true, label: 'Wärmepumpe' } })
+  await fake('values', 'POST', { unit, id: 1034, value: 17 })
+  await fake('values', 'POST', { unit, id: 1036, value: 2 })
+  // The stack simulates a different pump model by default. Expose the split counter
+  // model in discovery while keeping the simulator's real register reads and profile.
+  await page.route(url => url.pathname === '/api/units', async route => {
+    const response = await route.fetch(), discovery = await response.json()
+    discovery.units = discovery.units.filter((part: { key: string }) => part.key !== unit)
+    discovery.units.push({ key: unit, kind: discovery.units.find((u: {key: string}) => u.key === '1007/1').kind,
+      config: { enabled: true, label: 'Wärmepumpe' }, error: null })
+    await route.fulfill({response, json: discovery})
+  })
+  expect((await page.request.post(root + '/api/view', { headers: { 'x-csrf-token': await csrf(page, root) },
+    data: { level: 'expert', layout: { chosen: true, added: [tileKey], display: { [tileKey]: 'values' } } } })).ok()).toBe(true)
+  await page.reload()
+  const tile = card(page, tileKey), dialog = editor(page)
+  const amount = /2['’\s]?017(?:[.,]0+)?\s*h/
+  await expect(tile.locator(`.reading-feature[data-series="${key}"] .value`)).toHaveText(amount)
+  await openChartMenu(tile)
+  await tile.locator('[data-board-action="configure"]').click()
+  await expect.poll(() => order(dialog)).toEqual([key])
+  const large = dialog.getByRole('checkbox', { name: '1. Wert', exact: true })
+  await expect(large).toBeChecked()
+  await large.uncheck()
+  await page.keyboard.press('Escape')
+  await expect(tile.locator(`.metric-pair[data-series="${key}"] .metric-value`)).toHaveText(amount)
+  await page.reload()
+  await expect(tile.locator('.reading-feature')).toHaveCount(0)
+  await expect(tile.locator(`.metric-pair[data-series="${key}"] .metric-value`)).toHaveText(amount)
+})
+
+test('F22 F28 raw room target, effective target and heat pump efficiency stay distinct when configured', async ({ page }) => {
+  const raw = '1/1/5201', effective = '1/1/effective_heating_target', cop = '1007/1/cop'
+  for (const [unit, id, value] of [['1/1', 5201, 20], ['1/1', 5203, -1], ['1007/1', 1049, 4], ['1007/1', 1050, 12]] as const) {
+    await fake('values', 'POST', { unit, id, value })
+  }
+  await page.route(url => url.pathname === '/api/history', async route => {
+    const reply = await route.fetch()
+    const history = await reply.json()
+    const params = new URL(route.request().url()).searchParams
+    const requested = params.get('series')?.split(',') ?? []
+    const end = Number(params.get('to'))
+    for (const [key, values] of Object.entries({ [raw]: [20, 21], '1/1/5203': [-1, -1.5],
+      '1007/1/1049': [4, 2], '1007/1/1050': [12, 8] })) {
+      if (requested.includes(key)) history.series[key] = values.map((v, i) => ({ t: end - 90 + i * 30, v }))
+    }
+    await route.fulfill({ response: reply, json: history })
+  })
+  await page.reload()
+  await add(page).click()
+  const dialog = editor(page)
+  await dialog.getByRole('radio', { name: 'Aktuelle Messwerte', exact: true }).check()
+  for (const key of [raw, effective, cop]) await choose(dialog, key)
+  await dialog.getByRole('group', { name: 'Grosser Wert' }).getByRole('checkbox', { name: '1. Wert', exact: true }).check()
+  const title = 'Sollwerte und Effizienz'
+  await dialog.getByRole('textbox', { name: 'Titel', exact: true }).fill(title)
+  await create(dialog).click()
+  const custom = page.locator('.slot[data-card^="custom:"]').filter({ has: page.getByRole('heading', { name: title }) })
+  await expect(custom.locator(`.reading-feature[data-series="${raw}"] .value`)).toHaveText(/20\.0\s*°C/)
+  await expect(custom.locator(`.metric-pair[data-series="${effective}"] .metric-value`)).toHaveText(/19\.0\s*°C/)
+  await expect(custom.locator(`.metric-pair[data-series="${cop}"] .metric-value`)).toHaveText(/3\.0\s*×/)
+  await page.reload()
+  await expect(custom.locator(`.metric-pair[data-series="${effective}"] .metric-value`)).toHaveText(/19\.0\s*°C/)
+  await expect(card(page, 'circuit:1/1').locator(`.metric-pair[data-series="${effective}"] .metric-value`)).toHaveText(/19\.0\s*°C/)
+  const configure = async () => {
+    await custom.locator('[data-chart-menu]').click()
+    await custom.locator('[data-board-action="configure"]').click()
+  }
+  await configure()
+  await dialog.getByRole('radio', { name: 'Zeitverlauf', exact: true }).check()
+  await page.keyboard.press('Escape')
+  for (const [key, result] of [[raw, /21[.,]0\s*°C/], [effective, /19[.,]5\s*°C/], [cop, /4(?:[.,]0)?\s*×/]] as const) {
+    await expect(custom.locator(`.live-legend [data-series="${key}"]`)).toContainText(result)
+  }
+  await configure()
+  await dialog.locator(`[data-chosen-series="${effective}"] [data-chart-grip]`).press('ArrowUp')
+  await dialog.getByRole('group', { name: 'X-Achse' }).getByRole('radio', { name: '1. Datenreihe' }).check()
+  await expect(selected(dialog).first()).toHaveAttribute('data-chosen-series', effective)
+  await page.keyboard.press('Escape')
+  await expect(custom.locator(`circle.dot[data-series="${cop}"]`)).toHaveCount(2)
+  await page.reload()
+  await expect(custom.locator(`circle.dot[data-series="${cop}"]`)).toHaveCount(2)
+})
+
+test('F28 F36 one datapoint name follows the reading through tables and legends', async ({ page }) => {
+  const root = base('postgres')
+  const id = '1/1/1001'
+  const original = 'Vorlauftemperatur IST'
+  const defaultLegend = `50 FBH Haus · ${original}`
+  const alias = 'Vorlauf West'
+  const label = (scope: Page | Locator, key = id) => scope.locator(`[data-edit-label="${key}"]`)
+  const input = (scope: Page | Locator) => scope.locator('[data-label-input]')
+  const stored = async () => (await (await page.request.get(root + '/api/view')).json()).layout?.labels ?? {}
+
+  await chooseLevel(page, 'expert')
+  await fake('values', 'POST', { unit: '1/1', id: 5005, value: 0 })
+  await page.goto(root + '/unit/1/1')
+  await expect(label(page)).toHaveText(original)
+  await expect(label(page, '1/1/5005')).toHaveText('Betriebsmodus')
+  await expect(label(page, '1/1/5005').locator('xpath=ancestor::tr').getByText('Normal', { exact: true })).toBeVisible()
+  await label(page).click()
+  await expect(input(page)).toHaveValue(original)
+  await input(page).fill(alias)
+  await input(page).press('Enter')
+  await expect(label(page)).toHaveText(alias)
+  await expect.poll(stored).toHaveProperty(id, alias)
+
+  await page.goto(root + '/unit/1/2')
+  await expect(label(page, '1/2/1001')).toHaveText(original)
+  await page.goto(root)
+  await overviewReady(page)
+  await expect(label(card(page, 'circuit:1/1'))).toHaveText(alias)
+  await add(page).click()
+  const dialog = editor(page)
+  await dialog.getByRole('radio', { name: 'Zeitverlauf', exact: true }).check()
+  await choose(dialog, id)
+  const name = dialog.getByRole('textbox', { name: 'Titel', exact: true })
+  await expect(name).toHaveAttribute('placeholder', new RegExp(` · ${alias}$`))
+  await name.fill('Vorlaufkurve')
+  await create(dialog).click()
+  const chart = page.locator('.slot[data-card^="custom:"]').filter({
+    has: page.getByRole('heading', { name: 'Vorlaufkurve', exact: true }),
+  })
+  const legend = chart.locator('.live-legend')
+  await expect(label(legend)).toHaveText(alias)
+  await openChartTable(chart)
+  await expect(label(chart.locator('[data-chart-table-content]'))).toHaveText(alias)
+  await page.keyboard.press('Escape')
+  await label(legend).focus()
+  await page.keyboard.press('Enter')
+  await input(legend).fill('Vorläufiger Name')
+  await input(legend).press('Escape')
+  await expect(label(legend)).toHaveText(alias)
+  await label(legend).click()
+  await input(legend).fill('')
+  await input(legend).press('Tab')
+  await expect(label(legend)).toHaveText(defaultLegend)
+  await expect(label(card(page, 'circuit:1/1'))).toHaveText('Vorlauftemperatur')
+  await expect.poll(stored).not.toHaveProperty(id)
+
+  await page.reload()
+  await expect(label(legend)).toHaveText(defaultLegend)
+  await expect(chart.getByRole('heading', { name: 'Vorlaufkurve', exact: true })).toBeVisible()
+  await page.goto(root + '/unit/1/1')
+  await expect(label(page)).toHaveText(original)
+})
+
+test('F28 a shared unit gives a calculated sum and a choice of large value', async ({ page, browserName }, testInfo) => {
+  const input = '1007/1/1049'
+  const output = '1007/1/1050'
+  await fake('values', 'POST', { unit: '1007/1', id: 1049, value: 4 })
+  await fake('values', 'POST', { unit: '1007/1', id: 1050, value: 11 })
+  await page.reload()
+  await add(page).click()
+  const dialog = editor(page)
+  await dialog.getByRole('radio', { name: 'Aktuelle Messwerte', exact: true }).check()
+  await choose(dialog, input)
+  await choose(dialog, output)
+  const sum = dialog.getByRole('checkbox', { name: 'Summe berechnen', exact: true })
+  const large = dialog.getByRole('group', { name: 'Grosser Wert' })
+  const largeSum = large.getByRole('checkbox', { name: 'Summe', exact: true })
+  const largeFirst = large.getByRole('checkbox', { name: '1. Wert', exact: true })
+  const largeTitle = large.getByRole('checkbox', { name: 'Titel', exact: true })
+  await expect(sum).not.toBeChecked()
+  await expect(largeTitle).toBeHidden()
+  await largeFirst.check()
+  await largeSum.check()
+  await expect(largeFirst).not.toBeChecked()
+  await expect(sum).toBeChecked()
+  await choose(dialog, 'controller/1115')
+  await expect(sum).toBeHidden()
+  await expect(largeSum).toBeHidden()
+  await selected(dialog).last().locator('[data-series-action="remove"]').click()
+  await expect(largeSum).toBeVisible()
+  await largeFirst.check()
+  await expect(largeSum).not.toBeChecked()
+  await largeTitle.check()
+  await dialog.getByRole('textbox', { name: 'Titel', exact: true }).fill('Leistungsverteilung')
+  await create(dialog).click()
+  const tile = page.locator('.slot[data-card^="custom:"]').filter({
+    has: page.getByRole('heading', { name: 'Leistungsverteilung', exact: true }),
+  })
+  await expect(tile.locator('.reading-feature .value')).toHaveText(/4\s*kW/)
+  await expect(tile.locator('.reading-feature .feature-caption')).toHaveText('Stromverbrauch')
+  const reading = tile.locator('.reading-feature')
+  const amount = await reading.locator('.value').boundingBox()
+  const title = await reading.locator('.feature-caption').boundingBox()
+  expect(title!.y).toBeGreaterThanOrEqual(amount!.y + amount!.height)
+  expect(title!.x + title!.width / 2).toBeCloseTo(amount!.x + amount!.width / 2, 0)
+  const titleColor = await reading.locator('.feature-caption').evaluate(label => getComputedStyle(label).color)
+  await expect(tile.locator('.reading-rows dt').first()).toHaveCSS('color', titleColor)
+  await expect(tile.locator('[data-card-sum="footer"]')).toContainText(/15(?:[.,]0+)?\s*kW/)
+
+  await openChartMenu(tile)
+  await tile.locator('[data-board-action="configure"]').click()
+  await dialog.getByRole('radio', { name: 'Kreisdiagramm', exact: true }).check()
+  await largeSum.check()
+  await expect(largeFirst).not.toBeChecked()
+  await page.keyboard.press('Escape')
+  await expect(tile.locator('.pie-feature dd')).toHaveText(/15(?:[.,]0+)?\s*kW/)
+  await expect(tile.locator('.pie-feature .feature-caption')).toHaveText('Summe')
+  const feature = tile.locator('.pie-feature')
+  const captionGap = await feature.evaluate(element => {
+    const value = element.querySelector('dd')!.getBoundingClientRect()
+    const caption = element.querySelector('.feature-caption')!.getBoundingClientRect()
+    return caption.top - value.bottom
+  })
+  // Firefox rounds the shared edge of adjacent grid rows independently.
+  expect(captionGap).toBeGreaterThanOrEqual(-0.01)
+  await expect(tile.locator('.pie-segment')).toHaveCount(2)
+  await expect(tile.locator('.pie-total')).toHaveCount(0)
+  if (process.env.SMARTGUARD_REVIEW_LARGE_VALUE && browserName === 'chromium') {
+    const desktop = page.viewportSize()!
+    for (const width of [390, 768, 1280, 3440]) {
+      await page.setViewportSize({ width, height: desktop.height })
+      await tile.scrollIntoViewIfNeeded()
+      await tile.screenshot({ path: testInfo.outputPath(`large-value-${width}.png`) })
+      await openChartMenu(tile)
+      await tile.locator('[data-board-action="configure"]').click()
+      await expect(largeTitle).toBeChecked()
+      await page.screenshot({ path: testInfo.outputPath(`large-value-editor-${width}.png`) })
+      await page.keyboard.press('Escape')
+    }
+    await page.setViewportSize(desktop)
+  }
+  await page.reload()
+  await expect(tile.locator('.pie-feature dd')).toHaveText(/15(?:[.,]0+)?\s*kW/)
+  await openChartMenu(tile)
+  await tile.locator('[data-board-action="configure"]').click()
+  await sum.uncheck()
+  await expect(largeSum).not.toBeChecked()
+  await expect(largeTitle).toBeHidden()
+  await page.keyboard.press('Escape')
+  await expect(tile.locator('.pie-segment')).toHaveCount(2)
+  await expect(tile.locator('[data-card-sum]')).toHaveCount(0)
+  await openChartTable(tile)
+  await expect(tile.locator('[data-chart-table-content] tfoot')).toHaveCount(0)
+  await page.reload()
+  await expect(tile.locator('.pie-segment')).toHaveCount(2)
+  await expect(tile.locator('[data-card-sum]')).toHaveCount(0)
+  await fake('values', 'POST', { unit: '1007/1', id: 1049, value: 0 })
+  await page.reload()
+  const zero = tile.locator(`[data-pie-consumer="${input}"]`)
+  await expect(zero).toHaveAttribute('data-value', '0')
+  await expect(zero).toHaveAttribute('data-share', '0')
+  await expect(tile.locator('.pie-segment')).toHaveCount(1)
+  await openChartTable(tile)
+  await expect(tile.locator('[data-chart-table-content] tbody tr').first()).toContainText(/0\s+kW/)
+})
 
 test('current selections distinguish a resting signal and an unsupported sensor from a genuine zero reading', async ({ page }) => {
   const cases = [
@@ -95,7 +347,9 @@ test('F28 mixed history shows temperature units and named operating states in th
   await expect(tile.locator('.timeline-row[data-row]')).toContainText('Betriebsstatus')
   await expect(tile.locator('.timeline-row[data-row]')).toContainText('Bereitschaft')
   await expect(tile.locator('.timeline-row[data-row]')).toContainText('Heizen')
-  await expect(tile.locator('.chart-ends')).toContainText(['°C','Betriebsstatus'])
+  await expect(tile.locator('.chart-ends')).toContainText('°C')
+  await expect(tile.locator('.chart-ends')).not.toContainText('Betriebsstatus')
+  await expect(tile.locator('.state-legend .state-name')).toHaveText(['Bereitschaft', 'Heizen'])
   await openChartTable(tile)
   const tables = tile.locator('.chart-options .table').getByRole('table')
   await expect(tables).toHaveCount(2)
@@ -105,6 +359,15 @@ test('F28 mixed history shows temperature units and named operating states in th
   await expect(intervals.getByRole('columnheader')).toHaveText(['Zustand','Wert','Von','Bis'])
   await expect(intervals.getByRole('rowheader')).toHaveText([/Betriebsstatus/, /Betriebsstatus/])
   await expect(intervals.locator('tbody tr td:first-of-type')).toHaveText(['Bereitschaft','Heizen'])
+  const supplyName = tile.locator(`[data-chart-table-content] thead [data-edit-label="${supply}"]`)
+  await expect(supplyName).toBeVisible()
+  await supplyName.click()
+  const draft = tile.locator(`[data-chart-table-content] [data-label-input="${supply}"]`)
+  await draft.fill('Vorlauf im Mischdiagramm')
+  await draft.press('Enter')
+  await expect(supplyName).toHaveText('Vorlauf im Mischdiagramm')
+  await expect(tile.locator('[data-chart-table-content]').getByRole('columnheader', { name: 'Vorlauf im Mischdiagramm (°C)' })).toBeVisible()
+  await expect(tile.locator(`.chart-ends [data-edit-label="${supply}"]`)).toHaveText('Vorlauf im Mischdiagramm')
 })
 
 test('F28 one tile can switch between current readings and history without losing its selection', async ({ page }) => {
@@ -164,6 +427,52 @@ test('F28 one tile can switch between current readings and history without losin
   await expect(tile.locator('svg.plot')).toHaveCount(0)
   await expect(range).toHaveCount(0)
   await expect(tile.locator('.card-body')).toContainText(/37[.,]4\s*°C/)
+})
+
+test('F28 the first selected value can stand above the reading rows and follows their order', async ({ page }) => {
+  const first = '1/1/1001'
+  const second = 'controller/1115'
+  await fake('values', 'POST', { unit: '1/1', id: 1001, value: 37.4 })
+  await fake('values', 'POST', { unit: 'controller', id: 1115, value: 8.6 })
+  await page.reload()
+  await add(page).click()
+  const dialog = editor(page)
+  await dialog.getByRole('radio', { name: 'Aktuelle Messwerte', exact: true }).check()
+  await choose(dialog, first)
+  await choose(dialog, second)
+  const featureOption = dialog.getByRole('group', { name: 'Grosser Wert' }).getByRole('checkbox', { name: '1. Wert', exact: true })
+  await expect(featureOption).not.toBeChecked()
+  await featureOption.check()
+  const title = 'Vorlauf und Aussen'
+  await dialog.getByRole('textbox', { name: 'Titel', exact: true }).fill(title)
+  await dialog.locator('button[type="submit"]').click()
+  const tile = page.locator('[data-card^="custom:"]').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
+  const prominent = tile.locator('.reading-feature .value')
+  const rows = tile.locator('.reading-rows')
+  await expect(prominent).toHaveText(/37[.,]4\s*°C/)
+  await expect(rows.locator('.metric-pair')).toHaveCount(1)
+  await expect(rows.locator(`[data-series="${second}"]`)).toContainText(/8[.,]6\s*°C/)
+  const edit = async () => {
+    await openChartMenu(tile)
+    await tile.locator('[data-board-action="configure"]').click()
+  }
+  await edit()
+  await expect(featureOption).toBeChecked()
+  await selected(dialog).nth(1).locator('[data-chart-grip]').press('ArrowUp')
+  await expect.poll(() => order(dialog)).toEqual([second, first])
+  await page.keyboard.press('Escape')
+  await expect(prominent).toHaveText(/8[.,]6\s*°C/)
+  await expect(rows.locator(`[data-series="${first}"]`)).toContainText(/37[.,]4\s*°C/)
+  const key = (await tile.getAttribute('data-card'))!
+  await expect.poll(async () => (await (await page.request.get(base('postgres') + '/api/view')).json()).layout?.feature_value?.[key]).toBe(true)
+  await page.reload()
+  await expect(prominent).toHaveText(/8[.,]6\s*°C/)
+  await edit()
+  await featureOption.uncheck()
+  await page.keyboard.press('Escape')
+  await expect(prominent).toHaveCount(0)
+  await expect(rows.locator('.metric-pair')).toHaveCount(2)
+  await expect.poll(async () => (await (await page.request.get(base('postgres') + '/api/view')).json()).layout?.feature_value?.[key]).toBe(false)
 })
 
 test('F28 the picker reads an available value before it is selected', async ({ page }) => {
@@ -321,6 +630,15 @@ test('F28 F30 automatic titles follow the selected readings and an empty recorde
   await page.keyboard.press('Escape')
   await page.reload()
   await expect(current.getByRole('heading')).toHaveText(next!)
+
+  const hours = card(page, 'chart:hours:1007/1')
+  const hoursTitle = 'Betriebsstunden Verdichter'
+  await expect(hours.getByRole('heading', { name: hoursTitle, exact: true })).toBeVisible()
+  await openChartMenu(hours)
+  await hours.locator('[data-board-action="configure"]').click()
+  await expect(name).toHaveValue('')
+  await expect(name).toHaveAttribute('placeholder', hoursTitle)
+  await page.keyboard.press('Escape')
 })
 
 test('F28 missing readings stay out of the dashboard at every level without losing saved choices', async ({ page }) => {

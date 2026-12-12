@@ -1142,7 +1142,7 @@ fn explanations(selection: Selection) -> Value {
     if selection.series {
         put("value_null", "A value null in the readings is a reading without a value: the recorder stores the same for a sensor that is not connected and for a read that failed or was invalid, so the cause cannot be told.");
         put("sparse_readings", "The recorder stores changed values, including unavailable readings, and periodically repeats unchanged values according to the recorded timing settings. A stored value's validity depends on recorder_timing and the next observation; a gap can end validity before the next stored sample.");
-        put("energy_quarter", "amount is kWh for the heat pump consumers and hours switched on for the immersion heaters; amount_unit says which for each row. covered is seconds. The values are estimated from recorded values, not metered.");
+        put("energy_quarter", "amount is kWh for heat-pump electricity and hours switched on for immersion heaters. amount_unit gives the unit and covered gives the seconds with known inputs. The pump_total code preserves the full amount derived from recorded heat-pump electrical power where assignment is incomplete or power is zero. pump_total includes the assigned heat-pump amounts in the same bucket. An @ suffix lists plausible recipients as a bit mask. Bits 0 to 2 identify the heating circuits and bit 3 identifies hot water. The historical other code is an additional amount and is preserved as stored.");
         put("values", "Values are as the recorder stored them; the catalogue scale is not applied.");
     }
     if selection.log {
@@ -1478,7 +1478,7 @@ pub fn current_value(state: &AppState, now: impl FnOnce() -> i64, operating: &Op
                     if let Value::Object(map) = &mut entry {
                         let (state, value) = match observation {
                             Observation::Value(v) => ("value", json!(Some(*v).filter(|v| v.is_finite()))),
-                            Observation::Missing => ("missing", Value::Null),
+                            Observation::Missing | Observation::Unconnected => ("missing", Value::Null),
                             Observation::Unavailable | Observation::Failed => ("failed", Value::Null),
                         };
                         map.insert("state".into(), json!(state));
@@ -2101,8 +2101,9 @@ pub fn browser_preferences(prefs: Option<&str>) -> Result<Value, ApiError> {
                 None | Some(Value::Null) => Value::Null,
                 Some(layout) => {
                     // the type and structure of an overview, without the size limit of the stored views: a view that this browser keeps has none
-                    crate::view_api::layout_shape(layout).map_err(|e| bad_preferences(e.message))?;
-                    layout.clone()
+                    let layout = crate::view_api::without_obsolete_energy_sources(layout.clone());
+                    crate::view_api::layout_shape(&layout).map_err(|e| bad_preferences(e.message))?;
+                    layout
                 }
             };
             json!({ "level": level, "layout": layout })
@@ -2376,7 +2377,7 @@ mod tests {
     fn every_energy_row_names_the_unit_of_its_amount() {
         let layout = Layout::new(TABLES.iter().find(|t| t.name == "energy_quarter").unwrap());
         assert_eq!(layout.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), vec!["bucket", "bucket_iso", "consumer", "amount", "amount_unit", "covered"]);
-        for (consumer, unit) in [("heating@3", "kWh"), ("cooling@5", "kWh"), ("circuit_1_1", "kWh"), ("hot_water", "kWh"), ("heater_hot_water", "h"), ("heater_buffer", "h")] {
+        for (consumer, unit) in [("heating@3", "kWh"), ("cooling@5", "kWh"), ("circuit_1_1", "kWh"), ("hot_water", "kWh"), ("other", "kWh"), ("pump_total", "kWh"), ("pump_total@0", "kWh"), ("pump_total@9", "kWh"), ("heater_hot_water", "h"), ("heater_buffer", "h")] {
             let cells = [Cell::Int(900), Cell::Text(consumer.into()), Cell::Float(0.25), Cell::Int(900)];
             assert_eq!(row(&layout.fields, &cells), format!("900;1970-01-01T00:15:00+00:00;{consumer};0.25;{unit};900\r\n"));
             let mut json = Vec::new();
@@ -2630,6 +2631,7 @@ mod tests {
         for key in ["time", "unit_null", "value_null", "sparse_readings", "energy_quarter", "single_file", "log", "current"] {
             assert!(explained[key].as_str().is_some_and(|t| !t.is_empty()), "{key}");
         }
+        assert!(explained["energy_quarter"].as_str().unwrap().contains("pump_total includes the assigned heat-pump amounts in the same bucket"));
         let unit_note = explained["unit_null"].as_str().unwrap();
         assert!(unit_note.contains("unit null means no unit is specified"));
         assert!(unit_note.contains("Reading availability is recorded separately."));

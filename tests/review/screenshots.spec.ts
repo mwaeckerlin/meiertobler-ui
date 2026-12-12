@@ -1,10 +1,10 @@
-import { test, expect, chromium, firefox, type Browser, type BrowserContext, type Locator, type Page } from '@playwright/test'
+import { test, expect, chromium, firefox, type Browser, type BrowserContext, type Locator, type Page, type Route } from '@playwright/test'
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import {
   base, chooseLanguage, chooseLevel, csrf, editButton, fake, login, loggedIn, logout, openEditor, overviewReady as cardsReady, reset, resetView, settingField,
-  settingsActions, settled, useHttpReadings, username, type Language, type Level, type Variant
+  settled, useHttpReadings, username, waitForSettingsSave, type Language, type Level, type Variant
 } from '../e2e/stack'
 import { helpBlocks, helpParts } from '../e2e/help'
 import { captureCompressorCharts } from '../compressor-screenshot.mjs'
@@ -245,7 +245,7 @@ async function readmeWrite (page: Page): Promise<void> {
 /** The overview with every card answered, the state timeline and the heating curve drawn. */
 async function overviewReady (page: Page): Promise<void> {
   await cardsReady(page)
-  await expect(page.locator('figure[data-chart="timeline"]').locator('.timeline-rows .bar, details.unchanged').first()).toBeAttached()
+  await expect(page.locator('figure[data-chart="timeline"]').locator('.timeline-rows .bar').first()).toBeAttached()
   await expect(page.locator('[data-card="chart:curve:1/1"] figure.chart circle.dot').first()).toBeVisible()
 }
 
@@ -598,9 +598,8 @@ async function languageFrames (): Promise<void> {
 const painted = (page: Page): Promise<unknown> => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
 
 /**
- * The header at rest, with its navigation open («Menü», or «Anlagenteile» in the wide layout; at
- * «Einsteiger» the wide layout has no group, and the image shows the header at rest), with the
- * status panel and with the account menu, each as the window shows it.
+ * The header at rest, with the visible navigation disclosure open when it has one, with the status
+ * panel and with the account menu, each as the window shows it.
  */
 async function headerFrames (page: Page, shot: Shot): Promise<void> {
   const header = page.locator('header.top')
@@ -609,7 +608,7 @@ async function headerFrames (page: Page, shot: Shot): Promise<void> {
   await frame(page, shot, HEADER_STATES[0], false)
   if ((await header.getAttribute('data-layout')) === 'wide') {
     const toggle = header.locator('.group-toggle')
-    if (await toggle.count() > 0) {
+    if (await toggle.isVisible()) {
       await toggle.click()
       await expect(header.locator('li.group')).toHaveAttribute('data-open', 'true')
     }
@@ -785,6 +784,37 @@ const toSettings = async (page: Page, all = false): Promise<void> => {
   await settingsReady(page)
 }
 const interval = (page: Page): Locator => settingField(page, 'RECORDER_INTERVAL').locator('input')
+const settingsState = (page: Page): Locator => page.locator('form.settings-form .form-state')
+const settingsEndpoint = '**/api/settings'
+
+async function expectUnsavedSettings (page: Page): Promise<void> {
+  const state = settingsState(page)
+  await expect(state).toHaveAttribute('data-state', 'unsaved')
+  await expect(state).toHaveText('Ungespeicherte Änderungen')
+  await expect(state).toBeVisible()
+}
+
+async function holdSettingsSave (page: Page, capture: () => Promise<void>): Promise<void> {
+  let release!: () => void
+  const held = new Promise<void>((resolve) => { release = resolve })
+  const hold = async (route: Route): Promise<void> => {
+    if (route.request().method() !== 'POST') return route.continue()
+    await held
+    await route.abort()
+  }
+  await page.route(settingsEndpoint, hold)
+  try {
+    await capture()
+  } finally {
+    release()
+    try {
+      await page.reload()
+    } finally {
+      await page.unroute(settingsEndpoint, hold)
+    }
+  }
+}
+
 const exportPanel = (page: Page): Locator => page.locator('section.export')
 const exportChoice = (page: Page, area: string): Locator => exportPanel(page).locator(`[data-export-choice="${area}"]`)
 const toExport = async (page: Page): Promise<void> => {
@@ -937,19 +967,38 @@ const PAGE_STATES: PageState[] = [
     run: async (page, shot) => {
       await page.goto(`${base(variant)}/energy`)
       await energyLoaded(page)
-      await page.getByRole('button', { name: 'Jahr', exact: true }).click()
+      const year = page.getByRole('button', { name: '1 Jahr', exact: true })
+      await year.click()
+      await expect(year).toHaveAttribute('aria-pressed', 'true')
+      await expect(page.locator('figure[data-chart="energie-pro-monat"]')).toBeVisible()
       await energyLoaded(page)
       await withEnd(page, shot, 'energy-year', true)
     }
   },
   {
-    name: 'energy-more',
+    name: 'energy-simulation',
     run: async (page, shot) => {
       await page.goto(`${base(variant)}/energy`)
       await energyLoaded(page)
-      await page.locator('caption[data-energy="scope"] button.help').click()
-      await expect(page.locator('.popover:not([hidden]) .help-text')).toBeVisible()
-      await withEnd(page, shot, 'energy-more', true)
+      await expect(page.getByRole('heading', { name: 'Kostenanpassung', exact: true })).toBeVisible()
+      const circuit = page.locator('fieldset.energy-simulation')
+        .filter({ has: page.getByRole('spinbutton', { name: /^Heizgrenze\b/ }) }).first()
+      const limit = circuit.getByRole('spinbutton', { name: /^Heizgrenze\b/ })
+      const initial = await limit.inputValue()
+      const changed = String(Number(initial) - 1)
+      const [result] = await Promise.all([
+        page.waitForResponse((response) => {
+          const url = new URL(response.url())
+          return url.pathname === '/api/energy/report' && url.searchParams.has('simulation')
+        }),
+        limit.fill(changed)
+      ])
+      expect(result.ok()).toBe(true)
+      await energyLoaded(page)
+      await expect(limit).toHaveValue(changed)
+      await withEnd(page, shot, 'energy-simulation', true)
+      await circuit.getByRole('button', { name: 'Reset', exact: true }).click()
+      await expect(limit).toHaveValue(initial)
     }
   },
   {
@@ -963,10 +1012,11 @@ const PAGE_STATES: PageState[] = [
     name: 'settings-unsaved',
     run: async (page, shot) => {
       await toSettings(page)
-      await interval(page).fill('7s')
-      await expect(settingsActions(page)).toHaveAttribute('data-state', 'unsaved')
-      await withEnd(page, shot, 'settings-unsaved', true)
-      await settingsActions(page).getByRole('button', { name: 'Abbrechen' }).click()
+      await holdSettingsSave(page, async () => {
+        await interval(page).fill('7s')
+        await expectUnsavedSettings(page)
+        await withEnd(page, shot, 'settings-unsaved', true)
+      })
     }
   },
   {
@@ -974,46 +1024,58 @@ const PAGE_STATES: PageState[] = [
     run: async (page, shot) => {
       await toSettings(page)
       await interval(page).fill('abc')
-      await settingsActions(page).getByRole('button', { name: 'Speichern' }).click()
-      await expect(page.locator('[aria-invalid="true"]').first()).toBeVisible()
+      await expect(interval(page)).toHaveAttribute('aria-invalid', 'true')
       await withEnd(page, shot, 'settings-refused', true)
-      await settingsActions(page).getByRole('button', { name: 'Abbrechen' }).click()
     }
   },
   {
     name: 'settings-saving',
     run: async (page, shot) => {
       await toSettings(page)
-      // the save is held in the browser, so the form stands in its saving state; it is then refused, so nothing is stored
-      let release: () => void = () => {}
-      const held = new Promise<void>((resolve) => { release = resolve })
-      await page.route('**/api/settings', async (route) => {
-        if (route.request().method() !== 'POST') return route.continue()
-        await held
-        await route.abort()
+      await holdSettingsSave(page, async () => {
+        await Promise.all([
+          page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === '/api/settings'),
+          interval(page).fill('7s')
+        ])
+        await expectUnsavedSettings(page)
+        await expect(interval(page)).toBeEnabled()
+        await withEnd(page, shot, 'settings-saving', true)
       })
-      await interval(page).fill('7s')
-      await settingsActions(page).getByRole('button', { name: 'Speichern' }).click()
-      await expect(interval(page)).toBeDisabled()
-      await withEnd(page, shot, 'settings-saving', true)
-      release()
-      await expect(interval(page)).toBeEnabled()
-      await page.unroute('**/api/settings')
-      await settingsActions(page).getByRole('button', { name: 'Abbrechen' }).click()
     }
   },
   {
     name: 'settings-saved',
     run: async (page, shot) => {
       await toSettings(page)
-      await interval(page).fill('7s')
-      await settingsActions(page).getByRole('button', { name: 'Speichern' }).click()
-      await expect(settingsActions(page)).toHaveAttribute('data-state', 'saved')
-      await withEnd(page, shot, 'settings-saved', true)
-      // the interval returns to its environment value with a second save
-      await settingField(page, 'RECORDER_INTERVAL').getByRole('button', { name: 'Umgebungsvariable verwenden' }).click()
-      await settingsActions(page).getByRole('button', { name: 'Speichern' }).click()
-      await expect(settingsActions(page)).toHaveAttribute('data-state', 'saved')
+      const root = base(variant)
+      const operating = `${root}/api/operating`
+      const headers = { 'x-csrf-token': await csrf(page, root) }
+      const name = 'RECORDER_INTERVAL'
+      const readInterval = async () => {
+        const result = await page.request.get(operating)
+        expect(result.status(), 'the recorder interval can be read').toBe(200)
+        const { fields } = await result.json() as { fields: Array<{ name: string, dialog: string | null, value: string, source: string }> }
+        const field = fields.find((field) => field.name === name)
+        if (!field) throw new Error(`${name} is missing from the operating settings`)
+        return { dialog: field.dialog, value: field.value, source: field.source }
+      }
+      const original = await readInterval()
+      const changed = original.value === '7s' ? '8s' : '7s'
+      try {
+        await interval(page).fill(changed)
+        await waitForSettingsSave(page)
+        await expect(settingsState(page)).toHaveText('Gespeichert.')
+        await expect(settingsState(page)).toBeVisible()
+        await withEnd(page, shot, 'settings-saved', true)
+      } finally {
+        try {
+          await page.goto('about:blank')
+        } finally {
+          const reset = await page.request.post(operating, { headers, data: { name, value: original.dialog } })
+          expect(reset.status(), 'the original recorder interval is restored').toBe(200)
+          expect(await readInterval()).toEqual(original)
+        }
+      }
     }
   },
   {
@@ -1054,7 +1116,7 @@ const PAGE_STATES: PageState[] = [
     }
   },
   {
-    // the panel of the values both changed: the draft changes the fee, another save stores a different fee meanwhile (as energy.spec.ts does)
+    // Another session changes the fee after the editor loaded the previous version.
     name: 'energy-conflict',
     run: async (page, shot) => {
       const store = async (data: typeof tariff): Promise<void> => {
@@ -1062,16 +1124,17 @@ const PAGE_STATES: PageState[] = [
         expect(answer.status(), 'the energy settings are stored').toBe(200)
       }
       await store(tariff)
-      await page.goto(`${base(variant)}/settings#energy`)
-      await energySettingsReady(page)
-      await page.locator('fieldset.energy-period[data-period="2026-01-01"] [data-field="period/2026-01-01/fee/1/amount"] input').fill('12')
-      await store({ ...tariff, periods: [{ ...tariff.periods[0], fees: [{ ...tariff.periods[0].fees[0], amount: 15 }] }] })
-      await settingsActions(page).getByRole('button', { name: 'Speichern' }).click()
-      await expect(page.locator('form.settings-form > [role="alert"]')).toContainText('inzwischen anderswo geändert')
-      await expect(page.locator('#energy [data-energy="conflicts"] li')).toHaveCount(1)
-      await withEnd(page, shot, 'energy-conflict', true)
-      await settingsActions(page).getByRole('button', { name: 'Abbrechen' }).click()
-      await store(tariff)
+      try {
+        await page.goto(`${base(variant)}/settings?all#energy`)
+        await energySettingsReady(page)
+        await store({ ...tariff, periods: [{ ...tariff.periods[0], fees: [{ ...tariff.periods[0].fees[0], amount: 15 }] }] })
+        await page.locator('fieldset.energy-period[data-period="2026-01-01"] [data-field="period/2026-01-01/fee/1/amount"] input').fill('12')
+        await expect(page.locator('form.settings-form > [role="alert"]')).toContainText('inzwischen anderswo geändert')
+        await expect(page.locator('#energy [data-energy="conflicts"] li')).toHaveCount(1)
+        await withEnd(page, shot, 'energy-conflict', true)
+      } finally {
+        await store(tariff)
+      }
     }
   }
 ].filter((state) => !skipped.some((name) => state.name.startsWith(`${name}-`)))

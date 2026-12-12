@@ -37,6 +37,8 @@ pub struct FakeConfig {
 pub enum FaultKind {
     Unauthorized,
     NotFound,
+    NotAvailable,
+    ServiceUnavailable,
     Refuse,
     Slow,
     /// Delay the read following an accepted write to the same datapoint.
@@ -360,6 +362,10 @@ async fn device(State(state): State<Arc<FakeState>>, method: Method, uri: Uri, h
         (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Basic realm=\"SmartGuard\"")]).into_response()
     } else if fault == Some(FaultKind::NotFound) {
         empty(StatusCode::NOT_FOUND)
+    } else if fault == Some(FaultKind::NotAvailable) {
+        empty(StatusCode::RANGE_NOT_SATISFIABLE)
+    } else if fault == Some(FaultKind::ServiceUnavailable) {
+        empty(StatusCode::SERVICE_UNAVAILABLE)
     } else if fault == Some(FaultKind::Refuse) && method == Method::POST {
         (StatusCode::BAD_REQUEST, Json(json!({ "error": "value refused" }))).into_response()
     } else {

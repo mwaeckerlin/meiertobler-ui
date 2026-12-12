@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { base, chooseLanguage, csrf, fake, loggedIn, reset, waitForSettingsSave } from './stack'
+import { base, chooseLanguage, csrf, fake, loggedIn, reset, useHttpReadings, waitForSettingsSave } from './stack'
 
 type Language = 'de' | 'en' | 'fr' | 'it'
 type Sheet = { city: string, utility: string, tariff_profile: string, products: Array<{ name: string }> }
@@ -12,6 +12,7 @@ test.beforeEach(async () => { await reset() })
 test('F35 the selected current tariff supplies sourced guidance in four languages, keeps an active lock visible and changes immediately after a tariff save', async ({ page }) => {
   test.setTimeout(150_000)
   await fake('values', 'POST', { unit: 'controller', id: 2053, value: true })
+  await useHttpReadings(page)
   await loggedIn(page, 'postgres')
   const root = base('postgres')
   const headers = { 'x-csrf-token': await csrf(page, root) }
@@ -50,6 +51,8 @@ test('F35 the selected current tariff supplies sourced guidance in four language
       await expect(panel).toContainText(notice)
       await expect(panel.locator(`a[href="${overviewSource}"]`)).toHaveText(text['operator.source_overview'])
       await expect(panel.locator('a[href*="Fragen%20und%20Antworten"]')).toHaveText(text['operator.source_faq'])
+      await expect(panel.locator(`a[href="${overviewSource}"] .menu-item-label > svg.icon`)).toBeVisible()
+      await expect(panel.locator('a[href*="Fragen%20und%20Antworten"] .menu-item-label > svg.icon')).toBeVisible()
       await page.keyboard.press('Escape')
       await page.goto(`${root}/controller`)
       for (const id of [2052, 2053]) {
@@ -86,9 +89,10 @@ test('F35 the selected current tariff supplies sourced guidance in four language
     const refreshed = page.waitForRequest((request) => saving && request.url() === `${root}/api/recorder` && request.method() === 'GET').then(async (request) => await request.response())
     await waitForSettingsSave(page)
     expect((await (await refreshed)!.json()).network_operator).toBeNull()
+    const blockingSignal = page.waitForResponse(`${root}/api/units/controller/datapoints/2053`)
     releaseOld()
     await expect.poll(() => releasedResponses).toBe(heldResponses)
-    // This command appears only after the held status loop resumes its real signal reads.
+    expect((await (await blockingSignal).json()).reading.value).toBe(true)
     await expect(page.locator('header.top .status-area button.command').first()).toBeVisible()
     await page.locator('header.top button.status').click()
     const panel = page.locator('.popover:not([hidden]) .status-panel')

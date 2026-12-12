@@ -2,10 +2,10 @@
 //! and the help of a datapoint with the links of its text.
 
 use crate::format::{
-    Shown, date_time, datapoint_name, failure_text, is_refused, number_plain, range_text, reading_parts, reading_text, unit_href,
+    Shown, date_time, datapoint_label, failure_text, number_plain, range_text, reading_parts, reading_text, unit_href,
     value_text,
 };
-use crate::state::{DatapointAnswer, Failure, WriteAnswer, cached_at, last_known, offline_target, read, read_failure, t, tf, unsupported, url, write};
+use crate::state::{DatapointAnswer, Failure, WriteAnswer, cached_at, offline_target, read, read_failure, t, tf, unsupported, url, write};
 use catalogue::levels::write_level;
 use catalogue::{Catalogue, DataType, Datapoint, Reading, Refusal, Unit, UnitKind, validate};
 use leptos::prelude::*;
@@ -69,18 +69,45 @@ pub fn ErrorBox(failure: Failure, #[prop(optional)] write_failure: bool) -> impl
     }
 }
 
-/// A datapoint the device refuses or does not offer on this installation: «nicht verfügbar» in
-/// the text size of any value, the reason in the details.
 #[component]
-pub fn Unavailable(failure: Failure) -> impl IntoView {
-    let detail = failure.detail();
+pub fn ReadingDiagnostic(state: &'static str, message: String, #[prop(optional)] detail: String) -> impl IntoView {
+    let anchor = NodeRef::<leptos::html::Button>::new();
+    let open = RwSignal::new(false);
+    let pinned = RwSignal::new(false);
+    let hovering = RwSignal::new(false);
+    let dismissing = RwSignal::new(false);
+    let dismiss = Callback::new(move |()| {
+        dismissing.set(true);
+        open.set(false);
+        pinned.set(false);
+        request_animation_frame(move || { let _ = dismissing.try_set(false); });
+    });
+    let label = Signal::derive(|| t("error.details"));
     view! {
-        <span class="unavailable" data-state="unavailable">{move || t("value.unavailable")}</span>
-        <details class="reason">
-            <summary>{move || t("error.details")}</summary>
-            <p>{move || failure_text(&failure)}</p>
-            <p class="detail">{detail}</p>
-        </details>
+        <span class="reading-diagnostic"
+            on:pointerenter=move |_| { hovering.set(true); open.set(true); }
+            on:pointerleave=move |_| {
+                hovering.set(false);
+                set_timeout(move || {
+                    if hovering.try_get_untracked() == Some(false) && pinned.try_get_untracked() == Some(false) {
+                        let focused = anchor.try_get_untracked().flatten().is_some_and(|marker| marker.matches(":focus-visible").unwrap_or(false));
+                        if !focused { let _ = open.try_set(false); }
+                    }
+                }, std::time::Duration::from_millis(180));
+            }>
+            <button type="button" class="reading-diagnostic-marker" data-state=state data-reading-diagnostic=state
+                node_ref=anchor aria-label=move || label.get() aria-expanded=move || open.get().to_string()
+                on:focus=move |_| { if !dismissing.get_untracked() { open.set(true); } }
+                on:blur=move |_| { if !hovering.get_untracked() && !pinned.get_untracked() { open.set(false); } }
+                on:click=move |_| {
+                    if pinned.get_untracked() { dismiss.run(()); }
+                    else { pinned.set(true); open.set(true); }
+                } />
+            <Popover anchor=anchor open=open.into() on_dismiss=dismiss label=label closable=Signal::derive(|| true) top_layer=true>
+                <p>{message}</p>
+                {(!detail.is_empty()).then(|| view! { <p class="detail">{detail}</p> })}
+            </Popover>
+        </span>
     }
 }
 
@@ -175,7 +202,7 @@ pub fn Editor(
         }
     });
     let control_id = format!("edit-{}-{}", unit.key().replace('/', "-"), dp.id);
-    let label = Signal::derive(move || datapoint_name(dp));
+    let label = Signal::derive(move || datapoint_label(unit, dp));
     let edited = Callback::new(move |_: ()| {
         dirty.set(true);
         refusal.set(None);
@@ -279,7 +306,7 @@ pub fn Editor(
                             let to = value_text(dp, &value);
                             let question = tf(
                                 "edit.confirm_question",
-                                &[("name", datapoint_name(dp)), ("from", from_text()), ("to", to)],
+                                &[("name", datapoint_label(unit, dp)), ("from", from_text()), ("to", to)],
                             );
                             let label = question.clone();
                             view! {
@@ -342,17 +369,15 @@ pub fn WriteResult(dp: &'static Datapoint, result: Result<WriteAnswer, Failure>,
 }
 
 /// The cells of a value: number and unit each in a column of their own, a text across both.
-fn reading_cells(shown: Shown, notes: Vec<String>) -> impl IntoView {
-    let cells = match shown {
+fn reading_cells(shown: Shown) -> AnyView {
+    match shown {
         Shown::Number { number, unit } => view! {
             <span class="num">{number}</span>
             {(!unit.is_empty()).then(|| view! { " " <span class="unit">{unit}</span> })}
         }
         .into_any(),
         Shown::Text(text) => view! { <span class="text">{text}</span> }.into_any(),
-    };
-    let notes = notes.into_iter().map(|n| view! { " " <span class="note">{format!("({n})")}</span> }).collect_view();
-    view! { {cells}{notes} }
+    }
 }
 
 /// The time the original reading was taken, in the user's local time.
@@ -367,23 +392,64 @@ pub(crate) fn read_time(path: &str) -> Option<AnyView> {
     Some(view! { <ReadTime at=at /> }.into_any())
 }
 
+#[derive(Clone)]
+struct ReadingProblem {
+    state: &'static str,
+    message: String,
+    detail: String,
+}
+
+impl ReadingProblem {
+    fn failure(failure: &Failure) -> Self {
+        Self { state: "error", message: failure_text(failure), detail: failure.detail() }
+    }
+
+    fn render(self) -> AnyView {
+        view! { <ReadingDiagnostic state=self.state message=self.message detail=self.detail /> }.into_any()
+    }
+}
+
 #[component]
-fn StaleReading(dp: &'static Datapoint, answer: DatapointAnswer, at: f64, failure: Option<Failure>) -> impl IntoView {
+fn StaleReading(dp: &'static Datapoint, answer: DatapointAnswer, at: f64, problem: Option<ReadingProblem>) -> impl IntoView {
     let parts = reading_parts(dp, &answer.reading);
+    let problem = problem.or_else(|| (!parts.notes.is_empty()).then(|| ReadingProblem {
+        state: parts.state, message: parts.notes.join("\n"), detail: String::new(),
+    }));
+    let diagnosed = problem.is_some();
     view! {
-        <span class="reading" data-state="stale">{reading_cells(parts.shown, parts.notes)}</span>
+        {problem.map(ReadingProblem::render)}
+        <span class="reading" class:diagnosed=diagnosed data-state="stale">{reading_cells(parts.shown)}</span>
         <ReadTime at=at />
-        {failure.map(|failure| {
+        {diagnosed.then(|| {
             let now = RwSignal::new(crate::format::now_seconds());
             if let Ok(timer) = set_interval_with_handle(move || { let _ = now.try_set(crate::format::now_seconds()); }, std::time::Duration::from_secs(30)) {
                 on_cleanup(move || timer.clear());
             }
             view! {
                 <span class="age">{move || crate::format::age_text(now.get() - at)}</span>
-                <ErrorBox failure=failure />
             }
         })}
     }
+}
+
+fn device_reading(unit: Unit, dp: &'static Datapoint, reading: &Reading) -> AnyView {
+    let parts = reading_parts(dp, reading);
+    if !matches!(reading, Reading::Value { .. }) {
+        let (message, state) = reading_text(dp, reading);
+        let problem = ReadingProblem { state, message, detail: String::new() };
+        if let Some((answer, at)) = crate::state::last_valid(unit, dp.id) {
+            return view! { <StaleReading dp=dp answer=answer at=at problem=Some(problem) /> }.into_any();
+        }
+        return problem.render();
+    }
+    let problem = (!parts.notes.is_empty()).then(|| ReadingProblem {
+        state: parts.state, message: parts.notes.join("\n"), detail: String::new(),
+    });
+    let diagnosed = problem.is_some();
+    view! {
+        {problem.map(ReadingProblem::render)}
+        <span class="reading" class:diagnosed=diagnosed data-state=parts.state>{reading_cells(parts.shown)}</span>
+    }.into_any()
 }
 
 /// The key of the help text of a datapoint, `help.<kind of the part>.<number>`, when the German
@@ -517,7 +583,7 @@ impl ui_kit::help::HelpLinks for Links {
                 }
                 let page = unit_href(u);
                 let href = format!("{page}#dp-{id}");
-                Some(view! { <a href=href data-datapoint=id.to_string() on:click=follow(page, Some(format!("dp-{id}")))>{ui_kit::text::abbreviated(&datapoint_name(dp))}</a> }.into_any())
+                Some(view! { <a href=href data-datapoint=id.to_string() on:click=follow(page, Some(format!("dp-{id}")))>{ui_kit::text::abbreviated(&datapoint_label(u, dp))}</a> }.into_any())
             }
             _ => None,
         }
@@ -527,7 +593,7 @@ impl ui_kit::help::HelpLinks for Links {
     /// every other token stays as written.
     fn text(&self, kind: &str, value: &str) -> Option<String> {
         let id = (kind == "dp").then(|| datapoint_number(value)).flatten()?;
-        self.unit.and_then(|u| Catalogue::embedded().find(u, id)).map(datapoint_name)
+        self.unit.and_then(|unit| Catalogue::embedded().find(unit, id).map(|dp| datapoint_label(unit, dp)))
     }
 }
 
@@ -570,6 +636,15 @@ pub fn Help(
     view! { <ui_kit::help::Help name=name text=text links=links brief=brief facts=facts caption=caption /> }
 }
 
+pub fn editable_datapoint_name(unit: Option<Unit>, id: u32) -> AnyView {
+    let Some((unit, dp)) = unit.and_then(|unit| Catalogue::embedded().find(unit, id).map(|dp| (unit, dp))) else {
+        return ui_kit::text::table_label(&id.to_string());
+    };
+    let value = Signal::derive(move || datapoint_label(unit, dp));
+    let label_key = catalogue::graphs::Series::new(unit, id).key();
+    view! { <ui_kit::board::EditableLabel value=value label_key=label_key /> }.into_any()
+}
+
 /// What «Bearbeiten» of a setting the current level does not change shows at the button: the
 /// level that changes it, and the button that switches to that level.
 #[component]
@@ -596,47 +671,52 @@ pub fn DatapointRow(
     written: RwSignal<u32>,
 ) -> impl IntoView {
     let current = RwSignal::new(None::<Result<DatapointAnswer, Failure>>);
+    let read_failed_at = RwSignal::new(None::<f64>);
     Effect::new(move |_| {
         let requested = refresh.get();
         spawn_local(async move {
             let result = read(unit, dp.id).await;
-            if refresh.try_get_untracked() == Some(requested) { let _ = current.try_set(Some(result)); }
+            if refresh.try_get_untracked() == Some(requested) {
+                read_failed_at.set(result.is_err().then(crate::format::now_seconds));
+                let _ = current.try_set(Some(result));
+            }
         });
     });
     let expert = move || level() == Level::Expert;
+    let live_reading = Memo::new(move |_| {
+        if offline_target().is_some() { return None; }
+        if let Some(at) = read_failed_at.get() && crate::live::round().is_none_or(|round| round as f64 <= at) { return None; }
+        crate::live::reading(unit, dp.id)
+    });
     let value = move || {
+        if let Some(reading) = live_reading.get() { return device_reading(unit, dp, &reading); }
         let direct = current.get();
-        if direct.as_ref().is_none_or(Result::is_ok) && offline_target().is_none()
-            && let Some(reading) = crate::live::reading(unit, dp.id) {
-            let parts = reading_parts(dp, &reading);
-            return view! { <span class="reading" data-state=parts.state>{reading_cells(parts.shown, parts.notes)}</span> }.into_any();
-        }
         match direct {
         None => view! { <span class="loading" data-state="loading">{t("value.loading")}</span> }.into_any(),
         Some(Ok(answer)) => {
             let offline = offline_target().is_some();
-            if (offline || cached_at(unit, dp.id).is_some()) && let Some((last, at)) = last_known(unit, dp.id) {
-                let problem = read_failure(unit, dp.id).filter(|_| !offline).map(|(failure, _)| failure);
-                return view! { <StaleReading dp=dp answer=last at=at failure=problem /> }.into_any();
+            if (offline || cached_at(unit, dp.id).is_some()) && let Some((last, at)) = crate::state::last_valid(unit, dp.id) {
+                let problem = read_failure(unit, dp.id).filter(|_| !offline).map(|(failure, _)| ReadingProblem::failure(&failure));
+                return view! { <StaleReading dp=dp answer=last at=at problem=problem /> }.into_any();
             }
-            let parts = reading_parts(dp, &answer.reading);
-            view! { <span class="reading" data-state=parts.state>{reading_cells(parts.shown, parts.notes)}</span> }.into_any()
+            device_reading(unit, dp, &answer.reading)
         }
-        Some(Err(failure)) if is_refused(&failure) => view! { <Unavailable failure=failure /> }.into_any(),
         // a read that fails while an earlier one of this datapoint succeeded keeps that value, with its age
-        Some(Err(failure)) => match last_known(unit, dp.id) {
+        Some(Err(failure)) => match crate::state::last_valid(unit, dp.id) {
             Some((answer, at)) => {
-                let problem = (!failure.is_connection_loss() || offline_target().is_none()).then_some(failure);
-                view! { <StaleReading dp=dp answer=answer at=at failure=problem /> }.into_any()
+                let problem = (!failure.is_connection_loss() || offline_target().is_none()).then(|| ReadingProblem::failure(&failure));
+                view! { <StaleReading dp=dp answer=answer at=at problem=problem /> }.into_any()
             }
-            None => view! { <ErrorBox failure=failure /> }.into_any(),
+            None if failure.is_connection_loss() && offline_target().is_some() => view! { <ErrorBox failure=failure /> }.into_any(),
+            None => ReadingProblem::failure(&failure).render(),
         },
         }
     };
     let needed = Memo::new(move |_| unit_setting_level(unit, dp));
     let offered = Memo::new(move |_| {
         let answer = current.get();
-        !unsupported(unit, dp.id) && !matches!(answer, Some(Err(failure)) if failure.code() == "device_not_available")
+        live_reading.with(Option::is_some) || (!unsupported(unit, dp.id)
+            && !matches!(answer, Some(Err(failure)) if failure.code() == "device_not_available"))
     });
     // whether the current level changes the datapoint; the editor stands while the user keeps it open
     let allowed = Memo::new(move |_| offered.get() && needed.get().is_some_and(|needed| level() >= needed));
@@ -657,8 +737,8 @@ pub fn DatapointRow(
     let actions = move || {
         let needed = needed.get().filter(|_| offered.get())?;
         let button = NodeRef::<leptos::html::Button>::new();
-        let name = Signal::derive(move || datapoint_name(dp));
-        let label = Signal::derive(move || tf("row.edit", &[("name", datapoint_name(dp))]));
+        let name = Signal::derive(move || datapoint_label(unit, dp));
+        let label = Signal::derive(move || tf("row.edit", &[("name", datapoint_label(unit, dp))]));
         let tip = Signal::derive(move || if allowed.get() { t("row.edit_tip") } else { tf("ui.level.write_needs", &[("level", needed.name())]) });
         let expanded = Signal::derive(move || if allowed.get() { editing.get() } else { asking.get() });
         let edit = Callback::new(move |_: ()| {
@@ -690,14 +770,21 @@ pub fn DatapointRow(
     let anchor = format!("#dp-{}", dp.id);
     let supported = Memo::new(move |_| {
         crate::live::round();
-        expert() || hash.get() == anchor || (offered.get() && !crate::status::inactive_datapoint(unit, dp.id))
+        let direct = current.get();
+        let live = live_reading.get();
+        if live.is_none() && let Some(Err(failure)) = &direct { return failure.code() != "device_not_available"; }
+        let reading = live.as_ref().or_else(|| direct.as_ref().and_then(|answer| answer.as_ref().ok()).map(|answer| &answer.reading));
+        !crate::status::uninstalled_datapoint(unit, dp.id, reading)
+            && (expert() || hash.get() == anchor || !crate::status::inactive_datapoint(unit, dp.id))
     });
     let change_level = Signal::derive(move || needed.get().filter(|_| offered.get()));
     move || {
         supported.get().then(|| {
-            let name = Signal::derive(move || datapoint_name(dp));
+            let name = Signal::derive(move || datapoint_label(unit, dp));
             let number = Signal::derive(move || expert().then_some(dp.id));
-            let caption = Callback::new(move |trigger| ui_kit::text::datapoint_label_with_help(name, number, trigger));
+            let render = move |trigger| ui_kit::text::editable_datapoint_label(
+                name, number, trigger, catalogue::graphs::Series::new(unit, dp.id).key());
+            let caption = Callback::new(move |trigger| render(Some(trigger)));
             view! {
                 // `dp-<id>`: the address a link of a help text leads to (`reveal_datapoint`)
                 <tr
@@ -710,7 +797,7 @@ pub fn DatapointRow(
                         <span class="point-label">
                             {match help_key(unit, dp) {
                                 Some(text_key) => view! { <Help text_key=text_key name=name unit=unit dp=dp change_level=change_level caption=Some(caption) /> }.into_any(),
-                                None => ui_kit::text::datapoint_label(name, number),
+                                None => render(None),
                             }}
                         </span>
                     </th>

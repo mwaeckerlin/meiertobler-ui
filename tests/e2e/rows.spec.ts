@@ -166,10 +166,10 @@ test('F3 F19 «Verlauf» beside the value names the last change in its tip and l
   await expect(page.locator('[data-changes="empty"]')).toHaveText('Noch keine Änderung aufgezeichnet.')
 })
 
-/** Label and value of every line of a form, grouped by the panel they stand on. */
+/** Label and value of each setting with a stacked control, grouped by panel. */
 async function formColumns (page: Page, panels: string) {
   return page.locator(panels).evaluateAll((all) => all.map((panel) => Array.from(panel.querySelectorAll('.form-row'))
-    .filter((r) => r.getBoundingClientRect().width > 0)
+    .filter((r) => r.getBoundingClientRect().width > 0 && !r.querySelector(':scope > .form-value > input[type="checkbox"]'))
     .map((r) => {
       const label = (r.querySelector(':scope > .form-label') as HTMLElement).getBoundingClientRect()
       const value = (r.querySelector(':scope > .form-value') as HTMLElement).getBoundingClientRect()

@@ -1,8 +1,8 @@
 //! Independently scaled series sharing the same time window in one chart card.
 
-use crate::charts::{ChartMenu, Line, LineChart, MAX_ROWS, SeriesKey, Timeline, TimelineRow, has_selected_readings, reading_at, timeline_table, unchanged_with_source, with_unit};
+use crate::charts::{ChartMenu, Line, LineChart, MAX_ROWS, SeriesKey, Timeline, TimelineRow, has_selected_readings, reading_at, state_colours, state_swatch, table_chart_label, timeline_table, unchanged_with_source, with_unit};
 use crate::format::{date_time, number};
-use crate::text::{abbreviated, t, table_label};
+use crate::text::{abbreviated, t};
 use crate::view::{layout, level, update_layout};
 use leptos::prelude::*;
 
@@ -21,18 +21,20 @@ pub(crate) fn table_times<'a>(lines: impl Iterator<Item = &'a Line>) -> Vec<f64>
     times.into_iter().rev().take(MAX_ROWS).collect()
 }
 
-fn series_switches(chart: &str, bands: &[Band], states: &[(String, TimelineRow)], range: (f64, f64)) -> AnyView {
+fn series_switches(chart: &str, bands: &[Band], states: &[(String, TimelineRow)], colours: &std::collections::BTreeMap<String, usize>, range: (f64, f64)) -> AnyView {
     let selected_in_editor = has_selected_readings(chart);
     let quantities = bands.iter().flat_map(|band| band.lines.iter().map(move |line| {
         let value = line.last().map(|v| with_unit(v, &band.unit));
         let constant = unchanged_with_source(&line.points, line.bounds, &line.gaps, range.0, range.1, line.explicit_gaps);
-        (&line.key, &line.label, line.slot, constant, value, line.known_empty(), line.starts_hidden(selected_in_editor))
+        let swatch = view! { <SeriesKey colour=line.slot dashed=constant /> }.into_any();
+        (&line.key, &line.label, swatch, value, line.known_empty(), line.starts_hidden(selected_in_editor))
     }));
     let categories = states.iter().map(|(key, row)| {
         let last = row.segments.last();
-        (key, &row.label, last.map_or(0, |s| s.slot), false, last.map(|s| s.label.clone()), last.is_none(), false)
+        let swatch = last.map(|s| state_swatch(colours[&s.label])).into_any();
+        (key, &row.label, swatch, last.map(|s| s.label.clone()), last.is_none(), false)
     });
-    let switches = quantities.chain(categories).map(|(key, label, slot, constant, value, empty, default_off)| {
+    let switches = quantities.chain(categories).map(|(key, label, swatch, value, empty, default_off)| {
         let series_key = key.clone();
         let key = key.clone();
         let chart = chart.to_owned();
@@ -49,7 +51,7 @@ fn series_switches(chart: &str, bands: &[Band], states: &[(String, TimelineRow)]
         view! {
             <label class="series-row" data-series=series_key data-availability=empty.then_some("empty")>
                 <input type="checkbox" role="switch" prop:checked=checked on:change=toggle />
-                <SeriesKey colour=slot dashed=constant />
+                {swatch}
                 <span class="series-name">{abbreviated(label)}</span>
                 <span class="series-value">{abbreviated(&value)}</span>
             </label>
@@ -60,15 +62,18 @@ fn series_switches(chart: &str, bands: &[Band], states: &[(String, TimelineRow)]
 
 fn table(bands: &[Band]) -> AnyView {
     let columns: Vec<_> = bands.iter().flat_map(|band| band.lines.iter().map(move |line| {
-        let label = if band.unit.is_empty() { line.label.clone() } else { format!("{} ({})", line.label, band.unit) };
-        (line, label)
+        let suffix = if band.unit.is_empty() { String::new() } else { format!(" ({})", band.unit) };
+        let label = format!("{}{suffix}", line.label);
+        (line, suffix, label)
     })).collect();
-    let times = table_times(columns.iter().map(|(line, _)| *line));
+    let times = table_times(columns.iter().map(|(line, ..)| *line));
     if times.is_empty() { return view! { <p class="empty">{t("ui.chart.no_data")}</p> }.into_any(); }
-    let headings = columns.iter().map(|(_, label)| view! { <th scope="col">{table_label(label)}</th> }).collect_view();
+    let headings = columns.iter().map(|(line, suffix, _)| view! {
+        <th scope="col">{table_chart_label(&line.label, Some(&line.key), suffix)}</th>
+    }).collect_view();
     let rows = times.into_iter().map(|time| {
-        let cells = columns.iter().map(|(line, label)| {
-            let value = reading_at(line, time).map(|v| number(v, 1)).unwrap_or_else(|| "—".to_owned());
+        let cells = columns.iter().map(|(line, _, label)| {
+            let value = reading_at(line, time).map(|v| number(v, 1)).unwrap_or_default();
             view! { <td data-label=label.clone()>{value}</td> }
         }).collect_view();
         view! { <tr><th scope="row">{date_time(time)}</th>{cells}</tr> }
@@ -92,7 +97,8 @@ pub fn MultiUnitChart(title: String, chart: String, bands: Vec<Band>, #[prop(opt
         {(!bands.is_empty()).then(|| table(&bands))}
         {(!rows.is_empty()).then(|| timeline_table(&rows))}
     };
-    let panel = menu.panel(series_switches(&chart, &bands, &states, range), Some(tables.into_any()));
+    let colours = state_colours(rows.iter(), Default::default());
+    let panel = menu.panel(series_switches(&chart, &bands, &states, &colours, range), Some(tables.into_any()));
     let drawings = bands.into_iter().map(|section| {
         let key = format!("{chart}:unit:{}", section.key);
         let heading = if section.unit.is_empty() { section.lines.first().map(|line| line.short.clone()).unwrap_or_default() } else { section.unit.clone() };
@@ -103,7 +109,7 @@ pub fn MultiUnitChart(title: String, chart: String, bands: Vec<Band>, #[prop(opt
         let prefs = layout();
         let rows: Vec<_> = states.iter().filter(|(key, _)| prefs.series_visible(&state_chart, key, false))
             .map(|(_, row)| row.clone()).collect();
-        (!rows.is_empty()).then(|| view! { <Timeline title=t("ui.table.state") rows=rows from=range.0 to=range.1 band=true /> })
+        (!rows.is_empty()).then(|| view! { <Timeline title=t("ui.table.state") rows=rows from=range.0 to=range.1 band=true colours=colours.clone() /> })
     };
     view! {
         <figure class="chart chart-bands" data-chart=chart>

@@ -635,8 +635,9 @@ async fn oidc_callback(
     };
     let active = state.sessions.create_for(credentials, serial, identity.name.clone(), Some(identity.subject.clone()), Some(identity.id_token), identity.may_configure);
     tracing::info!(user = %identity.name, "OpenID Connect sign-in");
+    let target = format!("{}?oidc_complete=1", state.settings.base_path);
     continue_to(
-        &state.settings.base_path,
+        &target,
         vec![state.cookie(SESSION_COOKIE, &active.id, "Strict", None), state.cookie(FLOW_COOKIE, "", "Lax", Some(0))],
     )
 }
@@ -774,7 +775,7 @@ async fn inactive_datapoints(State(state): State<Shared>, headers: HeaderMap) ->
     let observed = match &snapshot.device { Some(DeviceView::Read(series)) => Some(series), _ => None };
     if let Some(series) = observed {
         for (key, value) in series {
-            if matches!(value, Observation::Missing | Observation::Unavailable)
+            if matches!(value, Observation::Unconnected | Observation::Unavailable)
                 || matches!(value, Observation::Value(number) if *number == 0.0 && (
                     (key.unit == Unit::Controller && matches!(key.id, 2053 | 2703))
                     || (key.unit.kind() == catalogue::UnitKind::Circuit && key.id == 5804))) {

@@ -38,6 +38,7 @@ pub(crate) struct Observed {
 #[derive(Default)]
 struct Connection {
     last: Option<Instant>,
+    https_confirmed: bool,
     outage: Option<(Instant, DeviceError)>,
     /// A discovery still collecting documents must not restore a snapshot invalidated meanwhile.
     generation: u64,
@@ -123,6 +124,7 @@ const CONNECT_RETRY_DELAY: Duration = Duration::from_millis(500);
 
 pub struct Device {
     url: String,
+    https_probe: Option<(String, reqwest::Client)>,
     client: reqwest::Client,
     /// Timeout of one request and the minimum gap between two; the settings dialog changes both.
     timing: std::sync::Mutex<(Duration, Duration)>,
@@ -166,17 +168,66 @@ fn chain(error: &(dyn std::error::Error + 'static)) -> String {
     parts.join(": ")
 }
 
+fn connection_refused(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current = Some(error);
+    while let Some(cause) = current {
+        if cause.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::ConnectionRefused) {
+            return true;
+        }
+        current = cause.source();
+    }
+    false
+}
+
+fn smartguard_challenge(headers: &reqwest::header::HeaderMap) -> bool {
+    headers.get_all(reqwest::header::WWW_AUTHENTICATE).iter().filter_map(|value| value.to_str().ok()).any(|value| {
+        let Some((scheme, params)) = value.trim().split_once(char::is_whitespace) else { return false };
+        scheme.eq_ignore_ascii_case("Basic") && params.split(',').any(|param| {
+            param.split_once('=').is_some_and(|(name, value)| {
+                name.trim().eq_ignore_ascii_case("realm") && value.trim().eq_ignore_ascii_case("\"SmartGuard\"")
+            })
+        })
+    })
+}
+
+async fn log_connect_retry(path: &str, error: reqwest::Error) {
+    let error = error.without_url();
+    tracing::warn!(path, error = %chain(&error), retry_after_ms = CONNECT_RETRY_DELAY.as_millis() as u64, "the connection to the SmartGuard failed; trying once more");
+    tokio::time::sleep(CONNECT_RETRY_DELAY).await;
+}
+
 impl Device {
     pub fn new(url: &str, trust: DeviceTrust, timeout: Duration, gap: Duration) -> Result<Device, String> {
+        let mut parsed = reqwest::Url::parse(url).map_err(|_| "the SmartGuard address is invalid".to_owned())?;
+        let pinned = trust.has_pin();
+        let https = if parsed.scheme() == "http" && parsed.port().is_none() {
+            parsed.set_scheme("https").map_err(|_| "the SmartGuard address cannot use HTTPS".to_owned())?;
+            parsed.set_password(None).map_err(|_| "the SmartGuard address has no host".to_owned())?;
+            parsed.set_username("").map_err(|_| "the SmartGuard address has no host".to_owned())?;
+            parsed.set_query(None);
+            parsed.set_fragment(None);
+            Some(parsed.as_str().trim_end_matches('/').to_owned())
+        } else {
+            None
+        };
+        if pinned && parsed.scheme() == "http" {
+            tracing::warn!("SMARTGUARD_CERT_SHA256 has no effect on an explicit plain HTTP port");
+        }
         let tls = Arc::new(trust).client_config()?;
-        let client = reqwest::Client::builder()
+        let client_builder = |tls| reqwest::Client::builder()
             .use_preconfigured_tls(tls)
             .pool_max_idle_per_host(0)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| format!("the HTTP client cannot be built: {e}"))?;
+            .redirect(reqwest::redirect::Policy::none());
+        let client_error = |error: reqwest::Error| format!("the HTTP client cannot be built: {error}");
+        let url = if pinned { https.as_deref().unwrap_or(url) } else { url }.to_owned();
+        // Only a direct connection can tell whether the controller's HTTPS port is closed.
+        let https_probe = https.filter(|_| !pinned).map(|url| {
+            client_builder(tls.clone()).no_proxy().build().map(|client| (url, client))
+        }).transpose().map_err(client_error)?;
+        let client = client_builder(tls).build().map_err(client_error)?;
         Ok(Device {
-            url: url.to_owned(),
+            url,
+            https_probe,
             client,
             timing: std::sync::Mutex::new((timeout, gap)),
             timing_changed: tokio::sync::Notify::new(),
@@ -196,6 +247,22 @@ impl Device {
         *self.timing.lock().expect("timing lock")
     }
 
+    async fn wait_for_device(&self, last: Option<Instant>) -> Duration {
+        loop {
+            let changed = self.timing_changed.notified();
+            let (timeout, gap) = self.timing();
+            match last {
+                Some(previous) if Instant::now() < previous + gap => {
+                    tokio::select! {
+                        _ = tokio::time::sleep_until(previous + gap) => {}
+                        _ = changed => {}
+                    }
+                }
+                _ => return timeout,
+            }
+        }
+    }
+
     fn classify(&self, error: reqwest::Error, timeout: Duration) -> DeviceError {
         // the text of a request error holds its address, user information and query included
         let error = error.without_url();
@@ -208,6 +275,51 @@ impl Device {
         DeviceError::Unreachable { detail: chain(&error) }
     }
 
+    async fn request_base(&self, connection: &mut Connection) -> Result<&str, DeviceError> {
+        let Some((https, probe)) = &self.https_probe else { return Ok(&self.url) };
+        if connection.https_confirmed {
+            return Ok(https);
+        }
+
+        let timeout = self.wait_for_device(connection.last).await;
+        let path = crate::app::IDENTITY_PATH;
+        let url = format!("{https}{path}");
+        // Some SmartGuard firmware answers HTTP but accepts authenticated requests only over TLS.
+        // Probe with no credentials and remember the selected transport for reads and writes.
+        let request = || probe.get(&url).timeout(timeout).send();
+        let response = match request().await {
+            Err(error) if error.is_connect() && !connection_refused(&error) && trust_detail(&error).is_none() => {
+                log_connect_retry(path, error).await;
+                request().await
+            }
+            response => response,
+        };
+        let result = match response {
+            Ok(response) => {
+                let status = response.status();
+                let is_smartguard = match status {
+                    reqwest::StatusCode::OK => response.json::<Value>().await
+                        .is_ok_and(|identity| crate::app::serial_of(&identity).is_ok()),
+                    reqwest::StatusCode::UNAUTHORIZED => smartguard_challenge(response.headers()),
+                    _ => false,
+                };
+                if is_smartguard {
+                    connection.https_confirmed = true;
+                    tracing::warn!("using HTTPS for the SmartGuard; set SMARTGUARD_CERT_SHA256 to check its certificate");
+                    Ok(https.as_str())
+                } else {
+                    Err(DeviceError::InvalidResponse {
+                        detail: format!("the HTTPS endpoint did not identify itself as a SmartGuard (status {})", status.as_u16()),
+                    })
+                }
+            }
+            Err(error) if error.is_connect() && connection_refused(&error) => Ok(self.url.as_str()),
+            Err(error) => Err(self.classify(error, timeout)),
+        };
+        connection.last = Some(Instant::now());
+        result
+    }
+
     /// Sends one request; waits for the previous one and the minimum gap.
     async fn send(&self, connection: &mut Connection, credentials: &Credentials, path: &str, body: Option<&Value>) -> Result<(u16, String), DeviceError> {
         // the requests queue on the lock in the order they come, one at a time to the device; the
@@ -216,41 +328,28 @@ impl Device {
         if body.is_some() && connection.outage.is_some() {
             return Err(DeviceError::OfflineWrite);
         }
-        let timeout = loop {
-            let changed = self.timing_changed.notified();
-            let (timeout, gap) = self.timing();
-            match connection.last {
-                Some(previous) if Instant::now() < previous + gap => {
-                    tokio::select! {
-                        _ = tokio::time::sleep_until(previous + gap) => {}
-                        _ = changed => {}
-                    }
-                }
-                _ => break timeout,
-            }
-        };
-        let url = format!("{}{}", self.url, path);
-        let request = || {
-            match body {
-                None => self.client.get(&url),
-                Some(value) => self
-                    .client
-                    .post(&url)
-                    .header(reqwest::header::CONTENT_TYPE, "text/plain")
-                    .body(serde_json::json!({ "value": value }).to_string()),
-            }
-            .basic_auth(&credentials.username, Some(&credentials.password))
-            .timeout(timeout)
-        };
         let result = async {
+            let base = self.request_base(connection).await?;
+            let timeout = self.wait_for_device(connection.last).await;
+            let url = format!("{base}{path}");
+            let request = || {
+                match body {
+                    None => self.client.get(&url),
+                    Some(value) => self
+                        .client
+                        .post(&url)
+                        .header(reqwest::header::CONTENT_TYPE, "text/plain")
+                        .body(serde_json::json!({ "value": value }).to_string()),
+                }
+                .basic_auth(&credentials.username, Some(&credentials.password))
+                .timeout(timeout)
+            };
             // a connection that cannot be set up (name lookup, refused, unreachable) has sent nothing,
             // so it is tried once more, a write included; a connection that dropped later is not
             let response = match request().send().await {
                 Ok(response) => response,
                 Err(e) if e.is_connect() && trust_detail(&e).is_none() => {
-                    let e = e.without_url();
-                    tracing::warn!(path, error = %chain(&e), retry_after_ms = CONNECT_RETRY_DELAY.as_millis() as u64, "the connection to the SmartGuard failed; trying once more");
-                    tokio::time::sleep(CONNECT_RETRY_DELAY).await;
+                    log_connect_retry(path, e).await;
                     request().send().await.map_err(|e| self.classify(e, timeout))?
                 }
                 Err(e) => return Err(self.classify(e, timeout)),
@@ -448,6 +547,89 @@ mod tests {
 
     fn login() -> Credentials {
         Credentials { username: "installer".into(), password: "secret".into() }
+    }
+
+    fn device_with_probe(port: u16, probe_url: String) -> Device {
+        let mut device = Device::new("http://127.0.0.1", DeviceTrust::new(None), Duration::from_secs(3), Duration::ZERO).unwrap();
+        device.url = format!("http://127.0.0.1:{port}");
+        device.https_probe.as_mut().unwrap().0 = probe_url;
+        device
+    }
+
+    #[test]
+    fn a_standard_http_address_can_upgrade_and_an_explicit_http_port_stays_plain() {
+        let make = |url, pin| Device::new(url, DeviceTrust::new(pin), Duration::from_secs(3), Duration::ZERO).unwrap();
+        for url in ["http://smartguard.local", "http://smartguard.local:80", "http://probe:secret@smartguard.local/?q=1#fragment"] {
+            let standard = make(url, None);
+            assert_eq!(standard.https_probe.as_ref().map(|(url, _)| url.as_str()), Some("https://smartguard.local"));
+            let pinned = make(url, Some([0; 32]));
+            assert!(pinned.https_probe.is_none());
+            assert_eq!(pinned.url, "https://smartguard.local");
+        }
+        for pin in [None, Some([0; 32])] {
+            let plain = make("http://smartguard.local:8080", pin);
+            assert!(plain.https_probe.is_none());
+            assert_eq!(plain.url, "http://smartguard.local:8080");
+        }
+    }
+
+    #[test]
+    fn the_https_probe_recognizes_the_smartguard_basic_realm() {
+        use reqwest::header::{HeaderMap, HeaderValue, WWW_AUTHENTICATE};
+        let mut headers = HeaderMap::new();
+        headers.append(WWW_AUTHENTICATE, HeaderValue::from_static("Basic realm=\"Other\""));
+        assert!(!smartguard_challenge(&headers));
+        headers.append(WWW_AUTHENTICATE, HeaderValue::from_static("basic  realm = \"SmartGuard\", charset=\"UTF-8\""));
+        assert!(smartguard_challenge(&headers));
+    }
+
+    #[tokio::test]
+    async fn http_address_prefers_https_without_sending_credentials_to_http() {
+        let fake = smartguard_fake::start_local(smartguard_fake::FakeConfig {
+            username: login().username,
+            password: login().password,
+            tls_name: "4242".into(),
+            slow: Duration::ZERO,
+        }).await.unwrap();
+        let plain = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let unexpected = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // First exercise an unexpected probe response, then use the TLS simulator.
+        let mut device = device_with_probe(plain.local_addr().unwrap().port(), format!("http://{}", unexpected.local_addr().unwrap()));
+        let serve = tokio::spawn(async move {
+            let (mut socket, _) = unexpected.accept().await.unwrap();
+            let mut request = [0; 2048];
+            socket.read(&mut request).await.unwrap();
+            socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        });
+        let path = crate::app::IDENTITY_PATH;
+        assert!(matches!(device.get(&login(), path).await, Err(DeviceError::InvalidResponse { .. })));
+        serve.await.unwrap();
+        device.https_probe.as_mut().unwrap().0 = format!("https://{}", fake.device_address);
+        assert!(device.get(&login(), path).await.unwrap().get("serialNumber").is_some());
+        let denied = Credentials { password: "wrong".into(), ..login() };
+        assert_eq!(device.get(&denied, path).await.unwrap_err(), DeviceError::Unauthorized);
+        assert!(device.connection.lock().await.https_confirmed);
+        assert!(tokio::time::timeout(Duration::from_millis(30), plain.accept()).await.is_err());
+        let requests = fake.requests();
+        assert_eq!(requests.len(), 3, "one probe and both login attempts reached the TLS server");
+        assert!(requests[0].user.is_none(), "the transport probe is anonymous");
+    }
+
+    #[tokio::test]
+    async fn http_address_still_works_when_the_https_port_is_closed() {
+        let closed = tokio::net::TcpSocket::new_v4().unwrap();
+        closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let device = device_with_probe(listener.local_addr().unwrap().port(), format!("https://{}", closed.local_addr().unwrap()));
+        let serve = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 2048];
+            socket.read(&mut request).await.unwrap();
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"value\":1}").await.unwrap();
+        });
+        assert_eq!(device.get_value(&login(), "/datapoints/1").await.unwrap(), 1);
+        assert!(!device.connection.lock().await.https_confirmed);
+        serve.await.unwrap();
     }
 
     #[tokio::test]

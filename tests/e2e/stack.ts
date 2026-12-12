@@ -11,7 +11,7 @@ export function detachedHelp (captions: Locator): Promise<string[]> {
     const name = caption.querySelector('.name') ?? caption
     const help = caption.querySelector('button.help')?.getBoundingClientRect()
     const text = document.createTreeWalker(name, NodeFilter.SHOW_TEXT, {
-      acceptNode: node => node.textContent?.trim() && !node.parentElement?.closest('button, .abbr-definitions, .popover')
+      acceptNode: node => node.textContent?.trim() && !node.parentElement?.closest('button:not([data-edit-label]), .abbr-definitions, .popover')
         ? NodeFilter.FILTER_ACCEPT
         : NodeFilter.FILTER_REJECT
     })
@@ -155,10 +155,15 @@ export async function openMenu (page: Page): Promise<void> {
 export const navigation = (page: Page): Locator => page.locator('header.top nav#primary-navigation')
 
 /**
- * Follows the link of a page in the navigation: a narrow window opens its menu first, and a unit
- * page opens the group «Anlagenteile» first where the group is closed.
+ * Follows a page in the header. Account destinations open the account menu. If a narrow window
+ * hides the main navigation or groups unit pages, open the control that conceals the link.
  */
 export async function openPage (page: Page, name: string): Promise<void> {
+  const profile = page.locator('header.top .account-panel')
+  if (await profile.getByRole('link', { name, exact: true, includeHidden: true }).count()) {
+    await (await accountMenu(page)).getByRole('link', { name, exact: true }).click()
+    return
+  }
   const closedMenu = page.locator('header.top .menu-button[aria-expanded="false"]')
   const closedGroup = page.locator('header.top[data-layout="wide"]:not([data-inline-groups]) nav li.group[data-open="false"]')
     .filter({ has: page.getByRole('link', { name, exact: true, includeHidden: true }) })
@@ -195,8 +200,8 @@ export async function cardRows (cardLocator: Locator): Promise<Array<{ name: str
     // whitespace as the matchers of Playwright read it: a protected space between number and unit is a space
     const plain = (text: string | null | undefined): string => (text ?? '').replace(/\s+/g, ' ').trim()
     const own = Array.from(dd.childNodes).filter(n => n.nodeType === Node.TEXT_NODE ||
-      (n instanceof HTMLElement && !n.matches('small, .temperature-range'))).map(n => n.textContent ?? '').join('')
-    return { name: plain(dt.textContent), value: plain(own), small: plain(dd.querySelector('small')?.textContent) }
+      (n instanceof HTMLElement && !n.matches('small, .temperature-range, .reading-diagnostic'))).map(n => n.textContent ?? '').join('')
+    return { name: plain(dt.textContent), value: plain(own), small: plain(dd.querySelector('small, .reading-diagnostic p')?.textContent) }
   }))
 }
 

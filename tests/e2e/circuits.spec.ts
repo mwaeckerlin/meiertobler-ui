@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { amountField, base, chooseLevel, csrf, datapointsOf, deviceValue, fake, loggedIn, openChartMenu, openEditor, posts, reset, settled } from './stack'
+import { amountField, base, chooseLevel, csrf, deviceValue, fake, loggedIn, openChartMenu, openEditor, posts, reset, settled } from './stack'
 
 test('without a database names are retained only in the confirmed browser profile and legacy data stays untouched', async ({ page }) => {
   await reset()
@@ -52,7 +52,7 @@ test('F36 automatic circuit settings show the detected use and pool control even
   await expect(control.locator('option:checked')).toHaveText('Automatisch · Extern')
 })
 
-test('F3 F36 expert sees every external pool datapoint and can change its stored temperature setpoint', async ({ page }) => {
+test('F3 F36 expert sees available external pool settings and can change its stored temperature setpoint', async ({ page }) => {
   await reset()
   await fake('config', 'POST', { unit: '1/1', config: { label: '50: Pool Anforderung extern', enabled: true } })
   const before = Number(await deviceValue('1/1', 5801))
@@ -72,11 +72,9 @@ test('F3 F36 expert sees every external pool datapoint and can change its stored
   for (const id of [1002, 5201, 5802]) await expect(row(id)).toHaveCount(0)
 
   await chooseLevel(page, 'expert')
-  await expect(rows).toHaveCount(datapointsOf('1/1'))
-  await expect(row(1002)).toContainText('Kein Messwert')
+  await expect(row(1002)).toHaveCount(0)
   await expect(row(5201)).toBeVisible()
-  await expect(row(5802).locator('.unavailable')).toHaveText('nicht verfügbar')
-  await expect(row(5802).locator('[data-action="edit"]')).toHaveCount(0)
+  await expect(row(5802)).toHaveCount(0)
   await expect(target.getByRole('rowheader')).toContainText('Schwimmbad Temperatur Sollwert')
   await expect(target).toHaveAttribute('data-editable', 'true')
   await openEditor(target)
@@ -142,7 +140,7 @@ test('F36 personal names and pool or building settings follow the circuit and th
     await page.goto(root + '/unit/1/2')
     for (const id of [5071, 5072, 5201, 5222]) await expect(page.locator(`tr[data-datapoint="${id}"]`)).toBeVisible()
     await expect(page.locator('tr[data-datapoint="5801"]')).toHaveCount(1)
-    await expect(page.locator('tr[data-datapoint="5804"]')).toBeVisible()
+    await expect(page.locator('tr[data-datapoint="5804"]')).toHaveCount(0)
     await page.goto(root + '/system')
     const unavailable = page.locator('.inactive-datapoints tr[data-unit="1/2"][data-datapoint="5804"]')
     await expect(unavailable).toContainText('Hallenbad')
@@ -184,10 +182,24 @@ test('F36 personal names and pool or building settings follow the circuit and th
     await expect(page.locator('[data-card="circuit:1/2"] h3')).toHaveText(heading)
     await page.goto(root + '/temperature')
     await expect(page.locator('.shift-circuit[data-unit="1/2"] h2')).toHaveText(heading)
+    await page.route('**/api/energy/report?**', async route => {
+      const response = await route.fetch()
+      const data = await response.json()
+      const { report } = data
+      const circuit = 'circuit_1_2'
+      if (!report.consumers.includes(circuit)) report.consumers.push(circuit)
+      report.total.covered = Math.max(report.total.covered, 60)
+      report.total.kwh = Math.max(report.total.kwh, 1)
+      report.total.consumers[circuit] = {
+        kwh: 1, energy_chf: 0, chf: 0, fee_chf: 0, untariffed_kwh: 1, high_kwh: 0, low_kwh: 0,
+        unresolved: { kwh: false, chf: false }
+      }
+      await route.fulfill({ response, json: data })
+    })
     await page.goto(root + '/energy')
     const buildingCosts = page.getByRole('group', { name: heading, exact: true })
     await expect(buildingCosts.getByRole('spinbutton', { name: 'Raumtemperatur SOLL Heizen (°C)', exact: true })).toBeVisible()
-    await expect(page.locator('.energy-costs [data-consumer="circuit_1_2"]')).toHaveCount(0)
+    await expect(page.locator('.energy-costs [data-consumer="circuit_1_2"] th')).toHaveText(heading)
   } finally {
     await page.request.post(root + '/api/view', { headers: { 'x-csrf-token': await csrf(page, root) }, data: { level: before.level ?? 'standard', layout: before.layout ?? {} } })
   }

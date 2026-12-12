@@ -59,6 +59,8 @@
   --accent: var(--blue-deep);
   --on-accent: var(--white);
   --on-fill: var(--white);
+  --timeline-lightness: 46%;
+  --timeline-ink: var(--white);
   --on-fill-light: var(--ink-0);
   --on-series-1: var(--black);
   --on-series-2: var(--ink-0);
@@ -141,6 +143,8 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
+    --timeline-lightness: 76%;
+    --timeline-ink: var(--ink-0);
     --page: var(--night-0);
     --surface: var(--night-1);
     --plot: color-mix(in oklab, var(--night-0) 45%, var(--night-1));
@@ -180,6 +184,8 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
+  --timeline-lightness: 76%;
+  --timeline-ink: var(--ink-0);
   --page: var(--night-0);
   --surface: var(--night-1);
   --plot: color-mix(in oklab, var(--night-0) 45%, var(--night-1));
@@ -299,6 +305,7 @@ button.link:enabled:hover { background: none; color: var(--accent-strong); }
 }
 .menu-item:is(:hover, :focus-visible) { background: var(--hover); color: var(--accent-strong); }
 .menu-item:active { background: var(--pressed); }
+.menu-item-label { display: inline-flex; align-items: center; gap: var(--short); min-inline-size: 0; }
 :focus-visible { outline: 0.1875rem solid var(--accent); outline-offset: 0.125rem; }
 
 /* choices: labelled radio buttons or checkboxes in a fieldset without a frame */
@@ -466,6 +473,7 @@ header.top .status-ok-symbol { display: none; }
 .account-panel p { margin: 0; }
 /* the user in full at the head of the account menu; a long name wraps */
 .account-panel .account-name { display: flex; align-items: center; gap: var(--short); padding-bottom: var(--short); border-bottom: var(--hairline) solid var(--line); font-weight: 600; overflow-wrap: anywhere; }
+.account-panel .menu-item[aria-current="page"] { color: var(--accent-strong); font-weight: 600; }
 
 /* wide: every page in the line, the navigation takes the room between the brand and the status */
 header.top[data-layout="wide"] > nav.tabs { flex: 1 1 auto; min-width: 0; }
@@ -475,7 +483,9 @@ header.top[data-layout="wide"] nav.tabs > ul > li > :is(a, .group-toggle),
 header.top[data-layout="wide"][data-inline-groups] .group-links a {
   padding-inline: clamp(0.375rem, calc(2.5vw - 1.625rem), 0.625rem);
 }
-header.top[data-layout="wide"] .nav-icon, header.top[data-layout="wide"] .menu-button { display: none; }
+header.top[data-layout="wide"] .menu-button,
+header.top[data-layout="wide"] nav.tabs > ul > li > :is(a, .group-toggle) .menu-item-label > svg,
+header.top[data-layout="wide"][data-inline-groups] .group-links .menu-item-label > svg { display: none; }
 header.top[data-layout="wide"][data-inline-groups] .group-toggle { display: none; }
 header.top[data-layout="wide"][data-inline-groups] .group-links { display: flex; gap: var(--close); }
 header.top[data-layout="wide"][data-inline-groups] .group-links a { border-radius: var(--radius-round); }
@@ -522,8 +532,8 @@ header.top:not([data-layout="wide"]) li.group > .group-links {
 header.top:not([data-layout="wide"]) li.group { grid-column: 1 / -1; }
 header.top:not([data-layout="wide"]) nav.tabs :is(a, .group-toggle) { white-space: normal; overflow-wrap: anywhere; }
 header.top:not([data-layout="wide"]) nav.tabs a { padding-block: 0.625rem; font-size: 1rem; border-radius: var(--radius-control); }
-header.top:not([data-layout="wide"]) .nav-icon { display: inline-flex; color: var(--accent); }
-header.top:not([data-layout="wide"]) nav.tabs a[aria-current="page"] .nav-icon { color: inherit; }
+header.top nav.tabs .menu-item-label > svg { color: var(--accent); }
+header.top nav.tabs a[aria-current="page"] .menu-item-label > svg { color: inherit; }
 /* the group names its pages like a heading; its pages stand under it, indented */
 header.top:not([data-layout="wide"]) .group-toggle { pointer-events: none; margin-top: var(--short); padding-inline: 0.75rem; color: var(--text); font-weight: 600; background: none; box-shadow: none; }
 header.top:not([data-layout="wide"]) .group-toggle .chevron { display: none; }
@@ -688,6 +698,8 @@ button.help { width: 1rem; height: 1rem; min-height: 0; padding: 0; margin-inlin
 button.help::before { content: "i"; }
 button.help[aria-expanded="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .help-attachment { display: inline-block; white-space: nowrap; }
+.editable-point-name .help-attachment { display: inline; }
+.editable-point-name .help-attachment::before { content: "\2060"; }
 
 /* value fields */
 .number { display: inline-flex; align-items: center; gap: var(--close); }
@@ -919,9 +931,13 @@ button.action[aria-expanded="true"] { color: var(--accent); }
 .slot > .chart-frame { flex: 0 0 auto; }
 .card-heading { display: flex; align-items: start; gap: var(--short); flex: none; min-inline-size: 0; min-block-size: 2.75rem; }
 .card-heading:focus-within { position: relative; z-index: 1; }
-.card-heading > .card-title { flex: 1; align-self: start; min-inline-size: 0; margin: 0; padding: .7rem 0; font-family: inherit; font-size: 1rem; font-weight: 650; line-height: 1.35; color: var(--text); overflow-wrap: anywhere; hyphens: auto; }
-.card-heading .card-name { display: block; text-align: start; font: inherit; color: inherit; hyphens: inherit; overflow-wrap: inherit; padding: 0; min-block-size: 0; background: transparent; border: 0; box-shadow: none; }
-.card-heading .card-name:is(:hover, :focus-visible) { color: var(--accent-strong); }
+.card-title { margin: 0; font-family: inherit; font-size: 1rem; font-weight: 650; line-height: 1.35; color: var(--text); overflow-wrap: anywhere; hyphens: auto; }
+.card-heading > .card-title { flex: 1; align-self: start; min-inline-size: 0; padding: .7rem 0; }
+:is(.card-heading .card-name, .editable-label) { text-align: start; font: inherit; color: inherit; hyphens: inherit; overflow-wrap: inherit; padding: 0; min-block-size: 0; min-inline-size: 0; max-inline-size: 100%; background: transparent; border: 0; box-shadow: none; }
+.card-heading .card-name { display: block; }
+.editable-label { cursor: pointer; }
+:is(.card-heading .card-name, .editable-label):is(:hover, :focus-visible) { color: var(--accent-strong); }
+.label-rename input { inline-size: min(100%, 18rem); min-inline-size: 0; min-block-size: 0; padding: var(--hairline) var(--close); font: inherit; }
 .board .card-heading :is(.chart-menu-button, .board-grip) { flex: none; margin: 0; }
 .board .card-heading .chart-rename { margin: 0; }
 .card-heading .chart-menu-button { display: inline-grid; place-items: center; flex: none; inline-size: 2.75rem; block-size: 2.75rem; padding: var(--short); border-color: transparent; box-shadow: none; background: transparent; color: var(--text-quiet); }
@@ -1058,11 +1074,6 @@ button.action[aria-expanded="true"] { color: var(--accent); }
 .chart .scatter-selection { fill: none; stroke: var(--text); stroke-width: 2; pointer-events: none; }
 :is(.chart, .chart-options) .key .ref { stroke: var(--reference); }
 :is(.chart, .chart-options) .key .dashed { stroke-dasharray: 6 4; }
-.chart .unchanged { margin-top: var(--short); font-size: var(--size-small); }
-.chart .unchanged summary { color: var(--text-quiet); }
-.chart .unchanged dl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--close) var(--gap); margin: var(--close) 0 0; }
-.chart .unchanged dt { color: var(--text-quiet); }
-.chart .unchanged dd { margin: 0; }
 
 .s1 { stroke: var(--series-1); --fill: var(--series-1); --on-fill: var(--on-series-1); }
 .s2 { stroke: var(--series-2); --fill: var(--series-2); --on-fill: var(--on-series-2); }
@@ -1083,6 +1094,16 @@ button.action[aria-expanded="true"] { color: var(--accent); }
 /* slot 0 of a filled part: the reference ink, for a projection of every consumer together */
 .s0 { stroke: var(--reference); --fill: var(--reference); --on-fill: var(--on-fill-light); }
 .chart .fill { fill: var(--fill); stroke: none; }
+:is(.reading-feature > .value, .pie-feature > dd) {
+  max-inline-size: 100%;
+  margin: 0;
+  text-align: center;
+  font-size: clamp(1.5rem, calc(18cqi - 1rem), 4rem);
+  font-weight: 700;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
 .pie-body {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
@@ -1092,6 +1113,11 @@ button.action[aria-expanded="true"] { color: var(--accent); }
 .pie-plot { display: block; inline-size: min(100%, 15rem); block-size: auto; margin-inline: auto; }
 .chart .pie-segment { fill: var(--fill); stroke: none; }
 .pie-amounts { min-inline-size: 0; }
+.pie-amounts:has(> .pie-feature) { container-type: inline-size; }
+.pie-feature { display: flex; flex-direction: column; margin: 0 0 var(--gap); }
+.pie-feature > dd { order: -1; }
+.feature-caption { color: var(--text-muted); text-align: center; overflow-wrap: anywhere; }
+.reading-feature > .feature-caption { grid-column: 1; }
 .pie-legend { margin: 0; padding: 0; list-style: none; }
 .pie-legend li {
   display: grid;
@@ -1104,8 +1130,8 @@ button.action[aria-expanded="true"] { color: var(--accent); }
 .pie-name { overflow-wrap: anywhere; }
 .pie-amount, .pie-share { font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
 .pie-share { font-weight: 650; }
-.pie-total { display: flex; justify-content: space-between; flex-wrap: wrap; gap: var(--short); border-block-start: var(--hairline) solid var(--line); margin: var(--short) 0 0; padding-block-start: var(--short); }
-.pie-total dd { margin: 0; font-weight: 650; font-variant-numeric: tabular-nums; }
+:is(.pie-total, .reading-sum) { display: flex; justify-content: space-between; flex-wrap: wrap; gap: var(--short); border-block-start: var(--hairline) solid var(--line); margin: var(--short) 0 0; padding-block-start: var(--short); }
+:is(.pie-total, .reading-sum) dd { margin: 0; font-weight: 650; font-variant-numeric: tabular-nums; }
 @container chart-card (max-width: 16rem) {
   .pie-legend li { grid-template-columns: var(--short) minmax(0, 1fr) auto; }
   .pie-name { grid-column: 2 / -1; }
@@ -1119,7 +1145,12 @@ button.action[aria-expanded="true"] { color: var(--accent); }
 .timeline-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--close); align-items: center; }
 .timeline-label { color: var(--text-quiet); font-size: var(--size-small); overflow-wrap: anywhere; hyphens: auto; }
 .timeline-track { position: relative; height: 1.5rem; container-type: inline-size; background: var(--plot); border-radius: var(--radius-control); }
-.timeline .bar { position: absolute; top: 0.125rem; bottom: 0.125rem; left: calc(var(--start) * 1%); width: calc(var(--width) * 1%); min-width: 0.25rem; display: flex; align-items: center; overflow: hidden; border-radius: 0.25rem; background: var(--fill); color: var(--on-fill); }
+.timeline .bar, .state-swatch { background-color: oklch(var(--timeline-lightness) 0.13 var(--state-hue)); print-color-adjust: exact; }
+.timeline .bar { position: absolute; top: 0.125rem; bottom: 0.125rem; left: calc(var(--start) * 1%); width: calc(var(--width) * 1%); min-width: 0.25rem; display: flex; align-items: center; overflow: hidden; border-radius: 0.25rem; color: var(--timeline-ink); }
+.state-legend { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--close) var(--gap); margin: var(--short) 0 0; padding: 0; list-style: none; font-size: var(--size-small); }
+.state-legend li { display: inline-flex; align-items: baseline; gap: var(--close); max-inline-size: 100%; }
+.state-swatch { display: inline-block; align-self: center; flex: none; inline-size: var(--gap); block-size: var(--short); border-radius: var(--radius-control); }
+.state-name { min-inline-size: 0; overflow-wrap: anywhere; hyphens: auto; }
 .timeline .bar-text { padding-inline: 0.375rem; white-space: nowrap; font-size: clamp(0rem, calc((var(--width) * 1cqw - var(--chars) * 0.5rem - 0.75rem) * 1000), var(--size-small)); }
 .timeline-axis .timeline-track { height: 1.25rem; background: none; }
 .timeline-tick { position: absolute; left: calc(var(--at) * 1%); color: var(--text-muted); font-size: var(--size-tick); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -1131,8 +1162,6 @@ button.action[aria-expanded="true"] { color: var(--accent); }
   .timeline-rows { gap: var(--close); }
   .timeline-row { grid-template-columns: minmax(0, 38%) minmax(0, 1fr); gap: var(--short); }
   .timeline-label { line-height: 1.25; }
-  .timeline .chart-ends { grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); row-gap: 0; }
-  .timeline .chart-ends li { padding-block: var(--hairline); line-height: 1.3; }
 }
 @container chart (max-width: 20em) {
   .chart .series-row { grid-template-columns: var(--chart-switch) var(--chart-key) minmax(0, 1fr); row-gap: 0; }
@@ -1140,12 +1169,10 @@ button.action[aria-expanded="true"] { color: var(--accent); }
   .chart .series-value { grid-column: 3; }
   .chart-ends li { grid-template-columns: var(--chart-key) minmax(0, 1fr); }
   .chart .chart-ends .series-value { grid-column: 2; min-inline-size: 0; white-space: normal; overflow-wrap: anywhere; hyphens: auto; }
-  .chart .unchanged dl { grid-template-columns: minmax(0, 1fr); }
-  .chart .unchanged dd { margin-block-end: var(--short); }
 }
 @container chart (max-width: 14em) {
   .chart { padding-inline: var(--short); }
-  .chart .facts, .chart .series-title, .chart .unchanged { min-inline-size: 0; overflow-wrap: anywhere; hyphens: auto; }
+  .chart .facts, .chart .series-title { min-inline-size: 0; overflow-wrap: anywhere; hyphens: auto; }
   .chart .chart-ends li > span:not(.series-value) { grid-column: 1 / -1; grid-row: 2; }
   .chart .chart-ends .key { grid-column: 1; grid-row: 1; }
   .chart .chart-ends .series-value { grid-column: 2; grid-row: 1; text-align: start; }
@@ -1305,9 +1332,12 @@ dialog.chart-editor {
   dialog.chart-editor {
     inline-size: calc(100% - 2 * min(var(--short), 2vi));
     max-block-size: calc(100dvh - 2 * min(var(--short), 2vi));
+    scrollbar-width: thin;
   }
-  .chart-editor form { padding: min(var(--gap), 4vi); }
-  .chart-editor-heading, .chart-editor-actions { gap: min(var(--short), 1vi); }
+  .chart-editor form { --editor-padding: min(var(--gap), 4vi); padding: var(--editor-padding); }
+  .chart-editor-heading { margin-inline: calc(-1 * var(--editor-padding)); gap: min(var(--short), .75vi); align-items: start; }
+  .chart-editor-heading .overlay-action:focus-visible { outline-offset: -.1875rem; }
+  .chart-editor-actions { gap: min(var(--short), 1vi); }
   .chart-editor-options label, .chart-editor-selected li { padding-inline: min(var(--short), 1.25vi); }
   .chart-editor-reading { hyphens: auto; }
 }

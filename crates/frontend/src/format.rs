@@ -6,16 +6,7 @@ use i18n::Lang;
 use serde_json::Value;
 
 pub use ui_kit::format::{age_text, date_time, day_label, local_day, now_seconds, number, number_plain, time_of_day};
-
-/// Decimals shown for a unit of the catalogue.
-pub fn decimals(unit: Option<&str>, value: f64) -> usize {
-    match unit {
-        Some("°C") | Some("K") => 1,
-        Some("CHF") => 2,
-        _ if value.fract() == 0.0 => 0,
-        _ => 2,
-    }
-}
+pub use ui_kit::format::unit_decimals as decimals;
 
 /// The unit as the interface writes it: `h*1000` becomes `× 1000 h`, `n*1` disappears.
 pub fn unit_label(unit: Option<&str>) -> String {
@@ -57,8 +48,13 @@ pub fn datapoint_name(dp: &Datapoint) -> String {
     label_separators(&i18n::datapoint(lang(), &dp.name))
 }
 
+pub fn datapoint_label(unit: Unit, dp: &Datapoint) -> String {
+    crate::labels::label(&catalogue::graphs::Series::new(unit, dp.id).key(), datapoint_name(dp))
+}
+
 pub fn option_label(dp: &Datapoint, value: i64) -> String {
     match dp.label(value) {
+        Some("Normal") if dp.id == 5005 && lang() == Lang::De => "Normal".to_owned(),
         Some(label) => i18n::option(lang(), label),
         None => tf("value.unknown_option", &[("value", value.to_string())]),
     }
@@ -90,7 +86,7 @@ pub fn range_text(dp: &Datapoint) -> String {
         return format!("{} / {}", boolean_text(dp, true), boolean_text(dp, false));
     }
     if dp.labels.is_some() {
-        return dp.options().iter().map(|(_, l)| i18n::option(lang(), l)).collect::<Vec<_>>().join(", ");
+        return dp.options().into_iter().map(|(value, _)| option_label(dp, value)).collect::<Vec<_>>().join(", ");
     }
     match (dp.min, dp.max) {
         (Some(min), Some(max)) => format!("{} … {}", with_unit(min, dp.unit.as_deref()), with_unit(max, dp.unit.as_deref())),

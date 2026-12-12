@@ -289,9 +289,16 @@ test('F27 F29 a help opened at the lower edge of the window and expanded with «
     return r.top >= -0.5 && r.left >= -0.5 && r.bottom <= window.innerHeight + 0.5 && r.right <= document.documentElement.clientWidth + 0.5
   }), { timeout: 10_000 }).toBe(true)
   const close = popover.getByRole('button', { name: 'Schliessen' })
-  await expect(close).toHaveCount(0)
+  await expect(close).toBeInViewport()
+  await close.click()
+  await expect(popover).toHaveCount(0)
+  await expect(help).toBeFocused()
+  await help.click()
+  await popover.getByRole('button', { name: 'Mehr dazu' }).click()
+  await expect(popover.locator('[data-help-continued]')).toHaveCount(1)
   await page.keyboard.press('Escape')
-  await expect(page.locator('.popover:not([hidden])')).toHaveCount(0)
+  await expect(popover).toHaveCount(0)
+  await expect(help).toBeFocused()
 })
 
 test('F27 F29 at «Einsteiger» a link of a help text that leads to a setting shows that setting in the window', async ({ page }) => {
@@ -523,22 +530,23 @@ test('F28 the answer of a store sent before a new sign-in reports nothing in the
 })
 
 test('F28 a second edit during a pending automatic save retains both changes, including after a retry', async ({ page }) => {
-  await fake('values', 'POST', { unit: 'controller', id: 2703, value: 1 })
   await loggedIn(page, 'postgres')
   await storeView(page, 'postgres', 'standard')
   await page.reload()
   await boardDrawn(page)
-  const grid = card(page, 'grid')
-  await expect(grid.getByText('Smart Grid Status', { exact: true })).toBeVisible()
+  const hotWater = card(page, 'hot_water')
+  const title = 'Warmwasser EG'
+  await expect(hotWater.getByRole('heading')).toHaveText('Warmwasser')
   const first = await holdView(page, 'POST')
   await (await cardMenu(card(page, 'outdoor'))).locator('[data-board-action="remove"]').click()
   const delayed = await first.held
   expect(delayed.request().postDataJSON().layout.hidden).toEqual(['outdoor'])
-  await grid.locator('.card-heading [data-board-action="rename"]').click()
-  await grid.locator('[data-chart-title-input]').fill('Netzstatus')
-  await grid.locator('[data-chart-title-input]').press('Enter')
-  await expect(grid.getByRole('heading')).toHaveText('Netzstatus')
-  const latest = page.waitForRequest(req => new URL(req.url()).pathname === '/api/view' && req.method() === 'POST' && req.postDataJSON().layout.titles?.grid === 'Netzstatus')
+  await hotWater.locator('.card-heading [data-board-action="rename"]').click()
+  const titleInput = hotWater.locator('[data-chart-title-input]')
+  await titleInput.fill(title)
+  await titleInput.press('Enter')
+  await expect(hotWater.getByRole('heading')).toHaveText(title)
+  const latest = page.waitForRequest(req => new URL(req.url()).pathname === '/api/view' && req.method() === 'POST' && req.postDataJSON().layout.titles?.hot_water === title)
   await page.route('**/api/view', async route => {
     if (route.request().method() === 'POST') await route.fulfill(FAILED)
     else await route.continue()
@@ -550,15 +558,18 @@ test('F28 a second edit during a pending automatic save retains both changes, in
   expect(before?.hidden).toEqual(['outdoor'])
   expect(before?.titles ?? {}).toEqual({})
   await expect(card(page, 'outdoor')).toHaveCount(0)
-  await expect(grid.getByRole('heading')).toHaveText('Netzstatus')
+  await expect(hotWater.getByRole('heading')).toHaveText(title)
   await page.unroute('**/api/view')
   await viewNote(page).getByRole('button', { name: 'Erneut versuchen' }).click()
   await expect(viewNote(page)).toHaveCount(0)
-  await expect.poll(async () => (await storedView(page, 'postgres')).layout?.titles?.grid).toBe('Netzstatus')
+  await expect.poll(async () => (await storedView(page, 'postgres')).layout).toMatchObject({
+    hidden: ['outdoor'],
+    titles: { hot_water: title }
+  })
   await page.reload()
   await boardDrawn(page)
   await expect(card(page, 'outdoor')).toHaveCount(0)
-  await expect(grid.getByRole('heading')).toHaveText('Netzstatus')
+  await expect(hotWater.getByRole('heading')).toHaveText(title)
 })
 
 test('F28 without a database a refused automatic browser save keeps the edited board visible and reports the reason', async ({ page }) => {
@@ -621,8 +632,7 @@ test('F20 F29 at «Einsteiger» the settings show equipment first and reveal all
   await expect(energy).toBeInViewport()
   await expect(page.locator('.operating-field[data-setting]').first()).toBeAttached()
   await expect(page.locator('[data-action="show-all-settings"]')).toHaveCount(0)
-  // «Alle Einstellungen» of the account menu
-  const link = (await accountMenu(page)).getByRole('link', { name: 'Alle Einstellungen', exact: true })
+  const link = (await accountMenu(page)).getByRole('link', { name: 'Einstellungen', exact: true })
   await expect(link).toHaveAttribute('href', '/settings?all')
   await link.click()
   await expect(page).toHaveURL(/\/settings\?all$/)
@@ -647,7 +657,7 @@ test('F20 F29 at «Einsteiger» the settings show equipment first and reveal all
   await allShown()
   await page.goto(`${base('postgres')}/system`)
   await expect(page.locator('[data-field="serialNumber"]')).toBeVisible()
-  const systemLink = (await accountMenu(page)).getByRole('link', { name: 'Alle Einstellungen', exact: true })
+  const systemLink = (await accountMenu(page)).getByRole('link', { name: 'Einstellungen', exact: true })
   await expect(systemLink).toHaveAttribute('href', '/settings?all')
   await systemLink.click()
   await allShown()
@@ -683,7 +693,26 @@ test('F20 F29 without a database «Alle Einstellungen» at «Einsteiger» shows 
   await expect(account.locator('select[name="language-menu"]')).toHaveValue('de')
 })
 
-test('F20 F30 a changed «Temperaturfühler zusammenfassen bis» applies to the hot water chart on the way back to the overview, without a reload or a new sign-in', async ({ page }) => {
+const thresholdTest = test.extend<{ resetThreshold: () => Promise<void> }>({
+  resetThreshold: async ({ page }, use) => {
+    let restore: (() => Promise<void>) | undefined
+    await use(async () => {
+      const root = base('postgres')
+      const headers = { 'x-csrf-token': await csrf(page, root) }
+      restore = async () => {
+        const answer = await page.request.post(`${root}/api/operating`, {
+          headers, data: { name: 'CHART_TOGETHER_THRESHOLD', value: null }
+        })
+        expect(answer.status(), 'CHART_TOGETHER_THRESHOLD reset').toBe(200)
+      }
+      await restore()
+    })
+    await restore?.()
+  }
+})
+
+thresholdTest('F20 F30 a changed «Temperaturfühler zusammenfassen bis» applies to the hot water chart on the way back to the overview, without a reload or a new sign-in', async ({ page, resetThreshold }) => {
+  thresholdTest.setTimeout(300_000)
   // the tank B40 and the hot water of the heat pump run 0.7 K apart
   await craftHistory(page, (key, times) => {
     const tank = (i: number): number => 45 + 2 * Math.sin(i / 10)
@@ -692,16 +721,12 @@ test('F20 F30 a changed «Temperaturfühler zusammenfassen bis» applies to the 
     return undefined
   })
   await loggedIn(page, 'postgres')
-  const threshold = async (value: string | null): Promise<void> => {
-    const answer = await page.request.post(`${base('postgres')}/api/operating`, { headers: { 'x-csrf-token': await csrf(page, base('postgres')) }, data: { name: 'CHART_TOGETHER_THRESHOLD', value } })
-    expect(answer.status(), `CHART_TOGETHER_THRESHOLD ${value ?? 'reset'}`).toBe(200)
-  }
-  await threshold(null)
-  try {
+  await resetThreshold()
+  const chart = card(page, 'chart:hot_water')
+  await test.step('Check the two separate lines at the default threshold', async () => {
     await storeView(page, 'postgres', 'standard')
     await page.reload()
     await boardDrawn(page)
-    const chart = lineChart(page, 'Warmwasser')
     await expect(chart.locator('path.series[data-series="3/1/1001"]')).toHaveCount(1, { timeout: 60_000 })
     await expect(chart.locator('path.series[data-series="1007/1/1021"]')).toHaveCount(1)
     await openChartMenu(chart)
@@ -709,14 +734,17 @@ test('F20 F30 a changed «Temperaturfühler zusammenfassen bis» applies to the 
     await page.keyboard.press('Escape')
     // a mark of this page: a reload would remove it
     await page.evaluate(() => { (window as unknown as { kept: boolean }).kept = true })
-    await (await accountMenu(page)).getByRole('link', { name: 'Alle Einstellungen', exact: true }).click()
+  })
+  await test.step('Change the threshold and wait for it to save', async () => {
+    await (await accountMenu(page)).getByRole('link', { name: 'Einstellungen', exact: true }).click()
     const field = page.locator('.operating-field[data-setting="CHART_TOGETHER_THRESHOLD"]')
-    // the unit of the label stands beside the field
     await expect(field.locator('.form-label .name')).toHaveText('Temperaturfühler zusammenfassen bis')
     await expect(field.locator('.form-value > .unit')).toHaveText('Kelvin')
     await field.locator('input').fill('1')
     await waitForSettingsSave(page)
     await expect(field.locator('[data-field="source"]')).toHaveText('im Dialog gespeichert')
+  })
+  await test.step('Return to the overview and check the combined line', async () => {
     await openPage(page, 'Übersicht')
     await boardDrawn(page)
     await openChartMenu(chart)
@@ -726,9 +754,7 @@ test('F20 F30 a changed «Temperaturfühler zusammenfassen bis» applies to the 
     await expect(chart.locator('path.series[data-series="1007/1/1021"]')).toHaveCount(0)
     await expect(chart.locator('path.series[data-series="3/1/1001"]')).toHaveCount(1)
     expect(await page.evaluate(() => (window as unknown as { kept?: boolean }).kept), 'the page was not loaded anew').toBe(true)
-  } finally {
-    await threshold(null)
-  }
+  })
 })
 
 // F23 F30 the cost card and the charts per day
@@ -745,7 +771,7 @@ test('F23 F30 the cost card uses the selected period and counts projections for 
       reportRow({
         label: 'period', start, end, seconds: end - start, covered: 1800,
         chf: factor, kwh: factor * 2,
-        projected_chf: factor * 2, projected_kwh: factor * 4, projected_seconds: 600, forecast_seconds: 1800,
+        projected_chf: factor * 2, projected_kwh: factor * 4, projected_seconds: 600,
         partial: scenario === 'partial', assumed: scenario === 'assumed',
         consumers: { circuit_1_1: consumerCost(factor, factor * 2, factor * 2, factor * 4) }
       }),
@@ -759,22 +785,22 @@ test('F23 F30 the cost card uses the selected period and counts projections for 
   const cost = card(page, 'cost')
   const value = cost.locator('p.value')
   const state = cost.locator('.card')
-  await expect(value).toHaveText('1.50 CHF')
+  await expect(value).toHaveText('3.00 CHF')
   await expect(state).toHaveAttribute('data-state', 'ok')
   await page.getByRole('button', { name: '7 Tage', exact: true }).click()
-  await expect(value).toHaveText('10.50 CHF')
-  await expect(cost.locator('.metric-pair > dd')).toHaveText('10.50 CHF')
+  await expect(value).toHaveText('21.00 CHF')
+  await expect(cost.locator('.metric-pair > dd')).toHaveText('21.00 CHF')
   scenario = 'partial'
   await page.reload()
-  await expect(value).toHaveText('1.50 CHF')
+  await expect(value).toHaveText('3.00 CHF')
   await expect(state).toHaveAttribute('data-state', 'warning')
   scenario = 'assumed'
   await page.reload()
-  await expect(value).toHaveText('1.50 CHF')
+  await expect(value).toHaveText('3.00 CHF')
   await expect(state).toHaveAttribute('data-state', 'warning')
   scenario = 'untariffed'
   await page.reload()
-  await expect(value).toHaveText('3.0 kWh')
+  await expect(value).toHaveText('6.0 kWh')
   await expect(state).toHaveAttribute('data-state', 'warning')
 })
 
@@ -831,47 +857,57 @@ test('F23 F30 the charts per day of the overview draw the stacks of the page «E
   await storeView(page, 'postgres', 'standard', { chosen: true, added: ['chart:energy_day', 'chart:cost_day'] })
   await page.reload()
   await boardDrawn(page)
+  await page.getByRole('button', { name: '7 Tage', exact: true }).click()
   const costs = card(page, 'chart:cost_day')
   const energy = card(page, 'chart:energy_day')
   await expect(costs.getByRole('heading')).toHaveText('Kosten')
   await expect(energy.getByRole('heading')).toHaveText('Energie pro Tag')
   await expect(costs.locator('svg rect[data-projected="true"]')).not.toHaveCount(0, { timeout: 60_000 })
   await expect(energy.locator('svg rect[data-projected="true"]')).not.toHaveCount(0)
-  // the series of each chart in their order, between «Zeit» and «Summe»: the projections last, on top
-  const series = async (chart: Locator): Promise<string[]> => {
+  const series = async (chart: Locator): Promise<{ headers: string[], last: Map<string, number> }> => {
     await openChartTable(chart)
     const headers = (await chart.locator('.chart-options .table thead th').allTextContents()).map(s => s.trim())
+    const values = await chart.locator('.chart-options .table tbody tr').last().locator('td').allTextContents()
     await page.keyboard.press('Escape')
-    return headers
+    return { headers, last: new Map(headers.slice(1).map((name, index) => [name, Number(values[index].trim())])) }
   }
-  const projected = (name: string): string => german['energy.consumer_projection'].replace('{name}', name)
-  const amounts = (plot: Locator): Promise<number[]> => plot.locator('svg g.bar').last().locator('rect[data-value]').evaluateAll(rects => rects.map(rect => Number(rect.getAttribute('data-value'))))
+  const amounts = (plot: Locator, projected = false): Promise<number[]> => plot.locator('svg g.bar').last()
+    .locator(projected ? 'rect[data-value][data-projected]' : 'rect[data-value]:not([data-projected])')
+    .evaluateAll(rects => rects.map(rect => Number(rect.getAttribute('data-value'))).sort((a, b) => a - b))
   // Common energy and fees stay in the installation total until the complete allocation is known.
   const total = german['energy.system_consumption']
-  for (const plot of [energy, costs]) {
-    expect(await series(plot)).toEqual(['Zeit', total, projected(total), 'Summe'])
+  for (const [plot, combined] of [[energy, 14], [costs, 3.55]] as const) {
+    const { headers, last } = await series(plot)
+    expect(headers).toEqual(['Zeit', total, 'Summe'])
+    expect(last.get(total)).toBeCloseTo(combined)
   }
-  expect(await amounts(energy)).toEqual([10, 4])
-  expect(await amounts(costs)).toEqual([2.7, 0.85])
+  expect(await amounts(energy)).toEqual([10])
+  expect(await amounts(energy, true)).toEqual([4])
+  expect(await amounts(costs)).toEqual([2.7])
+  expect(await amounts(costs, true)).toEqual([0.85])
   // After allocation, the stacks reconcile exactly with the same recorded and projected totals.
   assigned = true
   await page.reload()
-  await expect.poll(() => amounts(energy), { timeout: 60_000 }).toEqual([3, 6, 1, 4])
-  await expect.poll(() => amounts(costs), { timeout: 60_000 }).toEqual([0.75, 1.5, 0.25, 0.2, 0.65, 0.2])
+  await page.getByRole('button', { name: '7 Tage', exact: true }).click()
+  await expect.poll(() => amounts(energy), { timeout: 60_000 }).toEqual([1, 3, 6])
+  await expect.poll(() => amounts(costs), { timeout: 60_000 }).toEqual([0.2, 0.25, 0.75, 1.5])
+  expect(await amounts(energy, true)).toEqual([4])
+  expect(await amounts(costs, true)).toEqual([0.2, 0.65])
   const fees = 'Grundgebühren, nicht verteilt'
   const money = await series(costs)
-  expect([money[0], money.at(-1)]).toEqual(['Zeit', 'Summe'])
-  const [firstCircuit, secondCircuit, hotWater] = money.slice(1, 4)
-  expect(firstCircuit).toContain('50')
-  expect(secondCircuit).toContain('60')
-  expect(hotWater).toBe('Warmwasser')
-  expect(money.slice(1, -1)).toEqual([firstCircuit, secondCircuit, hotWater, fees, projected(firstCircuit), projected(fees)])
+  expect([money.headers[0], money.headers.at(-1)]).toEqual(['Zeit', 'Summe'])
+  const firstCircuit = money.headers.find(name => name.includes('50'))!
+  const secondCircuit = money.headers.find(name => name.includes('60'))!
+  const hotWater = 'Warmwasser'
+  expect(money.headers.slice(1, -1).sort()).toEqual([firstCircuit, secondCircuit, hotWater, fees].sort())
+  expect(money.last.get(firstCircuit)).toBeCloseTo(1.4)
+  expect(money.last.get(fees)).toBeCloseTo(0.4)
   const kwh = await series(energy)
-  expect(kwh.slice(1, -1)).toEqual([firstCircuit, secondCircuit, hotWater, projected(firstCircuit)])
-  // The full name and total wrap below the plot; their text remains one complete label.
-  const projectedBars = costs.locator('svg g.bar rect.projected[data-value]')
-  const names = await projectedBars.evaluateAll(bars => bars.map(bar => bar.getAttribute('aria-label') ?? ''))
-  expect(names.some(label => label.includes(`: ${projected(firstCircuit)}: `))).toBe(true)
+  expect(kwh.headers.slice(1, -1).sort()).toEqual([firstCircuit, secondCircuit, hotWater].sort())
+  expect(kwh.last.get(firstCircuit)).toBeCloseTo(7)
+  const accessible = costs.locator('svg g.bar').last()
+  await expect(accessible).toHaveAttribute('aria-label', new RegExp(`${firstCircuit} 1[.,]40 CHF`))
+  await expect(accessible).not.toHaveAttribute('aria-label', /Hochrechnung/)
 })
 
 // F7 F30 the charts
@@ -882,17 +918,18 @@ test('F23 a delayed seven-day report cannot replace the selected daily chart', a
   let started!: () => void, release!: () => void
   const waiting = new Promise<void>(done => { started = done })
   const hold = new Promise<void>(done => { release = done })
-  await page.route(url => url.pathname === '/api/energy/report' && url.searchParams.get('step') === 'day', async route => {
+  await page.route(url => url.pathname === '/api/energy/report' && url.searchParams.has('since'), async route => {
     const params = new URL(route.request().url()).searchParams
     const days = reportDays(params)
-    if (days.length === 8) { started(); await hold }
+    const step = params.get('step') === 'hour' ? 'hour' : 'day'
+    if (step === 'day') { started(); await hold }
     const kwh = days.length
     const rows = days.map(label => {
       const start = Date.parse(label+'T00:00:00Z')/1000
       return reportRow({label,start,end:start+86400,seconds:86400,covered:86400,kwh,chf:kwh,
         consumers:{hot_water:consumerCost(kwh,kwh)}})
     })
-    await route.fulfill({status:200,contentType:'application/json',body:reportAnswer('day',rows,{consumers:['hot_water']})})
+    await route.fulfill({status:200,contentType:'application/json',body:reportAnswer(step,rows,{consumers:['hot_water']})})
   })
   await loggedIn(page,'postgres')
   await storeView(page,'postgres','standard',{chosen:true,added:['chart:energy_day']})
@@ -903,7 +940,8 @@ test('F23 a delayed seven-day report cannot replace the selected daily chart', a
   await waiting
   const responds = (count:number) => page.waitForResponse(r => {
     const url = new URL(r.url()), params = url.searchParams
-    return url.pathname === '/api/energy/report' && params.get('step') === 'day' && Number(params.get('until')) - Number(params.get('since')) === count * 86_400
+    return url.pathname === '/api/energy/report' && params.get('step') === (count === 1 ? 'hour' : 'day')
+      && Number(params.get('until')) - Number(params.get('since')) === count * 86_400
   })
   try {
     const day = responds(1)
@@ -939,7 +977,7 @@ test('F7 F30 the heating curve names the limits outside its scale until «Alle G
       }).sort((a, b) => a - b)
     })
     expect(temperatures).toEqual([52.5, 55, 55])
-    const legend = curve.locator('.chart-ends li')
+    const legend = curve.locator('.chart-ends li:has(svg.key line.dashed)')
     await expect(legend).toHaveCount(limits.length)
     await expect(plot.locator('.axis-label')).toHaveText(['Vorlauftemperatur (°C)', 'Aussentemperatur (°C)'])
     for (const name of limits) {
@@ -967,7 +1005,11 @@ test('F7 F30 the heating curve names the limits outside its scale until «Alle G
   await expect(curve.locator('p.facts[data-facts="outside"]')).toHaveCount(0)
 })
 
-test('F7 F30 a series with a recorded gap stays drawn, an equal series over the whole period folds into a reference line, and a state with one reading stays drawn and is not «unverändert»', async ({ page }) => {
+test('F7 F30 a measured gap stays open, a constant quantity becomes a reference, and both constant and sparse states have a track', async ({ page }) => {
+  const day = 86_400
+  const now = Math.floor(Date.now() / 60_000) * 60
+  const end = now - day + 1
+  await page.clock.setFixedTime(new Date(now * 1000))
   await craftHistory(page, (key, times) => {
     const middle = Math.floor(times.length / 2)
     switch (key) {
@@ -979,6 +1021,8 @@ test('F7 F30 a series with a recorded gap stays drawn, an equal series over the 
       case 'controller/2053': return times.map((t) => ({ t, v: 1 }))
       // the Smart Grid signal: one reading
       case 'controller/2703': return [{ t: times[middle], v: 2 }]
+      // More distinct recorded alarm numbers than the standard quantitative series palette.
+      case '1007/1/1168': return times.slice(0, 13).map((t, i) => ({ t, v: i }))
       default: return undefined
     }
   })
@@ -986,6 +1030,11 @@ test('F7 F30 a series with a recorded gap stays drawn, an equal series over the 
   await storeView(page, 'postgres', 'standard')
   await page.reload()
   await boardDrawn(page)
+  await page.locator('.overview .period-control').getByRole('button', { name: 'Früher' }).click()
+  const timeline = card(page, 'chart:timeline')
+  const drawing = timeline.locator('figure[data-chart="timeline"]')
+  await expect(drawing).toHaveAttribute('data-to', String(end), { timeout: 60_000 })
+  await expect(drawing).toHaveAttribute('data-from', String(end - day))
   const chart = lineChart(page, 'Aussen und Wärmepumpe')
   await expect(chart.locator('path.series[data-series="controller/1115"]')).toHaveCount(1, { timeout: 60_000 })
   // the gap breaks «unchanged»: a drawn line
@@ -994,14 +1043,23 @@ test('F7 F30 a series with a recorded gap stays drawn, an equal series over the 
   // equal readings over the whole period: a reference line
   await expect(chart.locator('line.series.ref[data-series="1007/1/1009"]')).toHaveCount(1)
   await expect(chart.locator('path.series[data-series="1007/1/1009"]')).toHaveCount(0)
-  const timeline = card(page, 'chart:timeline')
-  await expect(timeline.locator('details.unchanged > summary')).toHaveText('Unverändert im Zeitraum: 1 Zustände', { timeout: 60_000 })
-  await expect(timeline.locator('details.unchanged dt')).toHaveText(['EVU-Sperre Status'])
-  await expect(timeline.locator('details.unchanged dd')).toHaveText(['Aktiviert'])
-  // the state with one reading stays a drawn row, up to now, and a row of the table
-  const single = timeline.locator('.timeline-row[data-row="Smart Grid Status"]')
+  const locked = timeline.locator('.timeline-row[data-series="controller/2053"]')
+  await expect(locked.locator('.timeline-label')).toHaveText('SmartGuard 2.0 · EVU-Sperre Status')
+  await expect(locked.locator('.timeline-track .bar')).toHaveText('Aktiviert')
+  // The state with one reading remains a drawn row and a row of the table.
+  const single = timeline.locator('.timeline-row[data-series="controller/2703"]')
   await expect(single).toHaveCount(1)
+  await expect(single.locator('.timeline-label')).toHaveText('SmartGuard 2.0 · Smart Grid Status')
   await expect(single.locator('.timeline-track .bar')).toHaveCount(1)
-  await openChartTable(timeline)
-  await expect(timeline.locator('.chart-options .table tbody')).toContainText('Smart Grid Status')
+  const alarmBars = timeline.locator('.timeline-row[data-series="1007/1/1168"] .bar')
+  await expect(alarmBars).toHaveCount(13)
+  const fills = await alarmBars.evaluateAll(bars => bars.map(bar => getComputedStyle(bar).backgroundColor))
+  expect(new Set(fills).size, 'all thirteen alarm states keep distinct colours').toBe(13)
+  await expect(timeline.locator('.card-heading [data-chart-menu]')).toBeVisible()
+  await (await cardMenu(timeline)).getByRole('button', { name: 'Tabelle', exact: true }).click()
+  const table = timeline.locator('.chart-options .table').getByRole('table')
+  await expect(table).toBeVisible()
+  const heading = table.getByRole('rowheader').locator('[data-edit-label="controller/2703"]')
+  await expect(heading).toBeVisible()
+  await expect(heading).toHaveText('SmartGuard 2.0 · Smart Grid Status')
 })

@@ -1,13 +1,19 @@
 import { test, expect } from '@playwright/test'
-import { base, chooseLevel, datapointsOf, fake, loggedIn, requests, reset, settled } from './stack'
+import { base, chooseLevel, datapointsOf, fake, loggedIn, openPage, requests, reset, settled } from './stack'
 
 test.beforeEach(async () => { await reset() })
 
-test('System stacks its sections at normal width and pairs related sections on ultrawide screens', async ({ page }) => {
+test('System stacks independent inventory cards on narrow screens and pairs them at wide widths', async ({ page }) => {
   await loggedIn(page, 'live')
   await page.goto(base('live') + '/system')
+  const active = page.getByRole('region', { name: 'Anlagenteile in Betrieb', exact: true })
+  const absent = page.getByRole('region', { name: 'Nicht vorhandene Anlagenteile', exact: true })
+  await expect(active.getByRole('heading', { level: 2 })).toHaveText('Anlagenteile in Betrieb')
+  await expect(absent.getByRole('heading', { level: 2 })).toHaveText('Nicht vorhandene Anlagenteile')
+  await expect(page.getByRole('main').getByRole('heading', { name: 'Anlagenteile', exact: true })).toHaveCount(0)
+  await expect(page.locator('.system-inventory > section')).toHaveCount(2)
   const positions = () => page.locator('.system').evaluate(system =>
-    ['.export', '.system-facts', '.system-units', '.system-models', '.system-catalogue'].map(selector => {
+    ['.export', '.system-facts', '.system-models', '.system-catalogue', '.system-inventory'].map(selector => {
       const { x, y, bottom, right } = system.querySelector(selector)!.getBoundingClientRect()
       return { x, y, bottom, right }
     }))
@@ -19,24 +25,24 @@ test('System stacks its sections at normal width and pairs related sections on u
     expect(stacked[i].y).toBeGreaterThanOrEqual(stacked[i - 1].bottom)
   }
   await page.setViewportSize({ width: 2560, height: 1080 })
-  const [exports, facts, units, models, catalogue] = await positions()
-  expect(facts.x).toBeGreaterThan(exports.right)
-  expect(facts.y).toBe(exports.y)
+  const [exports, facts, models, catalogue, units] = await positions()
+  expect(models.x).toBeGreaterThan(exports.right)
+  expect(models.y).toBe(exports.y)
+  expect(facts.y).toBeGreaterThanOrEqual(exports.bottom)
+  expect(catalogue.y).toBeGreaterThanOrEqual(models.bottom)
   expect(units.x).toBe(exports.x)
-  expect(units.right).toBe(facts.right)
-  expect(models.y).toBeGreaterThanOrEqual(units.bottom)
-  expect(catalogue.x).toBeGreaterThan(models.right)
-  expect(catalogue.y).toBe(models.y)
+  expect(units.right).toBe(models.right)
+  expect(units.y).toBeGreaterThanOrEqual(Math.max(facts.bottom, catalogue.bottom))
   for (const [width, wide] of [[390, false], [1440, true]] as const) {
     await page.setViewportSize({ width, height: 900 })
-    const active = (await page.getByRole('region', { name: 'In Betrieb', exact: true }).boundingBox())!
-    const inactive = (await page.getByRole('region', { name: 'Nicht in Betrieb', exact: true }).boundingBox())!
+    const operating = (await active.boundingBox())!
+    const inactive = (await absent.boundingBox())!
     if (wide) {
-      expect(inactive.y).toBe(active.y)
-      expect(inactive.x).toBeGreaterThan(active.x + active.width)
+      expect(inactive.y).toBe(operating.y)
+      expect(inactive.x).toBeGreaterThan(operating.x + operating.width)
     } else {
-      expect(inactive.x).toBe(active.x)
-      expect(inactive.y).toBeGreaterThan(active.y + active.height)
+      expect(inactive.x).toBe(operating.x)
+      expect(inactive.y).toBeGreaterThan(operating.y + operating.height)
     }
   }
 })
@@ -64,7 +70,9 @@ test('rereading System configuration refreshes the inactive datapoints from the 
   await expect(point).toHaveCount(0)
   missing = true
   await reload.click()
-  await expect(point.getByRole('link')).toHaveAttribute('href', /unit\/1\/1#dp-5072$/)
+  await expect(point.locator('[data-edit-label="1/1/5072"]')).toBeVisible()
+  await expect(point.getByText('5072', { exact: true })).toBeVisible()
+  await expect(point.getByRole('link')).toHaveCount(0)
 })
 
 const pages = [
@@ -80,7 +88,7 @@ const pages = [
   { path: '/unit/1002/1', unit: '1002/1', heading: 'OERTLI SI-GEO SQ kompakt' }
 ]
 
-test('F3 expert unit pages show every datapoint in the catalogue', async ({ page }) => {
+test('F3 expert unit pages show the installed datapoints in the catalogue', async ({ page }) => {
   await loggedIn(page, 'live')
   await chooseLevel(page, 'expert')
   for (const p of pages) {
@@ -88,11 +96,14 @@ test('F3 expert unit pages show every datapoint in the catalogue', async ({ page
     await expect(page.getByRole('heading', { level: 1, name: p.heading, exact: true })).toBeVisible()
     await settled(page)
     const rows = page.locator('tr[data-datapoint]')
-    await expect(rows).toHaveCount(datapointsOf(p.unit))
+    const absent = p.unit === 'controller' ? [1106] : p.unit === '1/2' ? [1002, 5804] : p.unit.startsWith('1/') ? [5804] : []
+    await expect(rows).toHaveCount(datapointsOf(p.unit) - absent.length)
     await expect(page.locator('tr[data-datapoint] .message.error')).toHaveCount(0)
     const path = `/42424242/${p.unit === 'controller' ? '' : `${p.unit}/`}datapoints/`
     const read = new Set((await requests()).filter(r => r.method === 'GET' && r.path.includes(path)).map(r => Number(r.path.split('/').at(-1))))
     const shown = await rows.evaluateAll(elements => elements.map(row => Number(row.getAttribute('data-datapoint'))))
+    expect(read.size).toBe(datapointsOf(p.unit))
+    for (const id of absent) expect(read.delete(id)).toBe(true)
     expect(new Set(shown)).toEqual(read)
   }
 })
@@ -116,7 +127,10 @@ test('F3 values are shown with unit, range and every device quirk as a state', a
   await expect(page.locator('tr[data-datapoint="1002"]')).toHaveCount(0)
   await expect(page.locator('tr[data-datapoint="1001"] .reading')).toContainText('°C')
   await page.goto(`${base('live')}/unit/1/2#dp-1002`)
-  await expect(page.locator('tr[data-datapoint="1002"] .reading')).toContainText('Kein Messwert')
+  await settled(page)
+  await expect(page.locator('tr[data-datapoint="1002"]')).toHaveCount(0)
+  await page.goto(`${base('live')}/system`)
+  await expect(page.locator('.inactive-datapoints tr[data-unit="1/2"][data-datapoint="1002"]')).toContainText('Rücklauftemperatur IST')
   await page.goto(`${base('live')}/unit/1007/1`)
   await settled(page)
   await expect(page.locator('tr[data-datapoint="1049"] .reading')).toContainText('kW')
@@ -136,19 +150,24 @@ test('F3 values are shown with unit, range and every device quirk as a state', a
 })
 
 test('F4 the system page shows identity, versions and the configuration of every unit', async ({ page }) => {
+  await fake('faults', 'POST', { kind: 'not_available', path: '/1007/9/config', method: 'GET' })
+  await fake('faults', 'POST', { kind: 'service_unavailable', path: '/1007/8/config', method: 'GET' })
   await loggedIn(page, 'live')
-  await page.getByRole('navigation').getByRole('link', { name: 'System' }).click()
+  await openPage(page, 'System')
   await expect(page.locator('[data-field="serialNumber"]')).toHaveText('42424242')
   await expect(page.locator('[data-field="globalDeviceId"]')).toHaveText('4242')
   await expect(page.locator('[data-field="firmware"]')).toHaveText('1.15.4')
-  await expect(page.locator('[data-heat-pump="1007"]')).toContainText('1007 (Panasonic Aquarea)')
+  await expect(page.getByText('Wärmepumpen-Subsystem:', { exact: false })).toHaveCount(0)
   const pump = page.locator('table.units.enabled tr[data-unit="1007/1"]')
   await expect(pump.getByRole('link')).toHaveText('Panasonic')
   await expect(pump.locator('.unit-designation')).toHaveText('Wärmepumpe 1 · Panasonic Aquarea')
   await expect(page.locator('table.units.enabled tr[data-unit="controller"]')).toBeVisible()
-  await expect(page.locator('table.units.disabled tr[data-unit="1/3"]')).toBeVisible()
+  await expect(page.locator('table.units.disabled tr[data-unit="1/3"] .device-status')).toHaveText('Nicht in Betrieb')
   await expect(page.locator('table.units.disabled tr[data-unit="4/1"]')).toBeVisible()
-  await expect(page.locator('table.units.disabled tr[data-unit="1007/9"]')).toBeVisible()
+  const lastInactivePump = page.locator('table.units.disabled tr[data-unit="1007/9"]')
+  await expect(lastInactivePump.locator('.device-status')).toHaveText('Nicht vorhanden')
+  await expect(page.locator('table.units.disabled tr[data-unit="1007/7"] .device-status')).toHaveText('Nicht in Betrieb')
+  await expect(page.locator('table.units.disabled tr[data-unit="1007/8"] .device-status')).toContainText('Status 503')
   const screen = page.viewportSize()!
   await page.setViewportSize({ width: 484, height: 718 })
   await page.emulateMedia({ media: 'print' })
@@ -181,8 +200,16 @@ test('F4 the system page shows identity, versions and the configuration of every
   await expect(disabled).toBeFocused()
   await expect(tip).toBeVisible()
   await page.goto(`${base('live')}/system`)
-  await page.locator('details.model[data-model="1002"] summary').click()
-  await page.locator('details.model[data-model="1002"]').getByRole('link', { name: 'Instanz 2' }).click()
+  await expect(lastInactivePump).toBeVisible()
+  const model = page.locator('details.model[data-model="1002"]')
+  await expect(model).toHaveJSProperty('open', false)
+  await model.locator('summary').press('Enter')
+  await expect(model).toHaveJSProperty('open', true)
+  const instance = model.getByRole('link', { name: 'Instanz 2', exact: true })
+  await expect(instance).toBeVisible()
+  await expect(instance).toHaveAttribute('href', '/unit/1002/2')
+  await instance.click()
+  await expect(page).toHaveURL(/\/unit\/1002\/2$/)
   await expect(page.getByRole('heading', { level: 1, name: 'OERTLI SI-GEO SQ kompakt', exact: true })).toBeVisible()
   await expect(page.locator('section.unit .device-heading .unit-designation')).toHaveText('Wärmepumpe 2')
 })

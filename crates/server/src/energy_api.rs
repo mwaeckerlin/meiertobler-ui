@@ -32,19 +32,21 @@ fn recalculating(state: &AppState) -> bool {
 async fn view(state: &AppState, may_configure: bool) -> Result<Value, ApiError> {
     let settings = state.store.as_ref().map(|s| s.energy_settings()).unwrap_or_default();
     let internal = |e: crate::recorder::StoreError| ApiError::internal(e.to_string());
+    let installed = installed_energy_units(state);
     let circuits = match &state.store {
-        Some(store) => store.report_circuits(&enabled_circuits(state)).await.map_err(internal)?,
-        None => enabled_circuits(state),
+        Some(store) => store.report_circuits(&installed).await.map_err(internal)?,
+        None => installed,
     };
     let named: Vec<&str> = match &settings.fee_allocation {
-        FeeAllocation::Fixed { shares } => shares.keys().map(String::as_str).collect(),
+        FeeAllocation::Fixed { shares } => shares.iter().filter(|(_, share)| **share > 0.0).map(|(name, _)| name.as_str()).collect(),
         _ => Vec::new(),
     };
     let consumers: Vec<&str> = Consumer::ALL
         .into_iter()
         .filter(|c| match c {
+            Consumer::PumpTotal => false,
             _ if named.contains(&c.code()) => true,
-            Consumer::Pool | Consumer::Heating | Consumer::Cooling => false,
+            Consumer::Pool | Consumer::Heating | Consumer::Cooling | Consumer::Other => false,
             _ => c.circuit().is_none_or(|unit| circuits.contains(&unit)),
         })
         .map(Consumer::code)
@@ -68,13 +70,14 @@ async fn settings(State(state): State<Shared>, headers: HeaderMap) -> Result<Jso
     Ok(Json(view(&state, active.may_configure).await?))
 }
 
-/// The circuits the recorder records, by its last discovery of the enabled units.
-fn enabled_circuits(state: &AppState) -> Vec<Unit> {
+/// Circuit and hot-water units from the recorder's last confirmed discovery.
+fn installed_energy_units(state: &AppState) -> Vec<Unit> {
     let status = state.recorder_status.lock().expect("status lock");
-    let mut circuits: Vec<Unit> = status.series.iter().filter_map(|key| Series::parse(key)).map(|s| s.unit).filter(|u| u.kind() == UnitKind::Circuit).collect();
-    circuits.sort_unstable();
-    circuits.dedup();
-    circuits
+    let mut units: Vec<Unit> = status.series.iter().filter_map(|key| Series::parse(key))
+        .map(|series| series.unit).filter(|unit| matches!(unit.kind(), UnitKind::Circuit | UnitKind::HotWater)).collect();
+    units.sort_unstable();
+    units.dedup();
+    units
 }
 
 /// A refused value as a code with its place and bounds, which the frontend turns into a sentence.
@@ -267,11 +270,11 @@ async fn report(State(state): State<Shared>, headers: HeaderMap, Query(query): Q
         return Ok(Json(json!({ "active": false, "reason": inactive_reason(&state), "today": today })));
     };
     let timing = state.operating().timing();
-    let circuits = enabled_circuits(&state);
+    let installed = installed_energy_units(&state);
     let simulation = query.simulation(store.energy_settings().assignment.forecast_inputs())?;
     let report = match interval {
-        Some(window) => store.energy_window_scenario(window, step, now, timing, &circuits, simulation, Some(&active.identity)).await,
-        None => store.energy_report_scenario(from, to, step, now, timing, &circuits, simulation, Some(&active.identity)).await,
+        Some(window) => store.energy_window_scenario(window, step, now, timing, &installed, simulation, Some(&active.identity)).await,
+        None => store.energy_report_scenario(from, to, step, now, timing, &installed, simulation, Some(&active.identity)).await,
     }.map_err(|e| ApiError::internal(e.to_string()))?;
     Ok(Json(json!({ "active": true, "report": report, "recalculating": recalculating(&state), "today": today })))
 }

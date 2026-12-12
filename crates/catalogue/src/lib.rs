@@ -338,6 +338,10 @@ pub enum Reading {
 }
 
 impl Reading {
+    pub fn unconnected_sensor(&self) -> bool {
+        matches!(self, Self::Missing { raw } if raw.as_f64().is_some_and(is_sensor_missing))
+    }
+
     pub fn number(&self) -> Option<f64> {
         match self {
             Reading::Value { value, .. } => value.as_f64().or_else(|| value.as_bool().map(|b| b as u8 as f64)),

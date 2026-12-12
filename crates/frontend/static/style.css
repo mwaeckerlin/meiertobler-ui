@@ -157,13 +157,14 @@ col.col-user { width: 14%; }
 /* the row a link of a help text led to: an accent bar at its start for two seconds */
 tr[data-revealed] > :first-child { box-shadow: inset 0.25rem 0 0 var(--accent); }
 @media screen {
-  .datapoints th .name:not(:focus) + .abbr-definitions { display: none; }
+  .datapoints th .name:not(:focus, :has([data-edit-label]:focus, [data-label-input]:focus)) + .abbr-definitions { display: none; }
 }
 .point-label { display: inline-flex; align-items: baseline; max-inline-size: 100%; }
 .point-label > span { min-inline-size: 0; }
 .datapoints th .point-reference { display: flex; flex-wrap: wrap; gap: var(--close); color: var(--text-muted); font-size: var(--size-small); font-weight: 400; font-variant-numeric: tabular-nums; }
 .datapoints th .address { overflow-wrap: anywhere; }
 .datapoints td.range { color: var(--text-quiet); font-size: var(--size-small); }
+.datapoints-table td:is(.value, .range) { overflow-wrap: anywhere; }
 .datapoints .raw { display: block; color: var(--text-muted); font-family: ui-monospace, monospace; font-size: var(--size-caption); overflow-wrap: anywhere; }
 /* the value of a datapoint and, at the end of its cell, «Bearbeiten» and «Verlauf»; a line about
    the value (its age, its reason, the raw value) follows under both */
@@ -191,6 +192,28 @@ tr[data-revealed] > :first-child { box-shadow: inset 0.25rem 0 0 var(--accent); 
 .shift > .read-at, .unit > .read-at { display: block; }
 .unit > .read-at { margin-block-end: calc(var(--gap) / 2); }
 .reading[data-state="stale"] { --state: var(--state-quiet); }
+.reading.diagnosed { grid-template-columns: 0 minmax(7ch, max-content) max-content; column-gap: 0; }
+.reading.diagnosed .unit { margin-inline-start: 0.25em; }
+.reading.diagnosed::before { display: none; }
+.reading-diagnostic { display: inline-flex; flex: none; }
+.reading-diagnostic-marker {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 1em;
+  block-size: 1.5em;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.reading-diagnostic-marker::before {
+  content: "";
+  inline-size: 0.625em;
+  aspect-ratio: 1;
+  border-radius: var(--radius-round);
+  background: var(--state);
+}
+.reading-diagnostic .popover { white-space: normal; }
 
 .editor { display: flex; flex-wrap: wrap; align-items: center; gap: var(--short); margin-top: var(--close); }
 .confirm { background: var(--wash-info); border-radius: var(--radius-control); padding: var(--short) 0.75rem; }
@@ -215,7 +238,8 @@ nav.pages > span { color: var(--text-quiet); font-size: var(--size-small); }
 .operating-page { display: grid; gap: var(--long); overflow-wrap: anywhere; }
 .operating-page > h1 { margin: 0; }
 .operating-page :is(button, input, select) { min-inline-size: 0; max-inline-size: 100%; }
-.operating-page .form-row { grid-template-columns: minmax(0, 1fr); container-type: normal; }
+:is(.operating-fields, .energy-settings) .form-row { container-type: normal; }
+:is(.operating-fields, .energy-settings) .form-row:not(:has(> .form-value > input[type="checkbox"])) { grid-template-columns: minmax(0, 1fr); }
 .operating-page .form-label { hyphens: none; }
 :is(.enabled-preferences, .inactive-preferences > div, .operating, .tariff-groups, .tariff-options) {
   display: grid;
@@ -492,13 +516,15 @@ fieldset.period-control {
 .dashboard-card:has(.card-body > :is([data-state="warning"], [data-state="stale"])) { --reading-state: var(--state-warning); }
 .dashboard-card:has(.card-body > [data-state="error"]) { --reading-state: var(--state-error); }
 .overview .card-body > .reading-card { display: flex; flex-direction: column; min-block-size: 100%; }
-.overview .reading-feature { flex: 1 0 auto; display: flex; flex-wrap: wrap; align-content: center; align-items: center; gap: var(--close) var(--short); }
-.overview .reading-feature > .value { flex: 1 0 max-content; max-inline-size: 100%; margin: 0; text-align: center; font-size: clamp(1.5rem, calc(18cqi - 1rem), 4rem); font-weight: 700; line-height: 1.15; overflow-wrap: anywhere; }
+.overview .reading-feature { flex: 1 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; align-items: center; gap: var(--close) var(--short); }
+.overview .reading-feature:has(> .temperature-range) { grid-template-columns: minmax(0, 1fr) auto; }
+.overview .reading-feature > .value { grid-column: 1; }
 .overview .reading-feature > .value .metric-unit { padding: 0; color: inherit; font: inherit; }
 .overview .metric-quantity { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .overview .metric-unit { color: var(--text-quiet); font-size: .8em; font-weight: 400; padding-inline-start: .15em; }
-.overview .reading-feature > .context { flex: 0 0 100%; margin: 0; overflow-wrap: anywhere; }
-.overview .reading-feature > .temperature-range { flex: none; margin-inline-start: auto; }
+.overview .reading-feature > .context { grid-column: 1 / -1; margin: 0; overflow-wrap: anywhere; }
+.overview .reading-feature > .temperature-range { grid-column: 2; grid-row: 1; justify-self: end; }
+.overview .reading-feature:has(> .feature-caption) > .temperature-range { grid-row: 1 / span 2; }
 .overview .reading-feature > .temperature-range dl { display: grid; grid-template-columns: auto auto; }
 .overview .reading-feature > .temperature-range dl > div { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; }
 .overview .reading-feature > .temperature-range dd { text-align: end; }
@@ -550,6 +576,10 @@ fieldset.period-control {
 @container dashboard-tile (max-width: 10rem) {
   .overview .reading-card .metric-quantity { white-space: normal; }
   .overview .metric-extrema .temperature-range { font-size: .7rem; }
+  .overview .reading-feature:has(> .temperature-range) { grid-template-columns: minmax(0, 1fr); }
+  .overview .reading-feature:has(> .temperature-range) > .temperature-range {
+    grid-column: 1; grid-row: 3; justify-self: center;
+  }
   .overview .reading-feature > .temperature-range { max-inline-size: 100%; }
   .overview .reading-feature > .temperature-range dl { grid-template-columns: minmax(0, 1fr); }
   .overview .reading-feature > .temperature-range dl > div { display: flex; flex-wrap: wrap; justify-content: end; }
@@ -585,22 +615,22 @@ fieldset.period-control {
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 30rem), 1fr)); gap: var(--gap); }
 
 .system > h1 { margin: 0; }
+.system-tools, .system-column, .system-inventory { display: grid; gap: var(--gap); align-items: start; min-inline-size: 0; }
 .system-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: var(--gap); }
 @container system (min-width: 100rem) {
-  .system > h1, .system-units { grid-column: 1 / span 2; }
-  .system > .export { grid-column: 1; grid-row: 2; align-self: start; }
-  .system-facts { grid-column: 2; grid-row: 2; align-content: start; }
-  .system-models, .system-catalogue { align-self: start; }
+  .system-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-.system-unit-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 34rem), 1fr)); gap: var(--gap); align-items: start; }
-.system-unit-group { display: grid; gap: var(--short); min-inline-size: 0; }
-.system-unit-group:not(:has(tbody tr, .message)) { display: none; }
-.system .system-unit-group > h3 { margin: 0; }
+.system-inventory { grid-template-columns: repeat(auto-fit, minmax(min(100%, 41rem), 1fr)); }
+.system-inventory > .message { grid-column: 1 / -1; }
+.system-unit-card { display: grid; gap: var(--short); }
+.system-unit-card:not(:has(tbody tr, .message)) { display: none; }
+.system-unit-card .device-status[data-state="quiet"] { white-space: nowrap; }
 .system dl { display: grid; grid-template-columns: fit-content(50%) minmax(0, 1fr); gap: var(--close) var(--gap); margin: 0; }
 .system dt { color: var(--text-quiet); }
 .system dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.system-facts > section, .system > section:not(.export) { background: var(--surface); border-radius: var(--radius); padding: var(--gap); min-inline-size: 0; }
+.system-facts > section, .system-column > section:not(.export), .system-unit-card { background: var(--surface); border-radius: var(--radius); padding: var(--gap); min-inline-size: 0; }
 .system section > h2 { margin: 0 0 var(--short); }
+.system .system-unit-card > h2 { margin: 0; }
 .system section > :last-child { margin-block-end: 0; }
 .system section > h3 { margin: var(--long) 0 var(--short); }
 .models { list-style: none; margin: 0; padding: 0; background: var(--surface); border-radius: var(--radius); }
@@ -630,7 +660,7 @@ table.energy-grid .num { text-align: right; font-variant-numeric: tabular-nums; 
 table.energy-grid tfoot th, table.energy-grid tfoot td { font-weight: 600; border-top: 0.125rem solid var(--line-strong); border-bottom: 0; }
 table.energy-grid tbody th { font-weight: 400; }
 table.energy-grid .note { display: block; color: var(--text-quiet); font-size: var(--size-small); }
-table.energy-grid [data-state="unassigned"] { color: var(--text-quiet); font-size: var(--size-small); }
+table.energy-grid [data-state="missing"] { color: var(--text-quiet); font-size: var(--size-small); }
 .energy-page > .grid { margin-top: var(--gap); }
 @media screen {
   @container energy-page (max-width: 65rem) {
@@ -717,6 +747,8 @@ fieldset.energy-period[data-period] > legend {
   border-block-end: var(--hairline) solid var(--line);
 }
 fieldset.energy-group > legend { padding-inline: 0; }
+/* The group keeps its width when changing tariffs adds or removes fields. */
+:is(fieldset.energy-group, fieldset.energy-period[data-section]) { container-type: inline-size; }
 .energy-row { display: grid; min-width: 0; }
 /* a second price component, window or fee starts after a thin line */
 .energy-row[data-component] + .energy-row[data-component], .energy-row[data-window] + .energy-row[data-window], .energy-row[data-fee] + .energy-row[data-fee] {

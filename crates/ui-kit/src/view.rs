@@ -92,6 +92,21 @@ impl CardDisplay {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardSum {
+    #[default]
+    Disabled,
+    Footer,
+    Featured,
+}
+
+impl CardSum {
+    pub(crate) fn for_display(display: CardDisplay) -> Self {
+        if display == CardDisplay::Distribution { Self::Footer } else { Self::Disabled }
+    }
+}
+
 /// The changes of one user against the default of his level. Every card is named by a stable key
 /// of the application; a key the application no longer knows is ignored, never an error.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -124,6 +139,13 @@ pub struct Layout {
     pub display: BTreeMap<String, CardDisplay>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub daily_extrema: BTreeMap<String, bool>,
+    /// Show the first selected reading separately above a card's table.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub feature_value: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub feature_labels: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub card_sums: BTreeMap<String, CardSum>,
     /// Compatibility with chart assignments saved before all cards shared one grid.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub chart_groups: BTreeMap<String, String>,
@@ -133,6 +155,9 @@ pub struct Layout {
     /// Personal names of the remaining devices, keyed by their installation address.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub unit_names: BTreeMap<String, String>,
+    /// Personal labels shared by all views of the same data source.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<String, String>,
     /// The series switched off in a chart, by the key of the chart.
     #[serde(default)]
     pub series_off: BTreeMap<String, Vec<String>>,
@@ -183,6 +208,29 @@ mod chart_layout_tests {
     use super::*;
 
     #[test]
+    fn a_featured_sum_replaces_the_first_large_value_and_persists() {
+        let key = "custom:1";
+        let mut layout = Layout::default();
+        layout.set_card_feature(key, Some(true));
+        layout.set_card_sum(key, Some(CardSum::Featured));
+        assert!(layout.card_sum(key) && layout.card_sum_feature(key));
+        assert!(!layout.card_feature(key, true));
+        let stored: Layout = serde_json::from_value(serde_json::to_value(&layout).unwrap()).unwrap();
+        assert_eq!(stored, layout);
+        layout.set_card_sum(key, Some(CardSum::Footer));
+        assert!(layout.card_sum(key) && !layout.card_sum_feature(key));
+        layout.set_card_sum(key, None);
+        assert!(!layout.card_sum(key));
+        assert!(layout.card_sums.is_empty());
+        layout.set_card_display(key, CardDisplay::Distribution);
+        assert!(layout.card_sum(key));
+        layout.set_card_sum(key, Some(CardSum::Disabled));
+        let restored: Layout = serde_json::from_value(serde_json::to_value(&layout).unwrap()).unwrap();
+        assert!(!restored.card_sum(key));
+        assert_eq!(restored.card_sums.get(key), Some(&CardSum::Disabled));
+    }
+
+    #[test]
     fn a_chart_remembers_time_or_a_datapoint_on_its_horizontal_axis() {
         let curve = "chart:curve:1/1";
         let outdoor = Some("controller/1115");
@@ -214,7 +262,7 @@ mod chart_layout_tests {
         assert!(layout.card_daily_extrema("outdoor"));
         assert!(layout.card_daily_extrema("custom:1"));
         assert!(layout.card_daily_extrema("hot_water"));
-        assert!(!layout.card_daily_extrema("cost"));
+        assert!(layout.card_daily_extrema("cost"));
         assert!(!layout.changed());
         layout.set_card_display("custom:1", CardDisplay::Values);
         layout.set_card_display("outdoor", CardDisplay::History);
@@ -247,6 +295,7 @@ mod chart_layout_tests {
         layout.titles.insert("custom:1".into(), "Vorlauf".into());
         layout.circuits.insert("1/1".into(), CircuitPreference { name: "Altbau".into(), role: CircuitRole::Building, ..Default::default() });
         layout.unit_names.insert("3/1".into(), "Speicher West".into());
+        layout.labels.insert("1/1/1001".into(), "Vorlauf West".into());
         layout.chart_series.insert("custom:1".into(), vec!["controller/1115".into(), "3/1/4191".into()]);
         let round_trip: Layout = serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
         assert_eq!(round_trip, layout);
@@ -254,6 +303,7 @@ mod chart_layout_tests {
         assert!(!reset.changed() && reset.chosen && reset.visits == 3);
         assert_eq!(reset.circuits["1/1"], layout.circuits["1/1"]);
         assert_eq!(reset.unit_names["3/1"], "Speicher West");
+        assert_eq!(reset.labels, layout.labels);
     }
 
     #[test]
@@ -288,6 +338,23 @@ mod chart_layout_tests {
         let mut reloaded: Layout = serde_json::from_value(serde_json::to_value(&layout).unwrap()).unwrap();
         reloaded.hidden.clear();
         assert_eq!(reloaded.dashboard_card_order(&defaults, &[]), ["hot_water", "cost", "outdoor", "grid"]);
+    }
+
+    #[test]
+    fn added_distributions_keep_their_positions_if_hidden_during_the_first_move() {
+        let mut layout = Layout {
+            known: ["outdoor", "hot_water"].map(String::from).to_vec(),
+            added: ["chart:energy_day", "chart:cost_day", "custom:1"].map(String::from).to_vec(),
+            ..Default::default()
+        };
+        let visible = ["hot_water", "outdoor", "custom:1"].map(String::from);
+        let all = ["outdoor", "hot_water", "chart:energy_day", "chart:cost_day", "custom:1"].map(String::from);
+        let ordered = ["hot_water", "outdoor", "chart:energy_day", "chart:cost_day", "custom:1"];
+        layout.set_dashboard_card_order(visible.to_vec());
+        assert_eq!(layout.order["dashboard"], ordered);
+        let reloaded: Layout = serde_json::from_value(serde_json::to_value(layout).unwrap()).unwrap();
+        assert_eq!(reloaded.dashboard_card_order(&visible, &[]), visible);
+        assert_eq!(reloaded.dashboard_card_order(&all, &[]), ordered);
     }
 
     #[test]
@@ -348,15 +415,64 @@ impl Layout {
     }
 
     pub fn card_daily_extrema(&self, key: &str) -> bool {
-        self.daily_extrema.get(key).copied().unwrap_or(key != "cost")
+        self.daily_extrema.get(key).copied().unwrap_or(true)
     }
 
     pub fn set_card_daily_extrema(&mut self, key: &str, enabled: bool) {
-        if enabled == (key != "cost") {
+        if enabled {
             self.daily_extrema.remove(key);
         } else {
             self.daily_extrema.insert(key.to_owned(), enabled);
         }
+    }
+
+    pub(crate) fn default_card_feature(key: &str, single: bool) -> bool {
+        single || matches!(key, "outdoor" | "hot_water" | "cost" | "consumption") || key.starts_with("value:")
+    }
+
+    pub fn card_feature(&self, key: &str, single: bool) -> bool {
+        self.feature_value.get(key).copied().unwrap_or_else(|| Self::default_card_feature(key, single))
+    }
+
+    pub fn set_card_feature(&mut self, key: &str, feature: Option<bool>) {
+        if let Some(feature) = feature {
+            self.feature_value.insert(key.to_owned(), feature);
+        } else {
+            self.feature_value.remove(key);
+        }
+    }
+
+    pub fn card_feature_label(&self, key: &str) -> bool {
+        self.feature_labels.get(key).copied().unwrap_or_default()
+    }
+
+    pub fn set_card_feature_label(&mut self, key: &str, visible: bool) {
+        if visible {
+            self.feature_labels.insert(key.to_owned(), true);
+        } else {
+            self.feature_labels.remove(key);
+        }
+    }
+
+    fn card_sum_style(&self, key: &str) -> CardSum {
+        self.card_sums.get(key).copied().unwrap_or_else(|| CardSum::for_display(self.card_display(key)))
+    }
+
+    pub fn card_sum(&self, key: &str) -> bool {
+        self.card_sum_style(key) != CardSum::Disabled
+    }
+
+    pub fn card_sum_feature(&self, key: &str) -> bool {
+        self.card_sum_style(key) == CardSum::Featured
+    }
+
+    pub fn set_card_sum(&mut self, key: &str, sum: Option<CardSum>) {
+        if let Some(sum) = sum {
+            self.card_sums.insert(key.to_owned(), sum);
+        } else {
+            self.card_sums.remove(key);
+        }
+        if sum == Some(CardSum::Featured) { self.set_card_feature(key, Some(false)); }
     }
 
     /// Place visible cards in the saved order. Version 1 and 2 profiles saved one order per row.
@@ -389,7 +505,7 @@ impl Layout {
 
     /// Preserve saved positions of cards currently unavailable or hidden on this display level.
     pub fn set_dashboard_card_order(&mut self, order: Vec<String>) {
-        let previously: Vec<_> = self.order.get("dashboard").cloned().unwrap_or_else(|| {
+        let mut previously: Vec<_> = self.order.get("dashboard").cloned().unwrap_or_else(|| {
             let mut keys = Vec::new();
             for row in ["now", "temperatures", "rooms", "power", "compressor", "curve", "states", "custom"] {
                 if let Some(cards) = self.order.get(row) { keys.extend(cards.iter().cloned()); }
@@ -399,6 +515,9 @@ impl Layout {
             }
             if keys.is_empty() { self.known.clone() } else { keys }
         });
+        for key in &self.added {
+            if !previously.contains(key) { previously.push(key.clone()); }
+        }
         let visible: std::collections::BTreeSet<_> = order.iter().collect();
         let mut next = order.iter();
         let mut merged = Vec::new();
@@ -437,7 +556,8 @@ impl Layout {
         let series = |m: &BTreeMap<String, Vec<String>>| m.values().map(Vec::len).sum::<usize>();
         self.order.len() + self.size.len() + self.hidden.len() + self.added.len() + series(&self.series_off) + series(&self.series_on)
             + self.single.len() + self.references.len() + self.titles.len() + self.chart_series.len() + self.chart_groups.len()
-            + self.display.len() + self.daily_extrema.len() + self.chart_x.len()
+            + self.display.len() + self.daily_extrema.len() + self.feature_value.len() + self.feature_labels.len()
+            + self.card_sums.len() + self.chart_x.len()
     }
 
     /// Whether the user changed the overview at all.
@@ -448,7 +568,8 @@ impl Layout {
     /// The layout without the changes of the overview; the level, the visits and the choice stay.
     pub fn reset(&self) -> Layout {
         Layout { version: LAYOUT_VERSION, visits: self.visits, chosen: self.chosen,
-            circuits: self.circuits.clone(), unit_names: self.unit_names.clone(), ..Layout::default() }
+            circuits: self.circuits.clone(), unit_names: self.unit_names.clone(),
+            labels: self.labels.clone(), ..Layout::default() }
     }
 }
 

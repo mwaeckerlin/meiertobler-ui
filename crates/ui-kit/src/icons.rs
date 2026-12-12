@@ -21,8 +21,18 @@ pub enum Icon {
     Close,
     /// Download the chart table.
     Download,
+    /// Show the chart data table: Lucide «table-2».
+    Table,
+    /// Edit a card: Lucide «pencil».
+    Edit,
+    /// Remove a card: Lucide «trash-2».
+    Remove,
     /// The account: Lucide «circle-user-round».
     Account,
+    /// Sign out: Lucide «log-out».
+    Logout,
+    /// Open a source on another site: Lucide «external-link».
+    ExternalLink,
     /// Language selection: Lucide «languages».
     Languages,
     /// The arrow of a group of pages: Lucide «chevron-down».
@@ -67,6 +77,17 @@ pub fn icon(symbol: Icon) -> AnyView {
         .into_any(),
         Icon::Plus => view! { <path d="M12 5v14M5 12h14" /> }.into_any(),
         Icon::Download => view! { <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" /> }.into_any(),
+        Icon::Table => view! {
+            <rect x="3" y="3" width="18" height="18" rx="2" />
+            <path d="M3 9h18M3 15h18M12 3v18" />
+        }.into_any(),
+        Icon::Edit => view! {
+            <path d="M21.17 6.81a1 1 0 0 0-3.99-3.99L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5z" />
+            <path d="m15 5 4 4" />
+        }.into_any(),
+        Icon::Remove => view! {
+            <path d="M3 6h18M19 6v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6m3 0V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M10 11v6m4-6v6" />
+        }.into_any(),
         Icon::Refresh => view! {
             <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
             <path d="M21 3v5h-5" />
@@ -83,6 +104,16 @@ pub fn icon(symbol: Icon) -> AnyView {
             <circle cx="12" cy="12" r="10" />
         }
         .into_any(),
+        Icon::Logout => view! {
+            <path d="M10 17l5-5-5-5" />
+            <path d="M15 12H3" />
+            <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
+        }.into_any(),
+        Icon::ExternalLink => view! {
+            <path d="M15 3h6v6" />
+            <path d="M21 3l-9 9" />
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+        }.into_any(),
         Icon::Languages => view! {
             <path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2v3m15 17-5-10-5 10m2-4h6" />
         }.into_any(),
@@ -149,4 +180,11 @@ pub fn icon(symbol: Icon) -> AnyView {
         </svg>
     }
     .into_any()
+}
+
+/// The shared icon and visible text of a menu item.
+pub fn menu_item_label(symbol: Icon, label: impl IntoView) -> impl IntoView {
+    view! {
+        <span class="menu-item-label">{icon(symbol)}<span>{label}</span></span>
+    }
 }

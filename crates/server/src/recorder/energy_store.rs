@@ -27,6 +27,13 @@ const CHUNK: i64 = 86400;
 
 const HOUR: i64 = 3600;
 
+fn energy_row(row: &sqlx::any::AnyRow) -> Result<EnergyRow, StoreError> {
+    let code: String = row.try_get(1)?;
+    let (consumer, candidates) = EnergyRow::parse_storage_code(&code)
+        .ok_or_else(|| StoreError { message: format!("energy_quarter holds the unknown consumer {code}") })?;
+    Ok(EnergyRow { bucket: row.try_get(0)?, consumer, candidates, amount: row.try_get(2)?, covered: row.try_get(3)? })
+}
+
 /// The key of a series of every circuit.
 fn circuit_keys(id: u32) -> Vec<String> {
     FIXED_UNITS.into_iter().filter(|u| u.kind() == UnitKind::Circuit).map(|u| Series::new(u, id).key()).collect()
@@ -299,18 +306,57 @@ impl Store {
             .bind(to)
             .fetch_all(&self.pool)
             .await?;
-        rows.iter()
-            .map(|r| {
-                let code: String = r.try_get(1)?;
-                let (consumer, candidates) = EnergyRow::parse_storage_code(&code).ok_or_else(|| StoreError { message: format!("energy_quarter holds the unknown consumer {code}") })?;
-                Ok(EnergyRow { bucket: r.try_get(0)?, consumer, candidates, amount: r.try_get(2)?, covered: r.try_get(3)? })
-            })
-            .collect()
+        rows.iter().map(energy_row).collect()
     }
 
-    /// Replaces the buckets of `[from, to)` with `rows` and, with `advance`, moves the time up to
-    /// which buckets are stored to `to`, in one transaction.
-    async fn replace_energy(&self, from: i64, to: i64, rows: &[EnergyRow], pauses: &[energy::PauseRate], advance: bool) -> Result<(), StoreError> {
+    /// Load confirmed comparisons which are too old for the regular fit. Keep them separate from
+    /// the data used by the forecast and leave intervals already resolved by a measured recipient alone.
+    async fn load_assignment_history(&self, rows: &[EnergyRow], context: &mut Context, now: i64) -> Result<(), StoreError> {
+        let rows = energy::pump_allocation_inputs(rows);
+        if !rows.iter().any(|row| row.consumer == Consumer::PumpTotal && row.amount > 0.0) { return Ok(()); }
+        let mut assigned = BTreeMap::<i64, u8>::new();
+        for row in rows.iter().filter(|row| row.amount > 0.0 && row.covered > 0) {
+            if let Some(bit) = Consumer::MEASURED_RECIPIENTS.iter().position(|&consumer| consumer == row.consumer) {
+                *assigned.entry(row.bucket).or_default() |= 1 << bit;
+            }
+        }
+        let unresolved = rows.iter().filter(|row| {
+            let candidates = row.candidates.unwrap_or(u8::MAX);
+            let measured = assigned.get(&row.bucket).copied().unwrap_or_default();
+            row.consumer == Consumer::PumpTotal && row.amount > 0.0 && candidates != 0 && candidates & measured == 0
+        }).map(|row| row.bucket);
+        let fit_start = now - FIT_DAYS * zurich::DAY;
+        let fit_start = fit_start - fit_start.rem_euclid(energy::QUARTER);
+        let windows = catalogue::projection::assignment_history_windows(unresolved, fit_start);
+        if windows.is_empty() { return Ok(()); }
+        let loaded: BTreeSet<i64> = context.fit.iter().map(|row| row.bucket).collect();
+        // Two bound parameters per interval fit within SQLite's 999 parameter limit.
+        for batch in windows.chunks(400) {
+            let spans = vec!["SELECT CAST(? AS DECIMAL(20, 0)) AS lo, CAST(? AS DECIMAL(20, 0)) AS hi"; batch.len()]
+                .join(" UNION ALL ");
+            let mut query = statement!(self, format!(
+                "WITH spans AS ({spans})
+                 SELECT q.bucket, q.consumer, q.amount, q.covered FROM spans JOIN energy_quarter AS q
+                   ON q.bucket >= spans.lo AND q.bucket < spans.hi
+                 WHERE q.amount > 0 AND q.covered > 0 AND q.consumer IN (?, ?, ?, ?)"
+            ));
+            for range in batch { query = query.bind(range.start).bind(range.end); }
+            for consumer in Consumer::MEASURED_RECIPIENTS { query = query.bind(consumer.code()); }
+            for result in query.fetch_all(&self.pool).await? {
+                let row = energy_row(&result)?;
+                if !loaded.contains(&row.bucket) { context.assignment_history.push(row); }
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes replacements and advances the watermark in one transaction. Retained buckets stay
+    /// in the archive as stored, including those written by earlier calculations.
+    async fn replace_energy(&self, range: std::ops::Range<i64>, rows: &[EnergyRow], pauses: &[energy::PauseRate], advance: bool, retained: &BTreeSet<i64>) -> Result<(), StoreError> {
+        if rows.iter().any(|row| row.consumer == Consumer::Other) {
+            return Err(StoreError { message: "cannot write the retired energy archive code other".into() });
+        }
+        let (from, to) = (range.start, range.end);
         let mut tx = self.pool.begin().await?;
         for &(end, rates) in pauses {
             statement!(self, "DELETE FROM energy_pause WHERE t = ?").bind(end).execute(&mut *tx).await?;
@@ -321,7 +367,13 @@ impl Store {
         if previous.is_none_or(|t| t < to) {
             self.set_meta(&mut *tx, "energy_pause_until", to, previous.is_some()).await?;
         }
-        statement!(self, "DELETE FROM energy_quarter WHERE bucket >= ? AND bucket < ?").bind(from).bind(to).execute(&mut *tx).await?;
+        let mut start = from;
+        for end in retained.range(from..to).copied().chain(std::iter::once(to)) {
+            if start < end {
+                statement!(self, "DELETE FROM energy_quarter WHERE bucket >= ? AND bucket < ?").bind(start).bind(end).execute(&mut *tx).await?;
+            }
+            start = end + energy::QUARTER;
+        }
         for row in rows {
             statement!(self, "INSERT INTO energy_quarter (bucket, consumer, amount, covered) VALUES (?, ?, ?, ?)")
                 .bind(row.bucket)
@@ -358,6 +410,80 @@ impl Store {
             samples.entry(series).or_default().push((r.try_get(1)?, r.try_get(2)?));
         }
         Ok(samples)
+    }
+
+    /// Use retained raw readings for the archive's unresolved energy in this report. One query
+    /// reads the union of its relevant intervals, even when the report covers an entire year.
+    async fn resolve_retained_assignments(&self, plan: &Plan, rows: &mut Vec<EnergyRow>, from: i64, to: i64) -> Result<(), StoreError> {
+        let unresolved: BTreeSet<i64> = energy::pump_allocation_inputs(rows).iter()
+            .filter(|row| row.consumer == Consumer::PumpTotal && row.amount > 0.0)
+            .map(|row| row.bucket).collect();
+        let (Some(first), Some(last)) = (unresolved.first(), unresolved.last()) else { return Ok(()) };
+        let keys = energy::candidate_series();
+        let placeholders = vec!["?"; keys.len()].join(", ");
+        let margin = plan.margin();
+        let masked_total = format!("{}@", EnergyRow::PUMP_TOTAL_CODE);
+        let mut query = statement!(self, format!(
+            "WITH unknown AS (
+                SELECT bucket, LAG(bucket) OVER (ORDER BY bucket) AS previous_bucket
+                FROM energy_quarter WHERE (consumer IN (?, ?) OR SUBSTR(consumer, 1, ?) = ?)
+                    AND amount > 0 AND bucket >= ? AND bucket < ?
+                GROUP BY bucket
+            ), spans AS (
+                SELECT bucket, SUM(CASE WHEN previous_bucket IS NULL OR bucket - previous_bucket > ? THEN 1 ELSE 0 END)
+                    OVER (ORDER BY bucket) AS span FROM unknown
+            ), bounds AS (
+                SELECT MIN(bucket) AS first_bucket, MAX(bucket) AS last_bucket FROM spans GROUP BY span
+            )
+            SELECT sample.series, sample.t, sample.v FROM bounds JOIN history_raw AS sample
+                ON sample.t >= bounds.first_bucket - ? AND sample.t < bounds.last_bucket + ?
+            WHERE sample.series IN ({placeholders}) ORDER BY sample.series, sample.t"
+        )).bind(EnergyRow::LEGACY_UNASSIGNED_CODE).bind(EnergyRow::PUMP_TOTAL_CODE)
+            .bind(masked_total.len() as i32).bind(masked_total)
+            .bind(from).bind(to).bind(2 * margin + energy::QUARTER).bind(margin).bind(margin + energy::QUARTER);
+        for key in keys { query = query.bind(key); }
+        let mut samples = Samples::new();
+        for record in query.fetch_all(&self.pool).await? {
+            let series: String = record.try_get(0)?;
+            samples.entry(series).or_default().push((record.try_get(1)?, record.try_get(2)?));
+        }
+        if samples.is_empty() { return Ok(()); }
+
+        let by_bucket = |rows: &[EnergyRow]| {
+            let mut buckets = BTreeMap::<i64, Vec<EnergyRow>>::new();
+            for row in rows.iter().filter(|row| !row.consumer.heater() && unresolved.contains(&row.bucket)) {
+                buckets.entry(row.bucket).or_default().push(row.clone());
+            }
+            buckets
+        };
+        let stored = by_bucket(rows);
+        let fresh = by_bucket(&energy::compute(&samples, plan, *first, (*last + energy::QUARTER).min(to)));
+        let replace: BTreeMap<_, _> = fresh.into_iter().filter(|(bucket, rows)| {
+            let old = energy::pump_allocation_inputs(&stored[bucket]);
+            let fresh = energy::pump_allocation_inputs(rows);
+            let totals = |rows: &[EnergyRow]| (rows.iter().map(|r| r.amount).sum::<f64>(), rows.iter().map(|r| r.covered).max());
+            let amount = |rows: &[EnergyRow], consumer, candidates| rows.iter()
+                .filter(|r| r.consumer == consumer && r.candidates == candidates).map(|r| r.amount).sum::<f64>();
+            let remainder = |rows: &[EnergyRow]| {
+                let all = (1 << Consumer::MEASURED_RECIPIENTS.len()) - 1;
+                rows.iter().filter(|row| row.consumer == Consumer::PumpTotal && row.amount > 0.0)
+                    .fold((0.0, 0), |(amount, mask), row| (amount + row.amount, mask | row.candidates.unwrap_or(all)))
+            };
+            let (new_total, new_covered) = totals(&fresh);
+            let (old_total, old_covered) = totals(&old);
+            let equal_total = (new_total - old_total).abs() <= 1e-9 && new_covered == old_covered;
+            let (new_remaining, new_mask) = remainder(&fresh);
+            let (old_remaining, old_mask) = remainder(&old);
+            let resolves_more = new_remaining < old_remaining - 1e-9;
+            let narrows_recipients = (new_remaining - old_remaining).abs() <= 1e-9
+                && new_mask != old_mask && new_mask & old_mask == new_mask;
+            let preserves_known = old.iter().filter(|r| r.consumer != Consumer::PumpTotal)
+                .all(|r| amount(&fresh, r.consumer, r.candidates) + 1e-9 >= r.amount);
+            equal_total && (resolves_more || narrows_recipients) && preserves_known
+        }).collect();
+        rows.retain(|r| r.consumer.heater() || !replace.contains_key(&r.bucket));
+        rows.extend(replace.into_values().flatten());
+        Ok(())
     }
 
     /// The newest stored sample of each of the given series that has one: one query per series,
@@ -632,7 +758,7 @@ impl Store {
             let to = (from + CHUNK).min(current);
             let (rows, pauses) = self.energy_and_pauses(plan, from, to).await?;
             if !rows.is_empty() || !pauses.is_empty() {
-                self.replace_energy(from, to, &rows, &pauses, true).await?;
+                self.replace_energy(from..to, &rows, &pauses, true, &BTreeSet::new()).await?;
                 from = to;
                 continue;
             }
@@ -645,7 +771,7 @@ impl Store {
         }
         // the watermark reaches `current`; an empty history starts the stored buckets there
         if start < current || until.is_none() {
-            self.replace_energy(current, current, &[], &[], true).await?;
+            self.replace_energy(current..current, &[], &[], true, &BTreeSet::new()).await?;
         }
         Ok(())
     }
@@ -670,7 +796,7 @@ impl Store {
             let mut seconds: BTreeMap<(i64, Consumer), i64> = BTreeMap::new();
             for row in rows {
                 // Coverage of a heater switch cannot replace missing electrical-power readings.
-                let source = if row.consumer.heater() { row.consumer } else { Consumer::Other };
+                let source = if row.consumer.heater() { row.consumer } else { Consumer::PumpTotal };
                 let entry = seconds.entry((row.bucket, source)).or_default();
                 *entry = (*entry).max(row.covered);
             }
@@ -684,9 +810,8 @@ impl Store {
             let (before, after) = (covered(&stored), covered(&fresh));
             let keep: BTreeSet<i64> =
                 before.iter().filter(|(key, seconds)| after.get(*key).copied().unwrap_or(0) < **seconds).map(|((bucket, _), _)| *bucket).collect();
-            let rows: Vec<EnergyRow> =
-                fresh.into_iter().filter(|r| !keep.contains(&r.bucket)).chain(stored.into_iter().filter(|r| keep.contains(&r.bucket))).collect();
-            self.replace_energy(from, to, &rows, &pauses, false).await?;
+            let rows: Vec<_> = fresh.into_iter().filter(|r| !keep.contains(&r.bucket)).collect();
+            self.replace_energy(from..to, &rows, &pauses, false, &keep).await?;
             from = to;
         }
         Ok(())
@@ -728,7 +853,8 @@ impl Store {
     pub async fn energy_report_scenario(&self, from_day: i64, to_day: i64, step: Step, now: i64, timing: Timing, enabled: &[Unit], simulation: Vec<(Consumer, CircuitInputs)>, identity: Option<&str>) -> Result<Report, StoreError> {
         let settings = self.energy_settings();
         let (start, end) = (zurich::midnight(from_day), zurich::midnight(to_day + 1));
-        let (rows, context) = self.energy_inputs(&settings, start, end, now, timing, enabled, simulation, identity, None).await?;
+        let (rows, mut context) = self.energy_inputs(&settings, start, end, now, timing, enabled, simulation, identity, None).await?;
+        self.load_assignment_history(&rows, &mut context, now).await?;
         Ok(energy::report_projected(&rows, &settings, from_day, to_day, step, now, &context))
     }
 
@@ -749,7 +875,7 @@ impl Store {
             let last = zurich::midnight(zurich::local_day(end - 1) + GAP_PROFILE_DAYS + 1);
             first..last.min(now)
         });
-        let (rows, context) = self.energy_inputs(&settings, start_bucket, end, now, timing, enabled, simulation, identity, profile).await?;
+        let (rows, mut context) = self.energy_inputs(&settings, start_bucket, end, now, timing, enabled, simulation, identity, profile).await?;
         let plan = self.plan_with(&settings.assignment, self.timings(timing), now, enabled);
         let stored = |bucket: i64| rows.iter().any(|r| r.bucket == bucket);
         let mut edges = Vec::new();
@@ -766,6 +892,7 @@ impl Store {
             edges.push(energy::edge(end_bucket, stored(end_bucket), &whole, part));
         }
         let rows = energy::clip(rows, edges, end);
+        self.load_assignment_history(&rows, &mut context, now).await?;
         Ok(energy::report_interval(&rows, &settings, interval, step, now, &context))
     }
 
@@ -781,7 +908,9 @@ impl Store {
         let (rows, fit, outdoor, historical_inputs) = match self.energy_until().await? {
             Some(until) => {
                 let data = self.fit_data(until, &settings.assignment, now, &timings, &circuits).await?;
-                let mut rows = self.energy_rows(from, to.min(until)).await?;
+                let archive_end = to.min(until);
+                let mut rows = self.energy_rows(from, archive_end).await?;
+                self.resolve_retained_assignments(&plan, &mut rows, from, archive_end).await?;
                 let mut fit = if let Some(profile) = &profile {
                     let end = profile.end.min(until).min(data.from);
                     self.energy_rows(profile.start, end).await?
@@ -882,7 +1011,10 @@ impl Store {
         }).collect();
         let station = settings.assignment.climate_station.as_deref().unwrap_or(catalogue::climate::LEGACY_STATION);
         let climate_normals = catalogue::climate::normals(station).copied();
-        Ok((energy::allocate_archived(rows, &circuits), Context { fit: energy::allocate_archived(fit, &circuits), outdoor, climate_normals, circuits, pool_circuits, pool_inputs, hot_water_inputs, circuit_inputs, circuit_modes, historical_inputs, simulation, ..Default::default() }))
+        let installed_recipients = enabled.iter().filter_map(|&unit| {
+            if unit.kind() == UnitKind::HotWater { Some(Consumer::HotWater) } else { Consumer::of_circuit(unit) }
+        }).collect();
+        Ok((rows, Context { fit, use_legacy_circuit_topology: true, outdoor, climate_normals, circuits, installed_recipients, pool_circuits, pool_inputs, hot_water_inputs, circuit_inputs, circuit_modes, historical_inputs, simulation, ..Default::default() }))
     }
 
     /// Removes the buckets and the settings; only the tests call it, through `clear`.

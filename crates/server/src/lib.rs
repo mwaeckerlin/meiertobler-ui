@@ -29,11 +29,7 @@ pub async fn build(settings: settings::Settings) -> Result<Arc<app::AppState>, S
     for name in &settings.removed_variables {
         tracing::warn!("{name} no longer has any effect and is ignored");
     }
-    if settings.device_url.starts_with("http://") {
-        if settings.cert_sha256.is_some() {
-            tracing::warn!("SMARTGUARD_CERT_SHA256 has no effect: SMARTGUARD_URL is an http:// address");
-        }
-    } else if settings.cert_sha256.is_none() {
+    if settings.device_url.starts_with("https://") && settings.cert_sha256.is_none() {
         tracing::warn!("the certificate of the SmartGuard is not checked, every certificate is trusted; set SMARTGUARD_CERT_SHA256 to check it");
     }
     let trust = trust::DeviceTrust::new(settings.cert_sha256);

@@ -1,10 +1,10 @@
 //! A dashboard of readings and charts in the user's chosen order.
 
-use crate::chart_editor::{ChartEdit, ChartEditor, selection_title};
-use crate::icons::{Icon, icon};
+use crate::chart_editor::{ChartEdit, ChartEditor, automatic_title};
+use crate::icons::{Icon, icon, menu_item_label};
 use crate::board_move::{BoardDrag, ChartGrip};
 use crate::charts::BoardChartActions;
-use crate::text::{t, tf};
+use crate::text::{abbreviated, t, tf};
 use crate::view::{CardDisplay, Layout, Size, layout, update_layout};
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
@@ -16,6 +16,23 @@ pub struct CardMenu {
     pub open: RwSignal<bool>,
     pub toggle: Callback<()>,
     pub label_key: &'static str,
+}
+
+#[derive(Clone, Copy, Default)]
+pub enum CardTitleLevel {
+    Section,
+    #[default]
+    Subsection,
+}
+
+/// The common title of a card, at the heading level of its place in the page.
+#[component]
+pub fn CardTitle(#[prop(optional)] level: CardTitleLevel, #[prop(optional)] id: Option<&'static str>, children: Children) -> impl IntoView {
+    let title = children();
+    match level {
+        CardTitleLevel::Section => view! { <h2 class="card-title" id=id>{title}</h2> }.into_any(),
+        CardTitleLevel::Subsection => view! { <h3 class="card-title" id=id>{title}</h3> }.into_any(),
+    }
 }
 
 /// Dashboard cards and standalone charts share the same heading and title element.
@@ -35,7 +52,7 @@ pub(crate) fn CardHeading(
     view! {
         <header class="card-heading">
             {move || symbol.get().map(|symbol| view! { <span class="metric-symbol" aria-hidden="true">{icon(symbol)}</span> })}
-            <h3 class="card-title">{name}</h3>
+            <CardTitle>{name}</CardTitle>
             {menu.map(|action| view! {
                 <button type="button" class="chart-menu-button" data-chart-menu="" node_ref=action.anchor
                     aria-label=move || format!("{} · {}", t(action.label_key), title.get()) title=move || t(action.label_key)
@@ -81,6 +98,8 @@ pub struct SeriesOption {
     /// Latest device reading, formatted with its unit or translated state.
     pub current_value: Option<String>,
     pub numeric: bool,
+    /// The selected period can supply a minimum and a maximum for this source.
+    pub extrema: bool,
     pub search_aliases: String,
     pub no_reading: bool,
     /// The device has confirmed this reading absent or inactive for the requested display.
@@ -134,6 +153,9 @@ fn forget_chart(layout: &mut Layout, key: &str) {
     layout.size.remove(key);
     layout.display.remove(key);
     layout.daily_extrema.remove(key);
+    layout.feature_value.remove(key);
+    layout.feature_labels.remove(key);
+    layout.card_sums.remove(key);
     layout.references.retain(|item| item != key);
     layout.single.retain(|item| item != key);
 }
@@ -163,7 +185,7 @@ fn focus_add() {
 }
 
 #[component]
-fn CardName(value: String, save: Callback<String>, close: Callback<bool>) -> impl IntoView {
+fn CardName(value: String, #[prop(optional_no_strip)] label: Option<(String, String)>, save: Callback<String>, close: Callback<bool>) -> impl IntoView {
     let input = NodeRef::<leptos::html::Input>::new();
     input.on_load(|field| {
         let _ = field.focus();
@@ -175,29 +197,42 @@ fn CardName(value: String, save: Callback<String>, close: Callback<bool>) -> imp
         let _ = timer.try_set_value(None);
     };
     on_cleanup(clear);
-    let finish = move |focus: bool| {
+    let is_label = label.is_some();
+    let initial = value.clone();
+    let committed = RwSignal::new(false);
+    let finish = Callback::new(move |focus: bool| {
+        if committed.try_get_untracked().unwrap_or(true) { return; }
+        committed.set(true);
         clear();
         if let Some(field) = input.get_untracked() {
             let name = field.value().trim().to_owned();
-            save.run(name);
+            if !is_label || name != initial { save.run(name); }
         }
         close.run(focus);
-    };
+    });
+    let (label_key, placeholder) = label.unzip();
+    let caption = placeholder.clone();
     view! {
-        <span class="chart-rename">
-            <input type="text" data-chart-title-input="" node_ref=input prop:value=value maxlength="200"
-                aria-label=t("ui.editor.title")
+        <span class=if is_label { "label-rename" } else { "chart-rename" } data-label-caption=caption>
+            <input type="text" data-chart-title-input=(!is_label).then_some("") data-label-input=label_key
+                node_ref=input prop:value=value maxlength="200" placeholder=placeholder
+                aria-label=t(if is_label { "ui.editor.label" } else { "ui.editor.title" })
                 on:input=move |ev| {
+                    if is_label { return; }
                     clear();
                     let name = event_target_value(&ev).trim().to_owned();
                     if !name.is_empty() {
                         timer.set_value(set_timeout_with_handle(move || save.run(name), std::time::Duration::from_millis(900)).ok());
                     }
                 }
-                on:blur=move |_| finish(false)
+                on:blur=move |_| finish.run(false)
                 on:keydown=move |event| match event.key().as_str() {
-                    "Escape" => { event.prevent_default(); clear(); close.run(true); }
-                    "Enter" => { event.prevent_default(); finish(true); }
+                    "Escape" => { event.prevent_default(); if is_label { event.stop_propagation(); } committed.set(true); clear(); close.run(true); }
+                    "Enter" => { event.prevent_default(); finish.run(true); }
+                    "Tab" if is_label => {
+                        // Keep native tab navigation and finish even if it does not dispatch blur.
+                        request_animation_frame(move || finish.run(false));
+                    }
                     _ => {}
                 } />
         </span>
@@ -206,22 +241,84 @@ fn CardName(value: String, save: Callback<String>, close: Callback<bool>) -> imp
 
 #[component]
 pub fn EditableTitle(value: Signal<String>, save: Callback<String>, #[prop(optional)] on_edit: Option<Callback<()>>) -> impl IntoView {
+    editable_name(value, None, None, save, on_edit)
+}
+
+/// Saves a label for its stable source key. An empty value restores the source name.
+#[derive(Clone, Copy)]
+pub struct LabelEdits(pub Callback<(String, String)>);
+
+/// Provides the saved alias without any display qualifiers, such as a device name.
+#[derive(Clone, Copy)]
+pub struct LabelDrafts(pub Callback<String, Option<String>>);
+
+/// Opens a single inline field for a name shared by every view of the same source.
+#[component]
+pub fn EditableLabel(value: Signal<String>, label_key: String, #[prop(optional)] on_edit: Option<Callback<()>>) -> impl IntoView {
+    let Some(edits) = use_context::<LabelEdits>() else { return (move || value.with(|name| abbreviated(name))).into_any(); };
+    let save_key = label_key.clone();
+    let save = Callback::new(move |name| edits.0.run((save_key.clone(), name)));
+    editable_name(value, Some(label_key), use_context::<LabelDrafts>(), save, on_edit)
+}
+
+fn editable_name(value: Signal<String>, label_key: Option<String>, drafts: Option<LabelDrafts>, save: Callback<String>, on_edit: Option<Callback<()>>) -> AnyView {
     let editing = RwSignal::new(false);
     let button = NodeRef::<leptos::html::Button>::new();
+    let inline = NodeRef::<leptos::html::Span>::new();
     let finish = Callback::new(move |restore_focus: bool| {
         editing.set(false);
         if restore_focus {
-            request_animation_frame(move || { if let Some(control) = button.get_untracked() { let _ = control.focus(); } });
+            request_animation_frame(move || {
+                if let Some(control) = button.try_get_untracked().flatten().filter(|control| control.is_connected()) {
+                    let _ = control.focus();
+                } else if let Some(control) = inline.try_get_untracked().flatten().filter(|control| control.is_connected()) {
+                    let _ = control.focus();
+                }
+            });
         }
     });
+    let is_label = label_key.is_some();
+    let key = StoredValue::new(label_key);
+    let start = move || {
+        if let Some(action) = on_edit { action.run(()); }
+        editing.set(true);
+    };
     view! {
-        <Show when=move || editing.get() fallback=move || view! {
-            <button type="button" class="card-name" data-board-action="rename" node_ref=button title=move || value.get()
-                on:click=move |_| { if let Some(action) = on_edit { action.run(()); } editing.set(true); }>{move || value.get()}</button>
+        <Show when=move || editing.get() fallback=move || {
+            if is_label {
+                view! {
+                    <span role="button" tabindex="0" class="editable-label" data-edit-label=key.get_value() node_ref=inline
+                        title=move || tf("ui.editor.rename_label", &[("name", value.get())])
+                        on:click=move |_| start()
+                        on:keydown=move |event| {
+                            if matches!(event.key().as_str(), "Enter" | " ") {
+                                event.prevent_default();
+                                start();
+                            }
+                        }>
+                        {move || value.with(|name| abbreviated(name))}
+                    </span>
+                }.into_any()
+            } else {
+                view! {
+                    <button type="button" class="card-name" data-board-action="rename" node_ref=button
+                        title=move || value.get() on:click=move |_| start()>
+                        {move || value.get()}
+                    </button>
+                }.into_any()
+            }
         }>
-            <CardName value=value.get_untracked() save=save close=finish />
+            {move || {
+                let current = value.get_untracked();
+                let label = key.get_value().map(|key| (key, current.clone()));
+                let initial = match (&label, drafts) {
+                    (Some((key, _)), Some(drafts)) => untrack(|| drafts.0.run(key.clone())).unwrap_or_default(),
+                    _ => current,
+                };
+                view! { <CardName value=initial label=label save=save close=finish /> }
+            }}
         </Show>
-    }
+    }.into_any()
 }
 
 #[component]
@@ -243,12 +340,14 @@ fn DashboardCard(
     let title = Memo::new(move |_| {
         let prefs = layout();
         let key = key.get_value();
-        let title = prefs.titles.get(&key).cloned().or_else(|| {
-            let selected = prefs.chart_series.get(&key).or_else(|| prefs.custom.get(&key))?;
-            let title = choices.with(|options| selection_title(selected, options));
-            (!title.is_empty()).then_some(title)
-        }).or_else(|| card.with(|c| c.as_ref().map(|c| c.name.clone()))).unwrap_or_default();
-        title_format.map_or_else(|| title.clone(), |format| format.run(title.clone()))
+        let title = prefs.titles.get(&key).cloned().unwrap_or_else(|| card.with(|card| {
+            let preset = card.as_ref().filter(|_| !prefs.custom.contains_key(&key))
+                .map(|card| (card.name.as_str(), card.series.as_slice()));
+            let selected = prefs.chart_series.get(&key).or_else(|| prefs.custom.get(&key)).map(Vec::as_slice)
+                .or_else(|| preset.map(|(_, series)| series)).unwrap_or_default();
+            choices.with(|options| automatic_title(selected, options, preset))
+        }));
+        if let Some(format) = title_format { format.run(title) } else { title }
     });
     let save_title = Callback::new(move |value: String| {
         let key = key.get_value();
@@ -282,13 +381,15 @@ fn DashboardCard(
                     closable=Signal::derive(|| true) top_layer=true omit_close=menu.show_table>
                     <div class="chart-config" hidden=move || menu.show_table.get()>
                         <div node_ref=menu.options></div>
-                        <button type="button" class="menu-item" data-chart-table="" on:click=move |_| menu.set_table(true)>{move || t("ui.chart.table")}</button>
+                        <button type="button" class="menu-item" data-chart-table="" on:click=move |_| menu.set_table(true)>
+                            {menu_item_label(Icon::Table, move || t("ui.chart.table"))}
+                        </button>
                         <button type="button" class="menu-item" data-board-action="configure" on:click=move |_| {
                             menu_open.set(false); on_configure.run(key.get_value());
-                        }>{move || t("ui.card.configure")}</button>
+                        }>{menu_item_label(Icon::Edit, move || t("ui.card.configure"))}</button>
                         <button type="button" class="menu-item" data-board-action="remove" on:click=move |_| {
                             menu_open.set(false); on_remove.run(key.get_value());
-                        }>{move || t("ui.card.remove")}</button>
+                        }>{menu_item_label(Icon::Remove, move || t("ui.card.remove"))}</button>
                     </div>
                     <div class="table" role="group" data-chart-table-content="" tabindex="-1" aria-label=t("ui.chart.table") hidden=move || !menu.show_table.get()>
                         {crate::charts::chart_table_tools(close_menu)}
@@ -337,6 +438,7 @@ pub fn Board(
     #[prop(optional)] title_format: Option<Callback<String, String>>,
     #[prop(optional)] on_preview: Option<Callback<Vec<String>>>,
     #[prop(optional)] distribution: Option<Callback<String, bool>>,
+    #[prop(optional)] distribution_available: Option<Callback<String, bool>>,
 ) -> impl IntoView {
     if let Some(format) = title_format { provide_context(format); }
     let dragging = RwSignal::new(false);
@@ -372,8 +474,11 @@ pub fn Board(
         let selected = next.chart_series.get(&key).or_else(|| next.custom.get(&key)).cloned().unwrap_or(card.series);
         let display = next.card_display(&key);
         let daily_extrema = next.card_daily_extrema(&key);
+        let feature_value = next.feature_value.get(&key).copied();
+        let feature_label = next.card_feature_label(&key);
         let x = next.chart_x(&key, card.x_series.as_deref());
-        edit_chart.set(Some((Some(key), ChartEdit { title, series: selected, display, daily_extrema, x })));
+        let sum = next.card_sums.get(&key).copied();
+        edit_chart.set(Some((Some(key), ChartEdit { title, series: selected, display, daily_extrema, feature_value, feature_label, sum, x })));
     });
     let save_series = Callback::new(move |values: ChartEdit| {
         let Some((key, _)) = edit_chart.get_untracked() else { return };
@@ -405,6 +510,9 @@ pub fn Board(
         next.set_chart_x(&key, native_x.as_deref(), values.x);
         next.set_card_display(&key, values.display);
         next.set_card_daily_extrema(&key, values.daily_extrema);
+        next.set_card_feature(&key, values.feature_value);
+        next.set_card_feature_label(&key, values.feature_label);
+        next.set_card_sum(&key, values.sum);
         if let Some(title) = values.title {
             next.titles.insert(key.clone(), title);
         } else {
@@ -428,7 +536,7 @@ pub fn Board(
     let show_card = move |card: &Card, prefs: &Layout| {
         let display = prefs.card_display(&card.key);
         if display == CardDisplay::Distribution {
-            return true;
+            return distribution_available.is_none_or(|available| available.run(card.key.clone()));
         }
         let selected = prefs.chart_series.get(&card.key).or_else(|| prefs.custom.get(&card.key)).unwrap_or(&card.series);
         let history = display == CardDisplay::History;
@@ -514,8 +622,15 @@ pub fn Board(
         let prefs = current.get();
         let placed = arrange(&rows.get(), &all, &defaults.get(), &prefs);
         let placed: std::collections::BTreeSet<_> = placed.into_iter().map(|card| card.key).collect();
-        all.into_iter().filter(|card| !placed.contains(&card.key) && show_card(card, &prefs))
-            .map(|card| (card.detail, card.key, card.name)).collect::<Vec<_>>()
+        all.into_iter().filter(|card| {
+            let on_board = placed.contains(&card.key);
+            if prefs.card_display(&card.key) == CardDisplay::Distribution { !on_board || !show_card(card, &prefs) }
+            else { !on_board && show_card(card, &prefs) }
+        }).map(|card| {
+            let title = prefs.titles.get(&card.key).cloned().unwrap_or(card.name);
+            let name = if let Some(format) = title_format { format.run(title) } else { title };
+            (card.detail, card.key, name)
+        }).collect::<Vec<_>>()
     });
     view! {
         <section class="board" aria-label=move || t("ui.board.label")>
@@ -529,9 +644,14 @@ pub fn Board(
             </div>
         </section>
         {move || edit_chart.get().map(|(key, initial)| {
-            let can_distribute = key.as_ref().is_some_and(|key| distribution.is_some_and(|check| check.run(key.clone())));
+            let can_distribute = distribution.is_some_and(|check| check.run(key.clone().unwrap_or_default()));
+            let preset_title = key.as_ref().filter(|key| !untrack(layout).custom.contains_key(*key)).and_then(|key| {
+                cards.with_untracked(|all| all.iter().find(|card| &card.key == key)
+                    .map(|card| (card.name.clone(), card.series.clone())))
+            });
             view! {
-            <ChartEditor creating=key.is_none() initial=initial options=series value_options=value_series
+            <ChartEditor creating=key.is_none() preset_key=key.unwrap_or_default()
+                initial=initial preset_title=preset_title options=series value_options=value_series
                 on_preview=on_preview can_distribute=can_distribute tile_distribution=distribution
                 on_reset=Callback::new(move |()| { edit_chart.set(None); update_layout(|d| *d = d.reset()); })
                 tiles=tiles.into()
@@ -540,12 +660,20 @@ pub fn Board(
                     let series = prefs.chart_series.get(&key).or_else(|| prefs.custom.get(&key)).cloned()
                         .or_else(|| cards.with_untracked(|all| all.iter().find(|card| card.key == key).map(|card| card.series.clone())))
                         .unwrap_or_default();
-                    (prefs.card_display(&key), prefs.card_daily_extrema(&key), series)
+                    ChartEdit {
+                        display: prefs.card_display(&key), daily_extrema: prefs.card_daily_extrema(&key),
+                        feature_value: prefs.feature_value.get(&key).copied(),
+                        feature_label: prefs.card_feature_label(&key),
+                        sum: prefs.card_sums.get(&key).copied(), series, ..ChartEdit::default()
+                    }
                 })
-                on_add_tile=Callback::new(move |(key, display, extrema): (String, CardDisplay, bool)| {
+                on_add_tile=Callback::new(move |(key, values): (String, ChartEdit)| {
                     let mut next = read_layout();
-                    next.set_card_display(&key, display);
-                    next.set_card_daily_extrema(&key, extrema);
+                    next.set_card_display(&key, values.display);
+                    next.set_card_daily_extrema(&key, values.daily_extrema);
+                    next.set_card_feature(&key, values.feature_value);
+                    next.set_card_feature_label(&key, values.feature_label);
+                    next.set_card_sum(&key, values.sum);
                     next.hidden.retain(|k| k != &key);
                     if !defaults.get_untracked().contains(&key) && !next.added.contains(&key) { next.added.push(key.clone()); }
                     edit_chart.set(None);

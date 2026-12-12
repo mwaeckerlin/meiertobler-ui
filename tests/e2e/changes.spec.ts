@@ -1,13 +1,13 @@
 import { test, expect, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { accountMenu, base, chooseLevel, closeAccountMenu, csrf, fake, loggedIn, navigation, openMenu, openPage, reset, settingField, username, writeValue, type Level } from './stack'
+import { accountMenu, base, chooseLevel, closeAccountMenu, csrf, fake, loggedIn, openPage, reset, settingField, username, writeValue, type Level } from './stack'
 import { helpBlocks, helpParts } from './help'
 
 test.beforeEach(async () => { await reset() })
 
 /** The account menu opens all settings at every display level. */
 async function settingsDialog (page: Page): Promise<void> {
-  await (await accountMenu(page)).getByRole('link', { name: 'Alle Einstellungen', exact: true }).click()
+  await openPage(page, 'Einstellungen')
   await expect(page.getByRole('heading', { level: 1, name: 'Einstellungen' })).toBeVisible()
 }
 
@@ -32,9 +32,7 @@ test('F20 the navigation opens Settings on the first click while device and reco
   try {
     await page.goto(`${base('postgres')}/system`)
     await expect(page.locator('section.system > h1')).toBeVisible()
-    const menu = page.locator('header.top .menu-button')
-    if (await menu.isVisible()) await menu.click()
-    const link = navigation(page).getByRole('link', { name: 'Einstellungen', exact: true })
+    const link = (await accountMenu(page)).getByRole('link', { name: 'Einstellungen', exact: true })
     await expect(link).toBeVisible()
     await complete
     await link.scrollIntoViewIfNeeded()
@@ -54,7 +52,7 @@ test('F20 the navigation opens Settings on the first click while device and reco
   }
 })
 
-test('F20 users reach Settings from System through the navigation or account menu at every level on phone and desktop', async ({ page }) => {
+test('F20 users reach Settings from System through the account menu at every level on phone and desktop', async ({ page }) => {
   await loggedIn(page, 'postgres')
   const profile = await page.request.get(`${base('postgres')}/api/view`)
   expect(profile.ok()).toBe(true)
@@ -67,12 +65,7 @@ test('F20 users reach Settings from System through the navigation or account men
         await page.goto(`${base('postgres')}/system`)
         await expect(page.locator('section.system > h1')).toHaveText('System')
         await expect(page.locator('section.system').getByRole('link', { name: /Einstellungen/ })).toHaveCount(0)
-        if (level === 'expert') {
-          await openPage(page, 'Einstellungen')
-        } else {
-          await (await accountMenu(page)).getByRole('link', { name: 'Alle Einstellungen', exact: true }).click()
-        }
-        await expect(page.getByRole('heading', { level: 1, name: 'Einstellungen' })).toBeVisible()
+        await settingsDialog(page)
         await expect(page.locator('.operating-field[data-setting]').first()).toBeVisible()
         const account = await accountMenu(page)
         await expect(account.locator(`input[name="level-menu"][value="${level}"]`)).toBeChecked()
@@ -211,10 +204,9 @@ test('F20 F33 the settings page automatically saves a group of edits, refuses al
   await expect(page.locator('form.settings-form > [role="status"]')).toHaveAttribute('data-state', 'saved')
   await expect(idle.locator('[data-field="source"]')).toHaveText('Vorgabe')
   await expect(retention.locator('[data-field="source"]')).toHaveText('Vorgabe')
-  // Start from the visible System link, whether the desktop header displays tabs or a menu.
+  // Start from the visible System entry in the account menu.
   await page.setViewportSize({ width: 1440, height: 900 })
-  await openMenu(page)
-  const systemLink = navigation(page).getByRole('link', { name: 'System', exact: true })
+  const systemLink = (await accountMenu(page)).getByRole('link', { name: 'System', exact: true })
   await expect(systemLink).toBeVisible()
   await page.addLocatorHandler(systemLink, async () => {
     await page.setViewportSize({ width: 390, height: 844 })
@@ -251,6 +243,7 @@ test('F19 F33 heating changes show exact values and origins while local settings
   // a write through the interface, a change on the panel, and a save of a local setting
   await writeValue(page, '/unit/1/1', 5201, '21', '21.0 °C', base('postgres'))
   await writeValue(page, '/unit/1/1', 5201, '22', '22.0 °C', base('postgres'))
+  await writeValue(page, '/unit/1/2', 5201, '23', '23.0 °C', base('postgres'))
   await fake('panel', 'POST', { unit: '1/1', id: 5202, value: 11.5 })
   await page.goto(`${base('postgres')}/settings`)
   await field(page, 'HISTORY_MAX_POINTS').locator('input').fill('900')
@@ -281,6 +274,11 @@ test('F19 F33 heating changes show exact values and origins while local settings
   await expect(tool.locator('.id')).toHaveText('5201')
   await expect(tool.locator('.actor')).toHaveText(username())
   await expect(tool.locator('.sign-in')).toHaveText('SmartGuard-Anmeldung')
+  await page.getByLabel('Datenpunkt').selectOption('1/2/5201')
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toHaveAttribute('data-unit', '1/2')
+  await expect(rows.first()).toHaveAttribute('data-datapoint', '5201')
+  await page.getByLabel('Datenpunkt').selectOption('')
   // changes outside this interface only
   await page.getByLabel('Herkunft').selectOption('outside')
   await expect(rows.first()).toHaveAttribute('data-origin', 'outside')

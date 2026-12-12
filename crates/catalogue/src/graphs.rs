@@ -25,6 +25,83 @@ impl Series {
     }
 }
 
+/// A quantity calculated from readings of a single installed part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DerivedSeries {
+    EffectiveHeatingTarget(Unit),
+    Cop(Unit),
+    Meter(Unit, Counter),
+}
+
+impl DerivedSeries {
+    pub fn of_unit(unit: Unit) -> impl Iterator<Item = Self> {
+        match unit.kind() {
+            crate::UnitKind::Circuit => [Some(Self::EffectiveHeatingTarget(unit)), None, None],
+            crate::UnitKind::HeatPump => [Some(Self::Cop(unit)), Some(Self::Meter(unit, Counter::CompressorHours)), Some(Self::Meter(unit, Counter::CompressorCycles))],
+            _ => [None; 3],
+        }.into_iter().flatten()
+    }
+
+    pub fn parse(key: &str) -> Option<Self> {
+        let (unit, _) = key.rsplit_once('/')?;
+        Self::of_unit(Unit::parse(unit)?).find(|series| series.key() == key)
+    }
+
+    pub fn unit(self) -> Unit {
+        match self { Self::EffectiveHeatingTarget(unit) | Self::Cop(unit) | Self::Meter(unit, _) => unit }
+    }
+
+    pub fn key(self) -> String {
+        let suffix = match self {
+            Self::EffectiveHeatingTarget(_) => "effective_heating_target", Self::Cop(_) => "cop",
+            Self::Meter(_, Counter::CompressorHours) => "hours", Self::Meter(_, Counter::CompressorCycles) => "cycles",
+        };
+        format!("{}/{suffix}", self.unit().key())
+    }
+
+    pub fn parts(self) -> Vec<Series> {
+        let ids = match self {
+            Self::EffectiveHeatingTarget(_) => [CIRCUIT_SETPOINTS[0], crate::shift::HEATING],
+            Self::Cop(_) => [POWER_HEATING, POWER_ELECTRICAL],
+            Self::Meter(unit, counter) => return counter_parts(Catalogue::embedded(), unit, counter)
+                .into_iter().map(|(id, _)| Series::new(unit, id)).collect(),
+        };
+        ids.into_iter().map(|id| Series::new(self.unit(), id)).collect()
+    }
+}
+
+/// An energy report amount used as a source in a saved dashboard card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReportSeries<'a> {
+    pub money: bool,
+    pub consumer: &'a str,
+}
+
+impl<'a> ReportSeries<'a> {
+    pub fn parse(key: &'a str) -> Option<Self> {
+        let (unit, consumer) = key.strip_prefix("report/")?.split_once('/')?;
+        let money = match unit {
+            "chf" => true,
+            "kwh" => false,
+            _ => return None,
+        };
+        match consumer {
+            "total" | "tariff_high" | "tariff_low" | "tariff_flat" => (),
+            "fees" if money => (),
+            code => {
+                let consumer = crate::energy::Consumer::parse(code)?;
+                if !consumer.individual_pump_use() && !consumer.heater() { return None; }
+            }
+        }
+        Some(Self { money, consumer })
+    }
+
+    pub fn key(self) -> String {
+        let unit = if self.money { "chf" } else { "kwh" };
+        format!("report/{unit}/{}", self.consumer)
+    }
+}
+
 /// How the recorder stores a series, in seconds: it reads every `interval` and stores a value
 /// when it differs from the last stored one, and at least every `keepalive`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -270,7 +347,7 @@ pub const HEATER_BUFFER: (Unit, u32) = (Unit::sub(2, 1), 3191);
 pub const HEATER_HOT_WATER: (Unit, u32) = (Unit::sub(3, 1), 4191);
 
 /// A counter the device splits into several datapoints: `value = Σ datapoint × factor`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Counter {
     CompressorHours,
     CompressorCycles,
@@ -326,6 +403,10 @@ mod tests {
     #[test]
     fn counters_per_model() {
         let c = Catalogue::embedded();
+        let aggregate = DerivedSeries::parse("1002/1/hours").unwrap();
+        assert_eq!(aggregate.parts().iter().map(Series::key).collect::<Vec<_>>(), ["1002/1/1034", "1002/1/1036"]);
+        assert_eq!(aggregate.key(), "1002/1/hours");
+        assert!(DerivedSeries::parse("1/1/hours").is_none());
         assert_eq!(counter_parts(c, Unit::sub(1007, 1), Counter::CompressorHours), vec![(1033, 1.0)]);
         assert_eq!(counter_parts(c, Unit::sub(1002, 1), Counter::CompressorHours), vec![(1034, 1.0), (1036, 1000.0)]);
         assert_eq!(counter_parts(c, Unit::sub(1005, 1), Counter::CompressorHours), vec![(1034, 1.0), (1035, 100.0)]);

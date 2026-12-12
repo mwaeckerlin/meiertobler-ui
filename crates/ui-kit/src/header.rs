@@ -10,7 +10,7 @@
 //! and the account icon. All navigation destinations remain reachable. The account menu shows
 //! the full user name in every layout.
 
-use crate::icons::{Icon, icon};
+use crate::icons::{Icon, icon, menu_item_label};
 use crate::popover::Popover;
 use crate::text::{Language, abbreviated, languages, language, set_language, t, tf};
 use crate::view::{Level, LevelChoice, SaveNote, level};
@@ -45,15 +45,15 @@ fn unwatch() {
 pub struct NavLink {
     pub label: String,
     pub href: String,
-    /// Optional icon, rendered beside the label by navigation and status links.
-    pub icon: Option<Icon>,
+    /// Icon beside the label in a menu.
+    pub icon: Icon,
 }
 
 /// An entry of the navigation: a page, or a group of pages behind one menu.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NavEntry {
     Link(NavLink),
-    Group { label: String, icon: Option<Icon>, links: Vec<NavLink> },
+    Group { label: String, icon: Icon, links: Vec<NavLink> },
 }
 
 /// A line of the status panel, or a running command beside the status button; `state` is one
@@ -171,8 +171,9 @@ pub fn Header(
     is_current: Callback<String, bool>,
     status: Signal<Status>,
     user: Signal<String>,
-    /// The link to every setting, reachable from every level.
-    settings: Signal<NavLink>,
+    /// The pages reached through the account menu.
+    account_links: Signal<Vec<NavLink>>,
+    #[prop(optional)] account_notice: Option<ViewFn>,
     on_logout: Callback<()>,
     /// Optional page actions immediately before the installation status.
     #[prop(optional)] children: Option<Children>,
@@ -206,6 +207,7 @@ pub fn Header(
         let h: HtmlElement = h.unchecked_into();
         let n: HtmlElement = n.unchecked_into();
         let l: HtmlElement = l.unchecked_into();
+        let menu_scroll = menu.get_untracked().then(|| n.scroll_top());
         let parts = [b.unchecked_into::<HtmlElement>(), m.unchecked_into(), n.clone(), s.unchecked_into(), a.unchecked_into()];
         // Prefer the full account name. If an alert needs that space, keep its text in
         // the row and use the account icon before moving the whole page down a row.
@@ -233,9 +235,13 @@ pub fn Header(
         if inline && group.get_untracked().is_some() {
             group.set(None);
         }
-        // the wide layout shows the pages in the line: no menu is open
-        if wide && menu.get_untracked() {
-            menu.set(false);
+        if let Some(scroll_top) = menu_scroll {
+            if wide {
+                menu.set(false);
+            } else if scroll_top > 0 {
+                // Measuring the wide layout temporarily removes the menu's scroll container.
+                n.set_scroll_top(scroll_top);
+            }
         }
     };
     // measured anew when the window changes its width and when the parts change their text
@@ -304,15 +310,14 @@ pub fn Header(
         menu.set(false);
         group.set(None);
     };
-    let symbol = |s: Option<Icon>| s.map(|s| view! { <span class="nav-icon">{icon(s)}</span> });
+    let label = |symbol, text: &str| menu_item_label(symbol, abbreviated(text)).into_any();
     let link = move |entry: NavLink| {
         let href = entry.href.clone();
         let current = move || is_current.run(href.clone()).then_some("page");
         view! {
             <li>
                 <a href=entry.href on:click=move |_| close_all() aria-current=current>
-                    {symbol(entry.icon)}
-                    <span class="label">{abbreviated(&entry.label)}</span>
+                    {label(entry.icon, &entry.label)}
                 </a>
             </li>
         }
@@ -322,8 +327,8 @@ pub fn Header(
             .into_iter()
             .map(|entry| match entry {
                 NavEntry::Link(l) => link(l).into_any(),
-                NavEntry::Group { label, icon: group_icon, links } => {
-                    let key = label.clone();
+                NavEntry::Group { label: name, icon: group_icon, links } => {
+                    let key = name.clone();
                     let toggle_key = key.clone();
                     let open = move || group.get().as_deref() == Some(key.as_str());
                     let open_attr = open.clone();
@@ -338,8 +343,7 @@ pub fn Header(
                                 data-current=move || holds_current().to_string()
                                 on:click=move |_| group.update(|g| *g = if g.as_deref() == Some(toggle_key.as_str()) { None } else { Some(toggle_key.clone()) })
                             >
-                                {symbol(group_icon)}
-                                <span class="label">{abbreviated(&label)}</span>
+                                 {label(group_icon, &name)}
                                 <span class="chevron">{icon(Icon::Chevron)}</span>
                             </button>
                             <ul class="group-links">{links.into_iter().map(link).collect_view()}</ul>
@@ -435,8 +439,7 @@ pub fn Header(
                                         .into_iter()
                                         .map(|l| view! {
                                             <a href=l.href on:click=move |_| status_open.set(false)>
-                                                {symbol(l.icon)}
-                                                <span class="label">{abbreviated(&l.label)}</span>
+                                                 {label(l.icon, &l.label)}
                                             </a>
                                         })
                                         .collect_view()}
@@ -464,11 +467,20 @@ pub fn Header(
                         <LanguageChoice name="language-menu" compact=true />
                         <LevelChoice compact=true name="level-menu" />
                         <div class="menu-actions">
-                            <a class="menu-item" href=move || settings.get().href on:click=move |_| account_open.set(false)>
-                                {move || settings.get().label}
-                            </a>
-                            <button type="button" class="menu-item logout" on:click=move |_| on_logout.run(())>{move || t("ui.nav.logout")}</button>
+                            {move || account_links.get().into_iter().map(|entry| {
+                                let href = entry.href.clone();
+                                view! {
+                                    <a class="menu-item" href=entry.href aria-current=move || is_current.run(href.clone()).then_some("page")
+                                        on:click=move |_| account_open.set(false)>
+                                        {label(entry.icon, &entry.label)}
+                                    </a>
+                                }
+                            }).collect_view()}
+                            <button type="button" class="menu-item logout" on:click=move |_| on_logout.run(())>
+                                {menu_item_label(Icon::Logout, move || t("ui.nav.logout"))}
+                            </button>
                         </div>
+                        {account_notice.map(|notice| notice.run())}
                     </div>
                 </Popover>
             </div>

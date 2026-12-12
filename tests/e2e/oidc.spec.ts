@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { base, csrf, fake, logout, openPage, password, reset, settingField, settled, writeValue } from './stack'
+import { accountMenu, base, closeAccountMenu, csrf, fake, logout, openPage, password, reset, settingField, settled, useHttpReadings, writeValue } from './stack'
 import { tableRows } from './archive'
 
 test.beforeEach(async () => { await reset() })
@@ -36,12 +36,20 @@ async function authentik (page: Page, user: string): Promise<void> {
   await secret.press('Enter')
 }
 
-async function signedIn (page: Page, start: string, user: string): Promise<void> {
-  await page.goto(start)
-  await expect(page.getByLabel('Benutzername')).toHaveCount(0)
-  await page.getByRole('link', { name: 'Anmelden' }).click()
+const signInRequested = (page: Page, start: string) => page.waitForRequest(`${start}auth/login`, { timeout: signIn })
+
+async function openSignIn (page: Page, start: string, destination = start): Promise<void> {
+  const handoff = signInRequested(page, start)
+  await page.goto(destination, { waitUntil: 'domcontentloaded' })
+  await handoff
+  await expect(page.locator('main.login input[autocomplete="current-password"]')).toHaveCount(0)
+}
+
+async function signedIn (page: Page, start: string, user: string, destination = start): Promise<void> {
+  await openSignIn(page, start, destination)
   await authentik(page, user)
-  await expect(page.getByRole('heading', { level: 1, name: 'Übersicht' })).toBeVisible({ timeout: signIn })
+  await expect(page).toHaveURL(destination, { timeout: signIn })
+  if (destination === start) await expect(page.getByRole('heading', { level: 1, name: 'Übersicht' })).toBeVisible({ timeout: signIn })
   // the discovery of the parts has its answer and the navigation is complete before a step acts on the page; the unit pages stand
   // in the closed group «Anlagenteile»
   await expect(page.locator('header.top nav a[href$="/unit/1/1"]')).toBeAttached()
@@ -84,13 +92,18 @@ test('F36 two accounts in the same browser keep separate device names without a 
 })
 
 test('F16 F18 sign-in through Authentik opens the overview below the base path', async ({ page }) => {
-  await signedIn(page, app(), 'home-user')
+  const destination = `${app()}unit/1/1?from=1720000000&to=1720003600#dp-5201`
+  await signedIn(page, app(), 'home-user', destination)
+  await expect(page.locator('tr[data-datapoint="5201"] .reading')).toContainText('°C')
   await expect(page.locator('header.top .account-button')).toHaveText('home-user')
+  await openPage(page, 'Übersicht')
+  await expect(page.getByRole('heading', { level: 1, name: 'Übersicht' })).toBeVisible()
   expect(new URL(page.url()).pathname).toBe('/meiertobler/')
   const sid = (await page.context().cookies()).find((c) => c.name === 'sid')
   expect(sid?.path).toBe('/meiertobler/')
   expect(sid?.secure).toBe(false)
-  await expect(page.getByRole('navigation').getByRole('link', { name: 'System' })).toHaveAttribute('href', '/meiertobler/system')
+  await expect((await accountMenu(page)).getByRole('link', { name: 'System', exact: true })).toHaveAttribute('href', '/meiertobler/system')
+  await closeAccountMenu(page)
   await expect(page.getByRole('navigation', { includeHidden: true }).getByRole('link', { name: '50 FBH Haus', includeHidden: true })).toHaveAttribute('href', '/meiertobler/unit/1/1')
   await openPage(page, '50 FBH Haus')
   await expect(page).toHaveURL(/\/meiertobler\/unit\/1\/1$/)
@@ -102,23 +115,27 @@ test('F16 F18 sign-in through Authentik opens the overview below the base path',
   await expect(missingSensor).toHaveCount(0)
   await page.goto(`${app()}unit/1/2#dp-1002`)
   await expect(page).toHaveURL(/\/meiertobler\/unit\/1\/2#dp-1002$/)
-  await expect(missingSensor.locator('.reading')).toContainText('Kein Messwert')
+  await settled(page)
+  await expect(missingSensor).toHaveCount(0)
 })
 
 test('F16 a user outside the group Home is refused by Authentik', async ({ page }) => {
-  await page.goto(app())
-  await page.getByRole('link', { name: 'Anmelden' }).click()
+  await openSignIn(page, app())
   await authentik(page, 'guest-user')
   await expect(page.getByText(/denied|verweigert/i).first()).toBeVisible({ timeout: signIn })
   expect((await page.context().cookies()).find((c) => c.name === 'sid')).toBeUndefined()
 })
 
 test('F16 the service refuses a user without the required group', async ({ page }) => {
-  await page.goto(groupApp())
-  await page.getByRole('link', { name: 'Anmelden' }).click()
+  await openSignIn(page, groupApp())
   await authentik(page, 'guest-user')
   await expect(page.locator('[data-reason="oidc_group"]')).toContainText('gehört nicht zur Gruppe', { timeout: signIn })
+  const requests: string[] = []
+  page.on('request', request => { if (request.url() === `${groupApp()}auth/login`) requests.push(request.url()) })
+  await page.reload()
+  await expect(page.locator('[data-reason="oidc_group"]')).toContainText('gehört nicht zur Gruppe')
   await expect(page.getByRole('link', { name: 'Anmelden' })).toBeVisible()
+  expect(requests).toEqual([])
 })
 
 test('F16 a tampered state is refused', async ({ page }) => {
@@ -130,12 +147,15 @@ test('F16 a tampered state is refused', async ({ page }) => {
   await authentik(page, 'home-user')
   await expect(page.locator('[data-reason="oidc_state"]')).toContainText('nicht in diesem Browser begonnen', { timeout: signIn })
   expect((await page.context().cookies()).find((c) => c.name === 'sid')).toBeUndefined()
+  await page.goto(`${app()}?oidc_complete=1`)
+  await expect(page.locator('[data-reason="oidc_session"]')).toHaveText('Die Sitzung konnte nicht geöffnet werden.')
+  await expect(page.getByRole('link', { name: 'Anmelden' })).toBeVisible()
 })
 
 test('F16 an expired session shows the login with the reason', async ({ page }) => {
   test.setTimeout(300_000)
   await signedIn(page, groupApp(), 'home-user')
-  await page.getByRole('navigation').getByRole('link', { name: 'System' }).click()
+  await openPage(page, 'System')
   await expect(page.locator('[data-field="serialNumber"]')).toHaveText('42424242')
   // the status of the header reads the device every few seconds, and each read renews the session (F16): the page leaves the
   // service while the session idles out
@@ -266,12 +286,15 @@ test('F10 F16 a cached controller reading belongs to its confirmed session, incl
   const outdoor = page.locator('tr[data-datapoint="1115"]')
   const other = await browser.newContext()
   try {
+    await useHttpReadings(page)
     await signedIn(page, app(), 'home-user')
     await fake('values', 'POST', { unit: 'controller', id: 1115, value: 12.7 })
     await page.goto(`${app()}controller`)
     await expect(outdoor.locator('.reading')).toHaveText('12.7 °C')
     const first = await (await page.request.get(`${app()}api/session`)).json()
     await fake('status', 'POST', { unit: 'controller', id: 1115, status: 503 })
+    await page.getByRole('button', { name: 'Alle Werte neu lesen' }).click()
+    await expect(outdoor.locator('.reading[data-state="stale"]')).toHaveText('12.7 °C')
     await signedIn(await other.newPage(), app(), 'admin-user')
     const second = await (await other.request.get(`${app()}api/session`)).json()
     expect(first.username).toBe('home-user')
@@ -286,13 +309,15 @@ test('F10 F16 a cached controller reading belongs to its confirmed session, incl
     await page.context().addCookies(secondSession)
     await page.goto(`${app()}controller`)
     await expect(page.locator('header.top .account-button')).toContainText('admin-user')
-    await expect(outdoor.locator('.message.error')).toBeVisible()
+    await expect(outdoor.locator('button[data-reading-diagnostic="error"]')).toBeVisible()
     await expect(outdoor.locator('.reading')).toHaveCount(0)
 
     // A reload without a session must return to sign-in even when this tab holds cached readings.
     await page.context().clearCookies()
-    await page.reload()
-    await expect(page.getByRole('link', { name: 'Anmelden' })).toBeVisible()
+    const handoff = signInRequested(page, app())
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await handoff
+    await expect(page.locator('input[name="uidField"]')).toBeVisible({ timeout: signIn })
     await expect(page.locator('tr[data-datapoint]')).toHaveCount(0)
   } finally {
     await fake('status', 'POST', { unit: 'controller', id: 1115 })
@@ -300,8 +325,18 @@ test('F10 F16 a cached controller reading belongs to its confirmed session, incl
   }
 })
 
-test('F16 logout ends the session here and at the provider', async ({ page }) => {
+test('F16 logout ends the local session and opens the provider logout page', async ({ page }) => {
   await signedIn(page, app(), 'home-user')
+  const endpoint = `${app()}api/logout`
+  await page.route(endpoint, route => route.fulfill({ status: 500, json: { code: 'internal' } }))
+  await logout(page)
+  await expect(page.locator('.account-panel').getByRole('alert')).toContainText('Interner Serverfehler.')
+  await expect(page.locator('header.top .account-button')).toHaveText(/^home-user(?: · Profi)?$/)
+  await expect(page).toHaveURL(app())
+  const current = await page.request.get(`${app()}api/session`)
+  expect(current.status()).toBe(200)
+  expect((await current.json()).username).toBe('home-user')
+  await page.unroute(endpoint)
   await logout(page)
   // Authentik passes its end-session address on to its invalidation flow, with the ID token of the session
   await expect(page).toHaveURL(/\/application\/o\/meiertobler\/end-session\/|\/if\/flow\/default-provider-invalidation-flow\/\?id_token_hint=/, { timeout: signIn })
@@ -309,4 +344,8 @@ test('F16 logout ends the session here and at the provider', async ({ page }) =>
   expect(answer.status()).toBe(401)
   await page.goto(app())
   await expect(page.getByRole('link', { name: 'Anmelden' })).toBeVisible()
+  await page.reload()
+  await expect(page).toHaveURL(app())
+  await expect(page.getByRole('link', { name: 'Anmelden' })).toBeVisible()
+  await expect(page.locator('main.login input[autocomplete="current-password"]')).toHaveCount(0)
 })

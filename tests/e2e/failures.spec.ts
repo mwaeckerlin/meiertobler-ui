@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { base, editButton, fake, loggedIn, openPage, posts, reset, settled } from './stack'
+import { base, chooseLevel, editButton, fake, loggedIn, openPage, posts, reset, settled } from './stack'
 
 test.beforeEach(async () => { await reset() })
 
@@ -14,12 +14,51 @@ test('F10 an answer slower than the timeout is reported as such', async ({ page 
   await expect(refresh.locator('svg')).toBeVisible()
   await expect(page.locator('main').getByRole('button', { name: 'Alle Werte neu lesen' })).toHaveCount(0)
   await refresh.click()
-  await expect(page.locator('tr[data-datapoint="1115"] .message.error')).toContainText('nicht innerhalb von 3 Sekunden geantwortet')
+  const diagnostic = page.locator('tr[data-datapoint="1115"] button[data-reading-diagnostic="error"]')
+  await expect(diagnostic).toBeVisible()
+  await diagnostic.hover()
+  await expect(page.getByRole('group', { name: 'Technische Angaben' })).toContainText('nicht innerhalb von 3 Sekunden geantwortet')
+  await page.keyboard.press('Escape')
   await expect(page.locator('tr[data-datapoint="1115"] .reading[data-state="stale"]')).toHaveText(before ?? '')
   await expect(page.locator('tr[data-datapoint="1101"] .reading')).toHaveText('1007')
   await expect(page.locator('header.top button.status')).not.toContainText('offline')
   await openPage(page, 'Übersicht')
   await expect(refresh).toHaveCount(0)
+})
+
+test('F10 an absent sensor stays in the system inventory and a temporary missing value keeps its device row', async ({ page }) => {
+  const root = base('postgres')
+  await fake('values', 'POST', { unit: '1/1', id: 1002, value: -273.15 })
+  await loggedIn(page, 'postgres')
+  await chooseLevel(page, 'expert')
+  await page.goto(`${root}/unit/1/1`)
+  await settled(page)
+  const row = page.locator('tr[data-datapoint="1002"]')
+  await expect(row).toHaveCount(0)
+  await page.goto(`${root}/system`)
+  const absent = page.locator('.inactive-datapoints tr[data-unit="1/1"][data-datapoint="1002"]')
+  await expect(absent).toContainText('Rücklauftemperatur IST')
+  await expect(absent.getByRole('link')).toHaveCount(0)
+  await expect(absent.getByText('1002', { exact: true })).toBeVisible()
+  await expect(absent.locator('[data-edit-label="1/1/1002"]')).toHaveText('Rücklauftemperatur IST')
+
+  await fake('values', 'POST', { unit: '1/1', id: 1002, value: 41.5 })
+  await page.goto(`${root}/unit/1/1`)
+  await expect(row.locator('.reading')).toHaveText('41.5 °C')
+  await fake('values', 'POST', { unit: '1/1', id: 1002, value: null })
+  const diagnostic = row.locator('button[data-reading-diagnostic="warning"]')
+  await expect(row.locator('.reading[data-state="stale"]')).toHaveText('41.5 °C', { timeout: 60_000 })
+  await expect(diagnostic).toBeVisible()
+  await diagnostic.focus()
+  const popup = page.getByRole('group', { name: 'Technische Angaben' })
+  await expect(popup).toContainText('Der SmartGuard hat keinen Wert geliefert.')
+  await expect(row).not.toContainText('der Fühler fehlt')
+  await page.keyboard.press('Escape')
+  await expect(popup).toHaveCount(0)
+  expect(await (await page.request.get(`${root}/api/units/inactive`)).json()).not.toHaveProperty(['1/1/1002'])
+  await fake('values', 'POST', { unit: '1/1', id: 1002, value: 42 })
+  await expect(row.locator('.reading')).toHaveText('42.0 °C', { timeout: 60_000 })
+  await expect(diagnostic).toHaveCount(0)
 })
 
 test('F10 the age of the last known value grows on an open page, and the time of its read stays', async ({ page }) => {
@@ -75,7 +114,8 @@ test('F10 a dropped connection is reported as an unreachable device', async ({ p
   await fake('drop', 'POST', { count: 100_000, path: '/5/1/datapoints/4801' })
   try {
     await refresh.click()
-    await expect(row.locator('.message.error')).toContainText('Der SmartGuard ist nicht erreichbar')
+    await row.locator('button[data-reading-diagnostic="error"]').click()
+    await expect(page.getByRole('group', { name: 'Technische Angaben' })).toContainText('Der SmartGuard ist nicht erreichbar')
     await expect(row.locator('.reading[data-state="stale"]')).toHaveText('Aus')
     await expect(row.locator('time[datetime]')).toBeVisible()
     await expect(page.locator('header.top button.status')).not.toContainText('offline')
@@ -84,7 +124,7 @@ test('F10 a dropped connection is reported as an unreachable device', async ({ p
   }
   await refresh.click()
   await expect(row.locator('.reading[data-state="ok"]')).toHaveText('Aus')
-  await expect(row.locator('.message.error')).toHaveCount(0)
+  await expect(row.locator('button[data-reading-diagnostic]')).toHaveCount(0)
 })
 
 test('F10 F27 the controller goes offline while the server stays reachable; readings keep their timestamps and writes resume after recovery', async ({ page }) => {
@@ -105,7 +145,7 @@ test('F10 F27 the controller goes offline while the server stays reachable; read
   const status = page.locator('header.top button.status')
   const refresh = page.getByRole('button', { name: 'Alle Werte neu lesen' })
   await expect(row.locator('.reading')).toHaveText('7.5 °C')
-  await expect(neverRead.locator('.message.error')).toBeVisible()
+  await expect(neverRead.locator('button[data-reading-diagnostic="error"]')).toBeVisible()
   await expect(edit).toBeEnabled()
 
   await fake('drop', 'POST', { count: 100000 })
