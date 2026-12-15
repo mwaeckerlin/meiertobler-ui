@@ -35,8 +35,10 @@ test('System stacks independent inventory cards on narrow screens and pairs them
   expect(units.y).toBeGreaterThanOrEqual(Math.max(facts.bottom, catalogue.bottom))
   for (const [width, wide] of [[390, false], [1440, true]] as const) {
     await page.setViewportSize({ width, height: 900 })
-    const operating = (await active.boundingBox())!
-    const inactive = (await absent.boundingBox())!
+    const [operating, inactive] = await page.locator('.system-inventory > section').evaluateAll(cards => cards.map(card => {
+      const { x, y, width, height } = card.getBoundingClientRect()
+      return { x, y, width, height }
+    }))
     if (wide) {
       expect(inactive.y).toBe(operating.y)
       expect(inactive.x).toBeGreaterThan(operating.x + operating.width)

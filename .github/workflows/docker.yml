@@ -213,6 +213,13 @@ jobs:
       - *dependencies
       - *plan
       - *bundle
+      - name: Use Ubuntu package sources for browser dependencies
+        run: |
+          for source in /etc/apt/sources.list.d/microsoft-prod.{list,sources}; do
+            if [ -f "$source" ]; then
+              sudo mv -- "$source" "$RUNNER_TEMP/"
+            fi
+          done
       - run: npm run test:ci -- run
       - uses: actions/upload-artifact@v7
         if: always()

@@ -1652,8 +1652,9 @@ test('F30 a live reading keeps the focused table button ready for the next key a
   await fake('values', 'POST', { unit: '1/1', id: 1001, value: 30 })
   await loggedIn(page, 'live')
   await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
+  await boardDrawn(page, STANDARD.length)
   const chart = card(page, 'chart:circuit:1/1')
-  await expect(chart.locator('.chart-ends li').first()).toBeVisible()
+  await expect(chart.locator('.chart-ends li[data-series="1/1/1001"] .series-value')).toHaveText(/^30\.0\s°C$/)
   await openChartMenu(chart)
   const flowSelector = '.series-row[data-series="1/1/1001"] .series-value'
   const flow = chart.locator(flowSelector)

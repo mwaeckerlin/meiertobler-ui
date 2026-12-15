@@ -1509,47 +1509,51 @@ test('F24 an external pool and a house keep separate cost adjustments until each
   page.on('request', request => {
     if (request.method() === 'POST' && request.url().includes('/datapoints/')) writes.push(request.url())
   })
-  await energyPage(page)
-  const circuits = page.locator('fieldset.energy-simulation')
-  const first = circuits.nth(0)
-  const second = circuits.nth(1)
-  await expect(second).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'Kostenanpassung', exact: true })).toHaveCount(1)
-  await expect(page.getByText('Verbrauch und Kosten im Detail', { exact: true })).toHaveCount(0)
-  await expect(first.getByRole('button', { name: 'Senden' })).toHaveCount(0)
-  await expect(first.getByRole('spinbutton')).toHaveCount(1)
-  await expect(first.getByText(/Schwimmbad-Temperatursensor vorhanden/)).toHaveCount(0)
-  await expect(first.getByText(/Vorlauftemperatur für die Schwimmbadheizung/)).toHaveCount(0)
-  await expect(first.getByText(/Schwimmbad Temperatur Hysterese/)).toHaveCount(0)
-  const firstInput = first.getByRole('spinbutton', { name: /Schwimmbad Temperatur Sollwert/i })
-  const secondInput = second.getByRole('spinbutton', { name: /Heizgrenze/ })
-  const original = [Number(await firstInput.inputValue()), Number(await secondInput.inputValue())]
-  const changed = original.map(value => value > 5 ? value - 1 : value + 1)
-  const edit = async (action: () => Promise<void>, count: number) => {
-    const response = page.waitForResponse(r => {
-      const url = new URL(r.url())
-      return url.pathname.endsWith('/api/energy/report') && Object.keys(JSON.parse(url.searchParams.get('simulation') ?? '{}')).length === count
-    })
-    await action()
-    const result = await response
-    expect(result.ok()).toBe(true)
-    const report = (await result.json()).report
-    const cell = row(page, 'total').locator('[data-field="kwh"]')
-    if (report.total.covered || report.total.kwh || report.total.projected_seconds || report.total.forecast_seconds || report.total.projected_kwh) {
-      await expect.poll(async () => Number(await cell.getAttribute('data-value'))).toBeCloseTo(report.total.kwh + report.total.projected_kwh, 8)
-    } else {
-      await expect(cell).toHaveAttribute('data-state', 'missing')
+  try {
+    await energyPage(page)
+    const circuits = page.locator('fieldset.energy-simulation')
+    const first = circuits.nth(0)
+    const second = circuits.nth(1)
+    await expect(second).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Kostenanpassung', exact: true })).toHaveCount(1)
+    await expect(page.getByText('Verbrauch und Kosten im Detail', { exact: true })).toHaveCount(0)
+    await expect(first.getByRole('button', { name: 'Senden' })).toHaveCount(0)
+    await expect(first.getByRole('spinbutton')).toHaveCount(1)
+    await expect(first.getByText(/Schwimmbad-Temperatursensor vorhanden/)).toHaveCount(0)
+    await expect(first.getByText(/Vorlauftemperatur für die Schwimmbadheizung/)).toHaveCount(0)
+    await expect(first.getByText(/Schwimmbad Temperatur Hysterese/)).toHaveCount(0)
+    const firstInput = first.getByRole('spinbutton', { name: /Schwimmbad Temperatur Sollwert/i })
+    const secondInput = second.getByRole('spinbutton', { name: /Heizgrenze/ })
+    const original = [Number(await firstInput.inputValue()), Number(await secondInput.inputValue())]
+    const changed = original.map(value => value > 5 ? value - 1 : value + 1)
+    const edit = async (action: () => Promise<void>, count: number) => {
+      const response = page.waitForResponse(r => {
+        const url = new URL(r.url())
+        return url.pathname.endsWith('/api/energy/report') && Object.keys(JSON.parse(url.searchParams.get('simulation') ?? '{}')).length === count
+      })
+      await action()
+      const result = await response
+      expect(result.ok()).toBe(true)
+      const report = (await result.json()).report
+      const cell = row(page, 'total').locator('[data-field="kwh"]')
+      if (report.total.covered || report.total.kwh || report.total.projected_seconds || report.total.forecast_seconds || report.total.projected_kwh) {
+        await expect.poll(async () => Number(await cell.getAttribute('data-value'))).toBeCloseTo(report.total.kwh + report.total.projected_kwh, 8)
+      } else {
+        await expect(cell).toHaveAttribute('data-state', 'missing')
+      }
+      return Object.values(JSON.parse(new URL(result.url()).searchParams.get('simulation') ?? '{}')) as Array<{ pool_target?: number; heat_limit: number }>
     }
-    return Object.values(JSON.parse(new URL(result.url()).searchParams.get('simulation') ?? '{}')) as Array<{ pool_target?: number; heat_limit: number }>
+    await edit(() => firstInput.fill(String(changed[0])), 1)
+    const both = await edit(() => secondInput.fill(String(changed[1])), 2)
+    expect(both.map(value => value.pool_target ?? value.heat_limit)).toEqual(changed)
+    const remaining = await edit(() => first.getByRole('button', { name: 'Reset' }).click(), 1)
+    expect(remaining.map(value => value.heat_limit)).toEqual([changed[1]])
+    await expect(firstInput).toHaveValue(String(original[0]))
+    await edit(() => second.getByRole('button', { name: 'Reset' }).click(), 0)
+    await expect(secondInput).toHaveValue(String(original[1]))
+  } finally {
+    await page.unrouteAll({ behavior: 'wait' })
   }
-  await edit(() => firstInput.fill(String(changed[0])), 1)
-  const both = await edit(() => secondInput.fill(String(changed[1])), 2)
-  expect(both.map(value => value.pool_target ?? value.heat_limit)).toEqual(changed)
-  const remaining = await edit(() => first.getByRole('button', { name: 'Reset' }).click(), 1)
-  expect(remaining.map(value => value.heat_limit)).toEqual([changed[1]])
-  await expect(firstInput).toHaveValue(String(original[0]))
-  await edit(() => second.getByRole('button', { name: 'Reset' }).click(), 0)
-  await expect(secondInput).toHaveValue(String(original[1]))
   expect(writes).toEqual([])
 })
 

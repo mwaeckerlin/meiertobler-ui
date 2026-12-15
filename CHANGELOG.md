@@ -1,3 +1,9 @@
+- 2026-12-15 **1.0.28**
+    - Wait for in-flight energy report handlers before closing the browser in the cost adjustment test.
+    - Install browser dependencies independently of the runner's Microsoft package repository.
+    - Wait for the dashboard and baseline flow temperature before opening the menu in the chart focus test.
+    - Measure both System inventory cards in one layout when testing their alignment.
+
 - 2026-12-15 **1.0.27**
     - Use the 3D MRW heating logo in the header, startup screen and browser tab.
 
