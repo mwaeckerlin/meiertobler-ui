@@ -419,6 +419,8 @@ The household opens the day on the page «Energiekosten» and sees the 24 hours 
 
 The user sees on every page, in one line, whether the installation reports a fault, whether the SmartGuard answers, whether the history is recorded and whether the electricity grid commands the heat pump.
 
+The header, startup screen and browser tab use the 3D MRW logo with heat waves.
+
 - The header contains the «SmartGuard» overview link with its mark, the F4 navigation, the status button, running grid command buttons and the account control. A gradient band runs along its bottom edge. It measures the space needed at the current width, language and display level. It repeats the measurement when the window or header changes size, navigation labels or the current page change, or the user, status, language or display level changes. It uses one row with page links when they fit, then one row with «Menü». Otherwise it uses two rows: «Menü» and «SmartGuard» above the status and running commands, with the account icon at the end of the second row. Navigation destinations remain reachable and running command buttons remain present. Command text can wrap in the two-row layout. Initial display waits for the component list and the user's stored view; until then the page says «Die Oberfläche startet …».
 - The status button shows a dot in the colour of its state and one text, the first that applies:
   1. «Störungen: ‹n›» while the controller (1004 to 1006) or a heat pump (1168) reports a fault.

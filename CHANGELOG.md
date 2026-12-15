@@ -1,3 +1,6 @@
+- 2026-12-15 **1.0.27**
+    - Use the 3D MRW heating logo in the header, startup screen and browser tab.
+
 - 2026-12-13 **1.0.26**
     - Check the header at double text size in a separate browser case for each installation status.
     - Supply recorded energy when checking dashboard card controls at double text size.

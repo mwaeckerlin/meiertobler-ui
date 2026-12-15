@@ -165,6 +165,7 @@ fn fits(header: &HtmlElement, parts: &[HtmlElement], nav: &HtmlElement, list: &H
 #[component]
 pub fn Header(
     brand: Signal<String>,
+    #[prop(optional)] brand_image: Option<String>,
     home: String,
     nav: Signal<Vec<NavEntry>>,
     /// Whether an address is the page shown now.
@@ -380,7 +381,10 @@ pub fn Header(
                 <span class="label">{move || t("ui.nav.menu")}</span>
             </button>
             <a class="brand" href=home node_ref=brand_link>
-                <span class="mark">{icon(Icon::Brand)}</span>
+                <span class="mark">{
+                    brand_image.map(|src| view! { <img src=src alt="" width="32" height="32" /> }.into_any())
+                        .unwrap_or_else(|| icon(Icon::Brand).into_any())
+                }</span>
                 <span class="name">{move || abbreviated(&brand.get())}</span>
             </a>
             <nav

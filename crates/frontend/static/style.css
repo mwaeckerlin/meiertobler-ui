@@ -10,8 +10,7 @@
 }
 .startup-content { display: grid; gap: var(--gap); justify-items: center; max-inline-size: 30rem; text-align: center; }
 #startup-name { display: flex; align-items: center; gap: 0.65em; margin: 0; font-size: clamp(1.65rem, 4vw, 2.2rem); font-weight: 700; }
-.startup-mark { display: grid; place-items: center; inline-size: 1.65em; aspect-ratio: 1; border-radius: 0.4em; background: var(--brand-gradient); color: var(--on-accent); }
-.startup-mark svg { inline-size: 65%; block-size: 65%; }
+.startup-mark { display: block; inline-size: 1.65em; block-size: auto; }
 .startup-track { overflow: hidden; inline-size: min(100%, 10rem); block-size: 0.2rem; border-radius: 1rem; background: var(--line); }
 .startup-track::after { content: ""; display: block; inline-size: 40%; block-size: 100%; background: var(--brand-gradient); }
 @media (prefers-reduced-motion: no-preference) {

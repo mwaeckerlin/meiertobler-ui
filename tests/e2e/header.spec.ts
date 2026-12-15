@@ -331,10 +331,12 @@ test('F27 the header carries the brand mark and band, the current page in the ac
   await loggedIn(page, 'live')
   await widthOf(page, 1280)
   const header = page.locator('header.top')
-  // the mark of the brand and the band along the foot of the header: the gradient of the brand
-  expect(await header.locator('.brand .mark').evaluate((e) => getComputedStyle(e).backgroundImage)).toContain('linear-gradient')
+  const brandImage = header.locator('.brand img')
+  await expect(brandImage).toBeVisible()
+  await expect(brandImage).toHaveJSProperty('naturalWidth', 192)
+  const brandUrl = await brandImage.evaluate((img: HTMLImageElement) => img.src)
+  await expect(page.locator('link[rel="icon"]')).toHaveJSProperty('href', brandUrl)
   expect(await header.evaluate((h) => getComputedStyle(h, '::after').backgroundImage)).toContain('linear-gradient')
-  await expect(header.locator('.brand .mark svg.icon')).toBeVisible()
   // the current page: the accent, lifted by its glow
   const current = navigation(page).locator('a[aria-current="page"]')
   await expect(current).toHaveText('Übersicht')
