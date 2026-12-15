@@ -556,13 +556,16 @@ fieldset.period-control {
 .overview .metric-extrema > .temperature-range {
   /* Keep the extrema centred without contributing to the row height. */
   align-self: center;
+  block-size: max-content;
 }
 .overview .metric-extrema .temperature-range dl {
-  grid-auto-rows: 1fr;
+  display: flex;
+  flex-direction: column;
   align-items: stretch;
   gap: 0;
 }
 .overview .metric-extrema .temperature-range dl > div {
+  flex: none;
   align-items: center;
   justify-content: flex-end;
   line-height: 1;

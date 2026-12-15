@@ -1,3 +1,7 @@
+- 2026-12-16 **1.0.30**
+    - Give extrema lines their intrinsic height in Chromium and Firefox.
+    - Verify that the pointer reaches the plot before inspecting the live chart in the browser test.
+
 - 2026-12-15 **1.0.29**
     - Measure the neighbouring chart after it has drawn before comparing its height with the data table open.
     - Centre the chart drawing in the viewport before testing pointer interaction below the sticky toolbar.
