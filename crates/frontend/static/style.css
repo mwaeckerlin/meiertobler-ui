@@ -545,22 +545,24 @@ fieldset.period-control {
 .overview .metric-pair > dt { grid-column: 1; color: var(--text-muted); hyphens: none; overflow-wrap: anywhere; }
 .overview .metric-value { grid-column: 2; margin: 0; text-align: end; font-size: 1.25rem; font-weight: 700; white-space: normal; overflow-wrap: anywhere; }
 .overview .metric-pair .metric-unit { padding: 0; font: inherit; }
-.overview .metric-extrema { grid-column: 3; align-self: stretch; margin: 0; }
+.overview .metric-extrema {
+  grid-column: 3;
+  align-self: stretch;
+  display: grid;
+  grid-template-rows: 0;
+  align-content: center;
+  margin: 0;
+}
 .overview .metric-extrema > .temperature-range {
-  /* Resolve the percentage against the row after its label and primary value set the height. */
-  block-size: 0;
-  min-block-size: 100%;
+  /* Keep the extrema centred without contributing to the row height. */
+  align-self: center;
 }
 .overview .metric-extrema .temperature-range dl {
-  display: flex;
-  flex-direction: column;
-  block-size: 100%;
+  grid-auto-rows: 1fr;
   align-items: stretch;
   gap: 0;
 }
 .overview .metric-extrema .temperature-range dl > div {
-  flex: 1 1 0;
-  min-block-size: 0;
   align-items: center;
   justify-content: flex-end;
   line-height: 1;

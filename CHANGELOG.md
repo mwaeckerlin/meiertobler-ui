@@ -1,3 +1,8 @@
+- 2026-12-15 **1.0.29**
+    - Measure the neighbouring chart after it has drawn before comparing its height with the data table open.
+    - Centre the chart drawing in the viewport before testing pointer interaction below the sticky toolbar.
+    - Stack the minimum and maximum in measurement cards without depending on percentage heights in Firefox.
+
 - 2026-12-15 **1.0.28**
     - Wait for in-flight energy report handlers before closing the browser in the cost adjustment test.
     - Install browser dependencies independently of the runner's Microsoft package repository.

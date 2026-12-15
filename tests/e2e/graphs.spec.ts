@@ -290,7 +290,10 @@ async function commonCharts (page: Page): Promise<void> {
   const readout = chart(page, 'Aussen und Wärmepumpe').locator('[data-chart-readout]')
   // The drawing keeps its interaction area when a recording update replaces its SVG.
   await expect(drawing).toBeVisible()
-  const position = await drawing.evaluate(area => ({ x: area.clientWidth * 0.9, y: area.clientHeight / 2 }))
+  const position = await drawing.evaluate(area => {
+    area.scrollIntoView({ block: 'center' })
+    return { x: area.clientWidth * 0.9, y: area.clientHeight / 2 }
+  })
   await drawing.hover({ position })
   await expect(readout).toBeVisible()
   // the overview draws its charts anew in place with every new reading, which changes the path of
@@ -385,10 +388,14 @@ test('F7 F30 the legend follows its chart; menu, data table and persistent switc
   const neighbour = card(page, 'chart:circuit:1/1').locator('figure')
   const name = await row.locator('.series-name').textContent()
   await expect(legend).toBeVisible()
-  await expect(neighbour.locator('svg.plot')).toBeVisible()
+  await expect(neighbour.locator('svg.plot path.series').first()).toHaveAttribute('d', /^M/)
   await expect(menu).toHaveAttribute('aria-expanded', 'false')
   await expect(plot.locator('g.end-label, text.ref-label')).toHaveCount(0)
-  const height = await neighbour.evaluate(el => el.getBoundingClientRect().height)
+  let height = 0
+  await expect.poll(async () => {
+    height = await neighbour.evaluate(el => el.getBoundingClientRect().height)
+    return height
+  }).toBeGreaterThan(0)
   await menu.focus()
   await menu.press('Enter')
   await expect(row).toBeVisible()
