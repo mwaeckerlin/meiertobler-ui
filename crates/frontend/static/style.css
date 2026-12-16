@@ -1,29 +1,6 @@
 /* The rules of the pages of this application. The tokens, the header, the cards, the charts and
    the popovers come from ui-kit.css, which index.html links first. */
 
-/* This shell is part of the first HTML response, before WebAssembly and the session are ready. */
-#startup:not([hidden]) {
-  display: grid;
-  min-block-size: 100svh;
-  padding: var(--gap);
-  place-items: center;
-}
-.startup-content { display: grid; gap: var(--gap); justify-items: center; max-inline-size: 30rem; text-align: center; }
-#startup-name { display: flex; align-items: center; gap: 0.65em; margin: 0; font-size: clamp(1.65rem, 4vw, 2.2rem); font-weight: 700; }
-.startup-mark { display: block; inline-size: 1.65em; block-size: auto; }
-.startup-track { overflow: hidden; inline-size: min(100%, 10rem); block-size: 0.2rem; border-radius: 1rem; background: var(--line); }
-.startup-track::after { content: ""; display: block; inline-size: 40%; block-size: 100%; background: var(--brand-gradient); }
-@media (prefers-reduced-motion: no-preference) {
-  .startup-track::after { animation: startup-progress 1.5s ease-in-out infinite alternate; }
-  @keyframes startup-progress { to { transform: translateX(150%); } }
-}
-#startup-status { margin: 0; color: var(--text-quiet); }
-.startup-retry { margin: 0; visibility: hidden; animation: startup-offer-retry 0s 12s forwards; }
-@keyframes startup-offer-retry { to { visibility: visible; } }
-#startup[data-state="failed"] .startup-track { display: none; }
-#startup[data-state="failed"] .startup-retry { visibility: visible; animation: none; }
-@media (scripting: none) { #startup:not([hidden]) { display: none; } }
-
 /* a name or value in a narrow place breaks a long compound word at a syllable of the page language */
 fieldset.energy-group > legend { hyphens: auto; }
 
@@ -50,7 +27,6 @@ details.reason p { margin: var(--close) 0; }
 
 .loading { color: var(--text-muted); }
 
-.system { container: system / inline-size; display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-columns: minmax(0, 1fr); gap: var(--gap); hyphens: auto; overflow-wrap: anywhere; }
 .export {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -116,9 +92,6 @@ tr[data-revealed] > :first-child { box-shadow: inset 0.25rem 0 0 var(--accent); 
 .datapoints .raw { display: block; color: var(--text-muted); font-family: ui-monospace, monospace; font-size: var(--size-caption); overflow-wrap: anywhere; }
 /* the value of a datapoint and, at the end of its cell, «Bearbeiten» and «Verlauf»; a line about
    the value (its age, its reason, the raw value) follows under both */
-.value-line { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--short); }
-.value-line > .row-actions { order: 1; display: inline-flex; gap: var(--close); margin-left: auto; }
-.value-line > :is(p, details, div, .raw) { order: 2; flex-basis: 100%; }
 .popover .level-note { margin: 0 0 var(--short); max-width: 24rem; }
 
 /* a value: the state marker, the number aligned right, the unit in a column of its own */
@@ -149,7 +122,6 @@ tr[data-revealed] > :first-child { box-shadow: inset 0.25rem 0 0 var(--accent); 
 
 /* change log */
 table.changes tr[data-origin="outside"] .user { color: var(--text-quiet); font-style: italic; }
-table.changes .sign-in { display: block; color: var(--text-quiet); font-size: var(--size-small); }
 
 /* Independent settings groups share space when their labels fit. Each group reads downwards. */
 .energy-settings .form-row { container-type: normal; }
@@ -232,19 +204,12 @@ header.with-help > :is(h1, h2, h3) { display: inline; margin: 0; }
 .dashboard-card:has(.pump) { --metric-ink: color-mix(in oklab, var(--series-3) 60%, var(--text)); }
 
 
-.system > h1 { margin: 0; }
-.system-tools, .system-column, .system-inventory { display: grid; gap: var(--gap); align-items: start; min-inline-size: 0; }
-.system-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: var(--gap); }
-@container system (min-width: 100rem) {
-  .system-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-.system-inventory { grid-template-columns: repeat(auto-fit, minmax(min(100%, 41rem), 1fr)); }
+.system-inventory { display: grid; gap: var(--gap); align-items: start; min-inline-size: 0; grid-template-columns: repeat(auto-fit, minmax(min(100%, 41rem), 1fr)); }
 .system-inventory > .message { grid-column: 1 / -1; }
 .system-unit-card { display: grid; gap: var(--short); }
 .system-unit-card:not(:has(tbody tr, .message)) { display: none; }
 .system-unit-card .device-status[data-state="quiet"] { white-space: nowrap; }
 .system .system-unit-card > h2 { margin: 0; }
-.system section > :last-child { margin-block-end: 0; }
 .system section > h3 { margin: var(--long) 0 var(--short); }
 .models { list-style: none; margin: 0; padding: 0; background: var(--surface); border-radius: var(--radius); }
 .models > li + li { border-top: var(--hairline) solid var(--line); }

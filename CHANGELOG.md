@@ -1,3 +1,6 @@
+- 2026-12-16 **1.0.43**
+    - Share the startup screen, navigation, device panels and editing controls with VistaPool.
+
 - 2026-12-16 **1.0.42**
     - Keep newer recorder readings and availability authoritative in unit tables.
 

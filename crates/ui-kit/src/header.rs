@@ -62,13 +62,31 @@ pub fn current_route(base: &str, pathname: &str, href: &str) -> bool {
     relative(base, pathname) == relative(base, href)
 }
 
+/// Highlights the current route and returns the main scroll area to the top on page changes.
+pub fn navigation_route(base: String, pathname: Signal<String>, hash: Signal<String>) -> Callback<String, bool> {
+    Effect::new(move |_| {
+        pathname.track();
+        if hash.get_untracked().is_empty()
+            && let Some(main) = document().get_element_by_id("main")
+        {
+            main.set_scroll_top(0);
+        }
+    });
+    Callback::new(move |href: String| current_route(&base, &pathname.get(), &href))
+}
+
+/// The fault log link used in the account and status menus.
+pub fn device_error_link(href: impl Fn(&str) -> String) -> NavLink {
+    NavLink { label: t("nav.errors"), href: href("errors"), icon: Icon::Errors }
+}
+
 /// Account destinations shared by device applications.
 pub fn device_account_links(href: impl Fn(&str) -> String, settings: String) -> Vec<NavLink> {
     let mut links = Vec::new();
     if level() >= Level::Standard {
         links.extend([
             NavLink { label: t("nav.changes"), href: href("changes"), icon: Icon::Changes },
-            NavLink { label: t("nav.errors"), href: href("errors"), icon: Icon::Errors },
+            device_error_link(&href),
             NavLink { label: t("nav.system"), href: href("system"), icon: Icon::System },
         ]);
     }
@@ -486,6 +504,7 @@ pub fn Header(
                     type="button"
                     class="account-button"
                     node_ref=account_button
+                    aria-label=user_text
                     aria-expanded=move || account_open.get().to_string()
                     on:click=move |_| account_open.update(|o| *o = !*o)
                 >

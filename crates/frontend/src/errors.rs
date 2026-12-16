@@ -46,11 +46,8 @@ pub fn ErrorsPage() -> impl IntoView {
                             let message = failure_text(&Failure::from(ErrorBody { code: p.code.clone(), message: String::new(), params: p.params.clone() }));
                             view! {
                                 <tr data-unit=p.unit.clone() data-datapoint=p.id.to_string() data-code=p.code.clone()>
-                                    // a row stacked on a phone names its cells with `data-label` (style.css)
-                                    <td data-label=t("changes.unit")>{ui_kit::text::abbreviated(&part)}</td>
-                                    <th scope="row">{name}<span class="id">{p.id}</span></th>
-                                    <td>{ui_kit::text::abbreviated(&message)}</td>
-                                    <td class="time" data-label=t("changes.time")>{date_time(p.at)}</td>
+                                    <ui_kit::pages::ProblemCells name=name part=(part,"changes.unit") id=p.id.to_string()
+                                        message=message time=date_time(p.at) time_label="changes.time" />
                                 </tr>
                             }
                         })

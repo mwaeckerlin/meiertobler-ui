@@ -196,7 +196,6 @@ pub fn ChangesPage() -> impl IntoView {
                     let part = unit_label(&c.unit);
                     let name = crate::widgets::editable_datapoint_name(Unit::parse(&c.unit), c.datapoint);
                     let id = c.datapoint.to_string();
-                    let sign_in = sign_in_text(c).map(|text| view! { <span class="sign-in">{text}</span> });
                     view! {
                         <tr
                             data-unit=c.unit.clone()
@@ -204,15 +203,8 @@ pub fn ChangesPage() -> impl IntoView {
                             data-origin=c.origin.clone()
                             data-scope=c.scope.clone()
                         >
-                            // a row stacked on a phone names its cells with `data-label` (style.css)
-                            <td class="time" data-label=t("changes.time")>{change_time(c)}</td>
-                            <td class="part" data-label=t("changes.unit")>{part}</td>
-                            <th scope="row">{name}<span class="id">{id}</span></th>
-                            <td class="change">{change_text(c)}</td>
-                            <td class="user" data-label=t("changes.user")>
-                                <span class="actor">{change_user(c)}</span>
-                                {sign_in}
-                            </td>
+                            <ui_kit::pages::ChangeCells name=name id=id part=(part,"changes.unit")
+                                change=change_text(c) time=change_time(c) user=change_user(c) sign_in=sign_in_text(c) />
                         </tr>
                     }
                 })

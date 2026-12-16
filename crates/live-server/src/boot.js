@@ -4,7 +4,7 @@ const retry = opening.querySelector('form')
 const labels = JSON.parse(document.getElementById('startup-languages').textContent)
 let savedLanguage
 try {
-  savedLanguage = localStorage.getItem('meiertobler-ui.language')
+  savedLanguage = localStorage.getItem(opening.dataset.languageKey)
 } catch {
   // Browsers can block access to local storage.
 }

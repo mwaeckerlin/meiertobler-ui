@@ -4,6 +4,7 @@
 //! and «history» (ISC licence).
 
 use crate::icons::{Icon, icon};
+use crate::text::{t, tf};
 use leptos::html;
 use leptos::prelude::*;
 use std::cell::Cell;
@@ -69,6 +70,25 @@ pub fn ActionButton(
             {drawing(symbol)}
             <span class="tip" id=id>{move || tip.get()}</span>
         </button>
+    }
+}
+
+/// Opens the editor beside a value, or shows the required display level.
+#[component]
+pub fn EditValueButton(
+    name: Signal<String>,
+    expanded: Signal<bool>,
+    on_click: Callback<()>,
+    #[prop(optional)] tip: Option<Signal<String>>,
+    #[prop(optional)] anchor: Option<NodeRef<html::Button>>,
+    #[prop(optional)] disabled: Signal<bool>,
+) -> impl IntoView {
+    let label = Signal::derive(move || tf("row.edit", &[("name", name.get())]));
+    let tip = tip.unwrap_or_else(|| Signal::derive(|| t("row.edit_tip")));
+    let anchor = anchor.unwrap_or_else(NodeRef::new);
+    view! {
+        <ActionButton symbol=Symbol::Pencil action="edit" label=label tip=tip expanded=expanded
+            on_click=on_click anchor=anchor disabled=disabled />
     }
 }
 

@@ -18,61 +18,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use ui_kit::board::{Board, BoardHeading, Card, Row, SeriesOption};
 use ui_kit::reading::{ReadingHeadline, ReadingItem, ReadingRows};
-use ui_kit::charts::{BarChart, Line, LineChart, ReferenceLine, Scatter, ScatterSeries, Segment, Stack, StackedBarChart, Timeline, TimelineRow, Together, pair, unchanged_with_source};
+use ui_kit::charts::{BarChart, ChartInteraction, Line, LineChart, ReferenceLine, Scatter, ScatterSeries, Segment, Stack, StackedBarChart, Timeline, TimelineRow, Together, pair, unchanged_with_source};
 use ui_kit::icons::{Icon, icon};
+use ui_kit::labels::LabelInteraction;
 use ui_kit::multi_chart::{Band, MultiUnitChart};
 use ui_kit::pie_chart::{PieChart, PieSlice};
 use ui_kit::text::abbreviated;
 use ui_kit::view::{CardDisplay, Level, Size, layout, level};
 use wasm_bindgen::JsCast;
-
-/// Hold the native button at its document coordinates while live readings reflow the grid.
-/// The card stays in its grid cell, so scrolling and dragging the pointer away work normally.
-struct PressedChart {
-    slot: web_sys::HtmlElement,
-    control: web_sys::Element,
-    document_point: (f64, f64),
-    shift: (f64, f64),
-    frame: Option<AnimationFrameRequestHandle>,
-}
-
-impl PressedChart {
-    fn position(control: &web_sys::Element) -> (f64, f64) {
-        let rect = control.get_bounding_client_rect();
-        if let Ok(Some(main)) = control.closest(".app-main") {
-            return (rect.left() + f64::from(main.scroll_left()), rect.top() + f64::from(main.scroll_top()));
-        }
-        (rect.left() + window().scroll_x().unwrap_or_default(), rect.top() + window().scroll_y().unwrap_or_default())
-    }
-
-    fn track(pin: StoredValue<Option<Self>, LocalStorage>) {
-        let frame = request_animation_frame_with_handle(move || {
-            let tracking = pin.try_update_value(|pin| {
-                let Some(press) = pin else { return false };
-                if !press.control.is_connected() { return false; }
-                let (x, y) = Self::position(&press.control);
-                let (dx, dy) = (press.document_point.0 - x, press.document_point.1 - y);
-                if dx.abs() > 0.01 || dy.abs() > 0.01 {
-                    press.shift = (press.shift.0 + dx, press.shift.1 + dy);
-                    let _ = press.slot.style().set_property("--chart-press-shift", &format!("{}px {}px", press.shift.0, press.shift.1));
-                }
-                true
-            });
-            if tracking == Some(true) { Self::track(pin); }
-        });
-        if let Ok(frame) = frame {
-            pin.try_update_value(|pin| { if let Some(press) = pin { press.frame = Some(frame); } });
-        }
-    }
-
-    fn release(self) {
-        if let Some(frame) = self.frame { frame.cancel(); }
-        let _ = self.slot.remove_attribute("data-chart-press");
-        let _ = self.slot.style().remove_property("--chart-press-shift");
-    }
-}
-
-const CHART_CONTROL: &str = ".slot[data-plot] > .card-heading > [data-chart-menu], .slot[data-plot] :is(.chart, .chart-options) :is(button, label, input, summary)";
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 struct RecorderInfo {
@@ -1895,10 +1848,14 @@ pub fn Overview() -> impl IntoView {
     let daily = RwSignal::new(Bounds::new());
     let history = RwSignal::new(None::<Result<HistoryAnswer, Failure>>);
     let report = RwSignal::new(None::<Report>);
-    #[derive(Clone, Copy, PartialEq)]
-    enum ChartPress { Pointer(i32), Space, Released }
-    let chart_press = StoredValue::new(None::<ChartPress>);
     let pending_report = StoredValue::new(None::<Report>);
+    let chart_interaction = ChartInteraction::new(move || {
+        if let Some(latest) = pending_report.try_update_value(Option::take).flatten() {
+            ui_kit::charts::preserve_chart_focus();
+            report.set(Some(latest));
+        }
+    });
+    let label_interaction = LabelInteraction::watch();
     let cost = RwSignal::new(None::<Result<PeriodCost, String>>);
     let report_readings = Memo::new(move |_| cost.with(|r| r.as_ref().and_then(|v| v.as_ref().ok())
         .map(|v| v.readings.clone()).unwrap_or_default()));
@@ -2008,7 +1965,7 @@ pub fn Overview() -> impl IntoView {
             match result {
                 Ok(ReportAnswer { active: true, report: Some(r) }) => {
                     let _ = cost.try_set(Some(Ok(period_cost(&r, start, end, now))));
-                    if chart_press.try_get_value().flatten().is_some() {
+                    if chart_interaction.is_held() {
                         let _ = pending_report.try_set_value(Some(r));
                     } else {
                         ui_kit::charts::preserve_chart_focus();
@@ -2263,27 +2220,6 @@ pub fn Overview() -> impl IntoView {
                 .is_none_or(|pie| !pie.slices.is_empty() || featured && pie.first.is_some() || saved.card_sum(&key) && pie.sum.is_some())))
         }))
     });
-    // A chart control must stay mounted until the browser activates it on pointerup or Space keyup.
-    // Keep collecting readings and paint them after the native click or cancellation.
-    let pressed_details = StoredValue::new_local(None::<web_sys::Element>);
-    let pinned_slot = StoredValue::new_local(None::<PressedChart>);
-    let release_slot = move || {
-        if let Some(Some(press)) = pinned_slot.try_update_value(Option::take) { press.release(); }
-    };
-    let deferred = StoredValue::new(false);
-    let resume_drawings = Trigger::new();
-    let deferred_alias = StoredValue::new(false);
-    let resume_alias = Trigger::new();
-    let editing_alias = || document().active_element().is_some_and(|element| element.matches(".overview [data-label-input]").unwrap_or(false));
-    let after_edit = move || {
-        if deferred_alias.try_get_value() == Some(true) {
-            request_animation_frame(move || {
-                if !editing_alias() && deferred_alias.try_update_value(std::mem::take) == Some(true) { resume_alias.notify(); }
-            });
-        }
-    };
-    let label_blur = window_event_listener(leptos::ev::focusout, move |_| after_edit());
-    let label_focus = window_event_listener(leptos::ev::focusin, move |_| after_edit());
     let toolbar = NodeRef::<leptos::html::Div>::new();
     let hold_toolbar = move || {
         if let Some(header) = toolbar.get_untracked() {
@@ -2293,92 +2229,34 @@ pub fn Overview() -> impl IntoView {
             let _ = style.set_property("--drag-header-height", &format!("{height}px"));
         }
     };
-    let hold_summary = move |event: web_sys::PointerEvent| {
-        if !event.is_primary() || event.button() != 0 { return; }
-        let Some(target) = event.target().and_then(|target| target.dyn_into::<web_sys::Element>().ok()) else { return };
-        if target.closest(".slot .board-grip").ok().flatten().is_some() {
-            hold_toolbar();
-            return;
-        }
-        let details = target.closest(CHART_CONTROL).ok().flatten();
-        if let Some(details) = details {
-            release_slot();
-            if details.closest(".card-heading, .card-body").ok().flatten().is_some()
-                && let Some(slot) = details.closest(".slot[data-plot]").ok().flatten()
-                .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
-            {
-                let document_point = PressedChart::position(&details);
-                let _ = slot.set_attribute("data-chart-press", "");
-                pinned_slot.set_value(Some(PressedChart { slot, control: details.clone(), document_point, shift: (0.0, 0.0), frame: None }));
-                PressedChart::track(pinned_slot);
-            }
-            chart_press.set_value(Some(ChartPress::Pointer(event.pointer_id())));
-            pressed_details.set_value(Some(details));
-        }
-    };
-    let resume = move || {
-        release_slot();
-        if let Some(Some(details)) = pressed_details.try_update_value(Option::take) {
-            if let Some(parent) = details.parent_element().and_then(|p| p.dyn_into::<web_sys::HtmlDetailsElement>().ok()) {
-                ui_kit::charts::remember_disclosure(&parent);
-            }
-        }
-        chart_press.set_value(None);
-        let pending = pending_report.try_update_value(Option::take).flatten();
-        let redraw = deferred.get_value();
-        if pending.is_some() || redraw { ui_kit::charts::preserve_chart_focus(); }
-        if let Some(latest) = pending { report.set(Some(latest)); }
-        if redraw {
-            deferred.set_value(false);
-            resume_drawings.notify();
-        }
-    };
-    let hold_space = move |event: web_sys::KeyboardEvent| {
-        if event.key() == " " && !event.repeat() && event.target()
+    let pointer_down = move |event: web_sys::PointerEvent| {
+        if event.is_primary() && event.button() == 0 && event.target()
             .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
-            .is_some_and(|el| el.matches(CHART_CONTROL).unwrap_or(false)
-                && el.matches("button, input[type=checkbox], summary").unwrap_or(false)) {
-            chart_press.set_value(Some(ChartPress::Space));
+            .is_some_and(|target| target.closest(".slot .board-grip").ok().flatten().is_some())
+        {
+            hold_toolbar();
+        } else {
+            chart_interaction.pointer_down(event);
         }
     };
-    let finish_press = move |press| {
-        if chart_press.get_value() == Some(press) {
-            chart_press.set_value(Some(ChartPress::Released));
-            request_animation_frame(move || {
-                if chart_press.try_get_value() == Some(Some(ChartPress::Released)) { resume(); }
-            });
-        }
-    };
-    let finish_pointer = move |event: web_sys::PointerEvent| finish_press(ChartPress::Pointer(event.pointer_id()));
-    let up = window_event_listener(leptos::ev::pointerup, finish_pointer);
-    let cancel = window_event_listener(leptos::ev::pointercancel, finish_pointer);
-    let key_up = window_event_listener(leptos::ev::keyup, move |event| {
-        if event.key() == " " { finish_press(ChartPress::Space); }
-    });
-    let blur = window_event_listener(leptos::ev::blur, move |_| resume());
     let resize = window_event_listener(leptos::ev::resize, move |_| {
         if toolbar.get_untracked().is_some_and(|header|
             header.closest(".overview:has(.slot[data-dragging])").ok().flatten().is_some()) {
             hold_toolbar();
         }
     });
-    on_cleanup(move || { up.remove(); cancel.remove(); key_up.remove(); blur.remove(); resize.remove(); label_blur.remove(); label_focus.remove(); });
+    on_cleanup(move || resize.remove());
     // Prepare the series once per history update. Each card picks its own drawing
     // from this index; its ResizeObserver independently measures the space available.
     let drawings = Memo::new_owning(move |previous| {
         let _ = level();
-        resume_drawings.track();
         charts_config.track();
         let _ = ui_kit::text::language();
         let _ = crate::userview::together_k();
         data.track();
-        resume_alias.track();
-        if editing_alias() && let Some(views) = previous {
-            deferred_alias.set_value(true);
-            return (views, false);
-        }
-        if chart_press.get_value().is_some() && let Some(views) = previous {
-            deferred.set_value(true);
+        let editing = label_interaction.defer_redraw();
+        let pressing = chart_interaction.defer_redraw();
+        if (editing || pressing) && let Some(views) = previous {
             return (views, false);
         }
         let views = data.with_untracked(|result| {
@@ -2451,9 +2329,9 @@ pub fn Overview() -> impl IntoView {
         let saved = layout();
         let visible = visible_cards.get();
         templates.track();
-        resume_alias.track();
-        if editing_alias() && let Some(cards) = previous {
-            deferred_alias.set_value(true);
+        let editing = label_interaction.defer_redraw();
+        let pressing = chart_interaction.defer_redraw();
+        if (editing || pressing) && let Some(cards) = previous {
             return (cards, false);
         }
         ui_kit::charts::preserve_chart_focus();
@@ -2588,7 +2466,8 @@ pub fn Overview() -> impl IntoView {
     };
 
     view! {
-        <section class="overview" data-first-live-round=move || (!active() && first_live_round.get()).then_some("") on:pointerdown=hold_summary on:keydown=hold_space>
+        <section class="overview" data-first-live-round=move || (!active() && first_live_round.get()).then_some("")
+            on:pointerdown=pointer_down on:keydown=move |event| chart_interaction.key_down(event)>
             <BoardHeading title=Signal::derive(|| t("overview.title")) adding
                 add_disabled=Signal::derive(move || !matches!(units(), Some(Ok(_)))) anchor=toolbar
                 period=ViewFn::from(move || (move || active().then(|| crate::period::period_control(
@@ -2619,10 +2498,7 @@ pub fn Overview() -> impl IntoView {
                         let span = range.get_untracked();
                         let now = now_seconds() as i64;
                         let (end, live) = past.get_untracked().unwrap_or((now, now));
-                        let last = zurich::local_day(end);
-                        let next = if end + 1 == zurich::midnight(last + 1) {
-                            zurich::midnight(last + 1 + direction * (span as i64 / zurich::DAY)) - 1
-                        } else { end + direction * span as i64 };
+                        let next = ui_kit::period::shift_preset_end(end, direction, span as i64 / zurich::DAY);
                         choose(span, (next < live).then_some((next, live)));
                     },
                     move || if selected_span.get_untracked() == Span::Range {

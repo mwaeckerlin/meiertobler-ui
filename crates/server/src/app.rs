@@ -1192,31 +1192,24 @@ async fn api_not_found() -> ApiError {
 #[folder = "web/"]
 struct Web;
 
-/// The placeholder in index.html that becomes the base path.
-const BASE_PLACEHOLDER: &str = "<base href=\"/\">";
-
 async fn asset(State(state): State<Shared>, uri: axum::http::Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
-    let (name, file) = match Web::get(path).filter(|_| !path.is_empty() && path != "index.html") {
-        Some(file) => (path.to_owned(), file),
-        None if !path.contains('.') || path == "index.html" => ("index.html".to_owned(), Web::get("index.html").expect("index.html is embedded")),
-        None => return (StatusCode::NOT_FOUND, "not found").into_response(),
-    };
-    let mime = mime_guess::from_path(&name).first_or_octet_stream();
-    let data: Vec<u8> = if name == "index.html" {
-        let labels = i18n::Lang::ALL.map(|lang| (lang.code(), json!({
-            "loading": i18n::text(lang, "app.starting"),
-            "failed": i18n::text(lang, "app.start_failed"),
-            "retry": i18n::text(lang, "ui.view.retry"),
-        })));
-        let labels = std::collections::BTreeMap::from(labels);
-        String::from_utf8_lossy(&file.data)
-            .replace(BASE_PLACEHOLDER, &format!("<base href=\"{}\">", state.settings.base_path))
-            .replace("__STARTUP_LANGUAGES__", &json!(labels).to_string().replace('<', "\\u003c"))
-            .into_bytes()
+    let (name, data) = if let Some((name, data)) = live_server::startup::asset(
+        path,
+        &state.settings.base_path,
+        "SmartGuard",
+        "mrw-heating.png",
+        "meiertobler-ui.language",
+        i18n::Lang::ALL.map(|lang| (lang.code(), lang)),
+        i18n::text,
+    ) {
+        (name, data)
+    } else if let Some(file) = Web::get(path) {
+        (path, file.data.into_owned())
     } else {
-        file.data.into_owned()
+        return (StatusCode::NOT_FOUND, "not found").into_response();
     };
+    let mime = mime_guess::from_path(name).first_or_octet_stream();
     let etag = format!("\"{}\"", crate::trust::hex(&sha2::Sha256::digest(&data)));
     (
         [

@@ -12,7 +12,7 @@ use leptos::task::spawn_local;
 use serde::Deserialize;
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use ui_kit::header::{NavLink, Status, StatusGroup, StatusRow};
+use ui_kit::header::{NavLink, Status, StatusGroup, StatusRow, device_error_link};
 use ui_kit::icons::Icon;
 
 /// The utility lock and the Smart Grid signal the controller reports.
@@ -438,10 +438,7 @@ pub fn status() -> Status {
         _ => ("ok", t("status.ok")),
     };
     let link = offline.map_or(link, |(state, _, detail)| Connection { state, text: t(detail) });
-    let mut links = vec![
-        NavLink { label: t("nav.errors"), href: url("errors"), icon: Icon::Errors },
-        NavLink { label: t("operating.title"), href: url(&format!("settings?{}", crate::operating::SHOW_ALL)), icon: Icon::Settings },
-    ];
+    let mut links = vec![device_error_link(url)];
     if let Some(operator) = network_operator() {
         links.extend(operator.sources.into_iter().map(|source| NavLink { label: t(&source.label), href: source.href, icon: Icon::ExternalLink }));
     }

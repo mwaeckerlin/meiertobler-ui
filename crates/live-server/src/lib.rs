@@ -1,5 +1,7 @@
 //! Read-only WebSocket transport for application live views.
 
+pub mod startup;
+
 use axum::extract::{WebSocketUpgrade, ws::{Message, WebSocket}};
 use axum::http::{HeaderMap, Uri, header, uri::Authority};
 use std::collections::BTreeSet;

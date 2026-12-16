@@ -16,6 +16,7 @@ pub mod format;
 pub mod header;
 pub mod help;
 pub mod icons;
+pub mod labels;
 pub mod live;
 pub mod multi_chart;
 pub mod oidc;
@@ -25,6 +26,7 @@ pub mod period;
 pub mod pie_chart;
 pub mod popover;
 pub mod reading;
+pub mod startup;
 pub mod text;
 pub mod view;
 
@@ -33,10 +35,13 @@ pub const STYLE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui-ki
 
 /// Existing application keys used by the common device pages and dashboard components.
 pub const DEVICE_KEYS: &[&str] = &[
+    "app.starting", "changes.time", "changes.user", "edit.cancel", "edit.confirm", "edit.save", "edit.writing",
     "energy.date", "energy.from", "energy.next", "energy.previous", "energy.span_range", "energy.to",
     "energy.total", "error.details", "nav.changes", "nav.errors", "nav.system", "operating.title",
     "overview.maximum", "overview.minimum", "range.day", "range.month", "range.title",
-    "range.today", "range.week", "range.year", "table.label", "table.value", "value.loading",
+    "range.today", "range.week", "range.year", "row.edit", "row.edit_tip", "system.recorder", "system.recorder_interval",
+    "system.recorder_never", "system.recorder_seconds", "system.recorder_state", "system.title",
+    "table.label", "table.value", "value.loading",
 ];
 
 /// Every key of the kit's texts; each application provides them in each of its languages.

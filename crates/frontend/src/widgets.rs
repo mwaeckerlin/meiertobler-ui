@@ -12,8 +12,8 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::Value;
 use std::sync::Arc;
-use ui_kit::actions::{ActionButton, Symbol};
-use ui_kit::editors::{ChoiceField, NumberField, SwitchField};
+use ui_kit::actions::EditValueButton;
+use ui_kit::editors::{ChoiceField, NumberField, SwitchField, ValueCell, WriteEditor};
 use ui_kit::popover::Popover;
 use ui_kit::view::{Level, level, set_level};
 use wasm_bindgen::JsCast;
@@ -142,21 +142,6 @@ pub fn Editor(
     let refusal = RwSignal::new(None::<Refusal>);
     let busy = RwSignal::new(false);
     let outcome = RwSignal::new(None::<Result<WriteAnswer, Failure>>);
-    let save_button = NodeRef::<leptos::html::Button>::new();
-    // every message of the editor stands in one popover at the button, so no row moves
-    let open = Signal::derive(move || refusal.get().is_some() || pending.get().is_some() || busy.get() || outcome.get().is_some());
-    let closable = Signal::derive(move || pending.get().is_none() && !busy.get());
-    if let Some(engaged) = engaged {
-        Effect::new(move |_| engaged.set(open.get()));
-    }
-    let dismiss = Callback::new(move |_: ()| {
-        if pending.get_untracked().is_some() {
-            pending.set(None);
-        } else if !busy.get_untracked() {
-            refusal.set(None);
-            outcome.set(None);
-        }
-    });
     let control_id = format!("edit-{}-{}", unit.key().replace('/', "-"), dp.id);
     let label = Signal::derive(move || datapoint_label(unit, dp));
     let edited = Callback::new(move |_: ()| {
@@ -179,15 +164,15 @@ pub fn Editor(
     });
 
     // unknown while the device has not answered: Save stays usable, the write reads back
-    let unchanged = move || match current.get() {
+    let unchanged = Signal::derive(move || match current.get() {
         Some(Ok(answer)) => match &answer.reading {
             Reading::Value { value, .. } => same_value(&draft_value(dp, &draft.get(), checked.get()), value),
             _ => false,
         },
         _ => false,
-    };
+    });
 
-    let save = move |_| {
+    let save = Callback::new(move |_: ()| {
         if offline_target().is_some() { return }
         let value = draft_value(dp, &draft.get_untracked(), checked.get_untracked());
         outcome.set(None);
@@ -201,8 +186,8 @@ pub fn Editor(
                 refusal.set(Some(r));
             }
         }
-    };
-    let confirm = move |_| {
+    });
+    let confirm = Callback::new(move |_: ()| {
         if offline_target().is_some() { return }
         let Some(value) = pending.get_untracked() else { return };
         pending.set(None);
@@ -220,7 +205,7 @@ pub fn Editor(
             let _ = outcome.try_set(Some(result));
             let _ = busy.try_set(false);
         });
-    };
+    });
 
     let control = match (dp.data_type, dp.labels.is_some()) {
         (DataType::Boolean, _) => {
@@ -239,45 +224,33 @@ pub fn Editor(
         _ => t("value.unknown"),
     };
 
-    // the editor opens on a request of the user («Bearbeiten», a help link, an address with the
-    // row): its field takes the focus once it stands
-    let field_id = control_id.clone();
-    Effect::new(move |_| {
-        let id = field_id.clone();
-        request_animation_frame(move || focus_element(&id));
+    let question = Signal::derive(move || pending.get().map(|value| {
+        tf("edit.confirm_question", &[
+            ("name", datapoint_label(unit, dp)),
+            ("from", from_text()),
+            ("to", value_text(dp, &value)),
+        ])
+    }));
+    let feedback_visible = Signal::derive(move || refusal.with(Option::is_some) || outcome.with(Option::is_some));
+    let dismiss_feedback = Callback::new(move |_: ()| {
+        refusal.set(None);
+        outcome.set(None);
     });
 
     view! {
-        <div class="editor">
-            {control}
-            <button type="button" class="save" node_ref=save_button on:click=save disabled=move || offline_target().is_some() || busy.get() || unchanged()>
-                {move || t("edit.save")}
-            </button>
-            <Popover anchor=save_button open=open on_dismiss=dismiss label=label closable=closable explicit_dismiss=write_feedback_needs_dismissal(refusal, outcome)>
+        <WriteEditor
+            field_id=control_id label=label question=question busy=busy.into() unchanged=unchanged
+            feedback_visible=feedback_visible explicit_dismiss=write_feedback_needs_dismissal(refusal, outcome)
+            blocked=Signal::derive(|| offline_target().is_some()) engaged=engaged
+            on_save=save on_confirm=confirm on_cancel=Callback::new(move |_: ()| pending.set(None))
+            on_dismiss_feedback=dismiss_feedback
+            feedback=ViewFn::from(move || view! {
                 {move || refusal.get().map(|r| view! { <p class="message error" role="alert">{refusal_text(&r)}</p> })}
-                {move || {
-                    pending
-                        .get()
-                        .map(|value| {
-                            let to = value_text(dp, &value);
-                            let question = tf(
-                                "edit.confirm_question",
-                                &[("name", datapoint_label(unit, dp)), ("from", from_text()), ("to", to)],
-                            );
-                            let label = question.clone();
-                            view! {
-                                <div class="confirm" role="alertdialog" aria-label=label aria-live="assertive">
-                                    <p>{question}</p>
-                                    <button type="button" class="primary" data-popover-focus="true" on:click=confirm disabled=move || offline_target().is_some()>{t("edit.confirm")}</button>
-                                    <button type="button" on:click=move |_| pending.set(None)>{t("edit.cancel")}</button>
-                                </div>
-                            }
-                        })
-                }}
-                {move || busy.get().then(|| view! { <p class="message info" role="status">{t("edit.writing")}</p> })}
                 {move || outcome.get().map(|result| view! { <WriteResult dp=dp result=result /> })}
-            </Popover>
-        </div>
+            })
+        >
+            {control}
+        </WriteEditor>
     }
 }
 
@@ -437,14 +410,6 @@ fn help_key(unit: Unit, dp: &Datapoint) -> Option<String> {
     };
     let key = format!("help.{kind}.{}", dp.id);
     i18n::table(i18n::Lang::De).contains_key(&key).then_some(key)
-}
-
-/// Puts the focus on the element with this id; without it nothing happens.
-fn focus_element(id: &str) {
-    let element = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id(id)).and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
-    if let Some(element) = element {
-        let _ = element.focus();
-    }
 }
 
 /// Scrolls the row of a datapoint (`dp-<id>`) into view, marks it for two seconds
@@ -711,7 +676,6 @@ pub fn DatapointRow(
         let needed = needed.get().filter(|_| offered.get())?;
         let button = NodeRef::<leptos::html::Button>::new();
         let name = Signal::derive(move || datapoint_label(unit, dp));
-        let label = Signal::derive(move || tf("row.edit", &[("name", datapoint_label(unit, dp))]));
         let tip = Signal::derive(move || if allowed.get() { t("row.edit_tip") } else { tf("ui.level.write_needs", &[("level", needed.name())]) });
         let expanded = Signal::derive(move || if allowed.get() { editing.get() } else { asking.get() });
         let edit = Callback::new(move |_: ()| {
@@ -731,7 +695,7 @@ pub fn DatapointRow(
         });
         Some(view! {
             <span class="row-actions">
-                <ActionButton symbol=Symbol::Pencil action="edit" label=label tip=tip expanded=expanded on_click=edit anchor=button disabled=Signal::derive(|| offline_target().is_some()) />
+                <EditValueButton name=name tip=tip expanded=expanded on_click=edit anchor=button disabled=Signal::derive(|| offline_target().is_some()) />
                 <crate::changes::LastChange unit=unit datapoint=dp.id latest=latest />
             </span>
             <Popover anchor=button open=asking.into() on_dismiss=Callback::new(move |_: ()| asking.set(false)) label=name closable=Signal::derive(|| true)>
@@ -774,12 +738,15 @@ pub fn DatapointRow(
                             }}
                         </span>
                     </th>
-                    <td class="value">
-                        <div class="value-line">{value}{actions()}</div>
-                        <Show when=move || editing.get() && allowed.get()>
-                            <Editor unit=unit dp=dp current=current written=written engaged=engaged />
-                        </Show>
-                    </td>
+                    <ValueCell
+                        value=ViewFn::from(move || view! { {value} })
+                        actions=ViewFn::from(move || view! { {actions} })
+                        editor=ViewFn::from(move || view! {
+                            <Show when=move || editing.get() && allowed.get()>
+                                <Editor unit=unit dp=dp current=current written=written engaged=engaged />
+                            </Show>
+                        })
+                    />
                     <td class="range">{move || range_text(dp)}</td>
                 </tr>
             }

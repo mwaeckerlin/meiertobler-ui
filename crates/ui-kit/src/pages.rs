@@ -1,7 +1,66 @@
 //! Shared page frames and messages.
 
-use crate::{header::LanguageChoice, text::t};
+use crate::{board::{CardTitle, CardTitleLevel}, header::LanguageChoice, text::{abbreviated, t, tf}};
 use leptos::prelude::*;
+
+#[component]
+pub fn SystemFrame(children: Children) -> impl IntoView {
+    view! { <section class="system"><h1>{move || t("system.title")}</h1>{children()}</section> }
+}
+
+#[component]
+pub fn SystemFacts(children: Children) -> impl IntoView {
+    view! { <div class="system-facts">{children()}</div> }
+}
+
+#[component]
+pub fn SystemDocument(
+    title: Signal<String>,
+    #[prop(optional)] document: Option<&'static str>,
+    #[prop(optional)] source: Option<String>,
+    children: Children,
+) -> impl IntoView {
+    let level = if source.is_some() { CardTitleLevel::Subsection } else { CardTitleLevel::Section };
+    view! {
+        <section class="document" data-document=document data-source=source>
+            <CardTitle level=level>{move || title.get()}</CardTitle>
+            {children()}
+        </section>
+    }
+}
+
+#[component]
+pub fn SystemRecorder(children: Children) -> impl IntoView {
+    view! {
+        <section class="document recorder" data-document="recorder">
+            <CardTitle level=CardTitleLevel::Section>{move || t("system.recorder")}</CardTitle>
+            {children()}
+        </section>
+    }
+}
+
+#[component]
+pub fn RecorderDetails(
+    state: &'static str,
+    summary: String,
+    interval_seconds: f64,
+    times: Vec<(&'static str, &'static str, Option<f64>)>,
+    #[prop(optional)] login: Option<String>,
+) -> impl IntoView {
+    let times = times.into_iter().map(|(name, field, at)| view! {
+        <dt>{t(name)}</dt>
+        <dd data-field=field>{at.map(|time| crate::format::date_time(time).replace('\u{a0}', " "))
+            .unwrap_or_else(|| t("system.recorder_never"))}</dd>
+    }).collect_view();
+    view! {
+        <dl data-recorder="active">
+            <dt>{t("system.recorder_state")}</dt><dd class="dot" data-state=state data-login=login>{summary}</dd>
+            <dt>{t("system.recorder_interval")}</dt>
+            <dd>{tf("system.recorder_seconds", &[("seconds", crate::format::number(interval_seconds, 0))])}</dd>
+            {times}
+        </dl>
+    }
+}
 
 #[component]
 pub fn ProblemsPage(children: Children) -> impl IntoView {
@@ -120,6 +179,45 @@ pub fn ScrollTable(kind: ListKind, columns: Vec<(&'static str, &'static str)>, c
                 <tbody>{children()}</tbody>
             </table>
         </div>
+    }
+}
+
+#[component]
+pub fn ProblemCells(
+    name: AnyView,
+    message: String,
+    time: String,
+    time_label: &'static str,
+    #[prop(optional)] part: Option<(String, &'static str)>,
+    #[prop(optional)] id: Option<String>,
+) -> impl IntoView {
+    view! {
+        {part.map(|(part, label)| view! { <td data-label=t(label)>{abbreviated(&part)}</td> })}
+        <th scope="row">{name}{id.map(|id| view! { <span class="id">{id}</span> })}</th>
+        <td>{abbreviated(&message)}</td>
+        <td class="time" data-label=t(time_label)>{time}</td>
+    }
+}
+
+#[component]
+pub fn ChangeCells(
+    name: AnyView,
+    id: String,
+    change: String,
+    time: String,
+    user: String,
+    #[prop(optional)] part: Option<(String, &'static str)>,
+    #[prop(optional_no_strip)] sign_in: Option<String>,
+) -> impl IntoView {
+    view! {
+        <td class="time" data-label=t("changes.time")>{time}</td>
+        {part.map(|(part, label)| view! { <td class="part" data-label=t(label)>{part}</td> })}
+        <th scope="row">{name}<span class="id">{id}</span></th>
+        <td class="change">{change}</td>
+        <td class="user" data-label=t("changes.user")>
+            <span class="actor">{user}</span>
+            {sign_in.map(|text| view! { <span class="sign-in">{text}</span> })}
+        </td>
     }
 }
 

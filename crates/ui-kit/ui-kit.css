@@ -1677,6 +1677,10 @@ th, td { text-align: left; vertical-align: baseline; padding: var(--short) 0.75r
 thead th { color: var(--text-quiet); font-size: var(--size-small); border-bottom-color: var(--line-strong); }
 
 .editor { display: flex; flex-wrap: wrap; align-items: center; gap: var(--short); margin-top: var(--close); }
+.editor input.time { inline-size: 7rem; font-variant-numeric: tabular-nums; }
+.value-line { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--short); font-variant-numeric: tabular-nums; }
+.value-line > .row-actions { order: 1; display: inline-flex; gap: var(--close); margin-inline-start: auto; }
+.value-line > :is(p, details, div, .raw) { order: 2; flex-basis: 100%; }
 .popover .confirm { padding: 0; background: none; max-width: 24rem; }
 .popover .confirm p { margin: 0 0 var(--short); }
 .refresh { margin: var(--short) 0; }
@@ -1742,6 +1746,9 @@ col.col-part { width: 17%; }
 col.col-datapoint { width: 24%; }
 col.col-change { width: 28%; }
 col.col-user { width: 14%; }
+table.changes .sign-in { display: block; color: var(--text-quiet); font-size: var(--size-small); }
+table.changes col.col-setting { width: 32%; }
+table.problems col.col-subject { width: 25%; }
 
 /* below 30em every table of a page stacks its rows, so nothing scrolls sideways: the row head
    first, the cells under it, each cell named by its `data-label` where the row does not say what
@@ -1766,5 +1773,36 @@ col.col-user { width: 14%; }
 }
 
 
+.system { container: system / inline-size; display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-columns: minmax(0, 1fr); gap: var(--gap); hyphens: auto; overflow-wrap: anywhere; }
+.system > h1 { margin: 0; }
+.system-tools, .system-column { display: grid; gap: var(--gap); align-items: start; min-inline-size: 0; }
+.system-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: var(--gap); }
+@container system (min-width: 100rem) {
+  .system-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .system-facts > section, .system-column > section:not(.export), .system-unit-card, .system .document { background: var(--surface); border-radius: var(--radius); padding: var(--gap); min-inline-size: 0; }
-.system section > h2 { margin: 0 0 var(--short); }
+.system section > h2, .system .document > h3:first-child { margin: 0 0 var(--short); }
+.system section > :last-child { margin-block-end: 0; }
+
+/* This shell is part of the first HTML response, before WebAssembly and the session are ready. */
+#startup:not([hidden]) {
+  display: grid;
+  min-block-size: 100svh;
+  padding: var(--gap);
+  place-items: center;
+}
+.startup-content { display: grid; gap: var(--gap); justify-items: center; max-inline-size: 30rem; text-align: center; }
+#startup-name { display: flex; align-items: center; gap: 0.65em; margin: 0; font-size: clamp(1.65rem, 4vw, 2.2rem); font-weight: 700; }
+.startup-mark { display: block; inline-size: 1.65em; block-size: auto; }
+.startup-track { overflow: hidden; inline-size: min(100%, 10rem); block-size: 0.2rem; border-radius: 1rem; background: var(--line); }
+.startup-track::after { content: ""; display: block; inline-size: 40%; block-size: 100%; background: var(--brand-gradient); }
+@media (prefers-reduced-motion: no-preference) {
+  .startup-track::after { animation: startup-progress 1.5s ease-in-out infinite alternate; }
+  @keyframes startup-progress { to { transform: translateX(150%); } }
+}
+#startup-status { margin: 0; color: var(--text-quiet); }
+.startup-retry { margin: 0; visibility: hidden; animation: startup-offer-retry 0s 12s forwards; }
+@keyframes startup-offer-retry { to { visibility: visible; } }
+#startup[data-state="failed"] .startup-track { display: none; }
+#startup[data-state="failed"] .startup-retry { visibility: visible; animation: none; }
+@media (scripting: none) { #startup:not([hidden]) { display: none; } }

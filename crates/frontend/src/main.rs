@@ -30,7 +30,7 @@ use leptos_router::hooks::use_location;
 use leptos_router::path;
 use serde::Deserialize;
 use serde_json::json;
-use ui_kit::header::{Header, NavEntry, NavLink, current_route, device_account_links};
+use ui_kit::header::{Header, NavEntry, NavLink, device_account_links, navigation_route};
 use ui_kit::icons::Icon;
 use ui_kit::view::{Level, level};
 
@@ -67,17 +67,7 @@ fn Navigation() -> impl IntoView {
         });
     };
     let location = use_location();
-    let pathname = location.pathname;
-    Effect::new(move |_| {
-        pathname.track();
-        if location.hash.get_untracked().is_empty()
-            && let Some(main) = document().get_element_by_id("main")
-        {
-            main.set_scroll_top(0);
-        }
-    });
-    // a link is the current page when its path, below the base path, is the path of the address
-    let is_current = Callback::new(move |href: String| current_route(&base(), &pathname.get(), &href));
+    let is_current = navigation_route(base(), location.pathname.into(), location.hash.into());
     let page = |key: &str, path: &str, icon| NavLink { label: t(key), href: url(path), icon };
     let nav = Signal::derive(move || {
         let link = |key, path, symbol| NavEntry::Link(page(key, path, symbol));
@@ -127,8 +117,7 @@ fn Navigation() -> impl IntoView {
 
 #[component]
 fn App() -> impl IntoView {
-    provide_context(ui_kit::board::LabelEdits(Callback::new(labels::save)));
-    provide_context(ui_kit::board::LabelDrafts(Callback::new(labels::draft)));
+    labels::install();
     let checked = RwSignal::new(false);
     let startup_failure = RwSignal::new(None::<Failure>);
     let online = window_event_listener(leptos::ev::online, |_| state::check_connection());
@@ -191,29 +180,9 @@ fn App() -> impl IntoView {
     let view_ready = Memo::new(move |_| ui_kit::view::stored().is_some());
     let opening = Memo::new(move |_| !checked.get() || startup_failure.get().is_some()
         || (session().is_some() && (!units_arrived.get() || !view_ready.get())));
-    // Keep the brand and progress indicator from the first browser paint through the first API reads.
-    Effect::new(move |_| {
-        let Some(document) = web_sys::window().and_then(|window| window.document()) else { return };
-        let Some(shell) = document.get_element_by_id("startup") else { return };
-        if !opening.get() {
-            let _ = shell.set_attribute("hidden", "");
-            return;
-        }
-        let _ = shell.remove_attribute("hidden");
-        let failure = startup_failure.get();
-        if let Some(status) = document.get_element_by_id("startup-status") {
-            let (state, role, label) = match failure {
-                Some(failure) => ("failed", "alert", format::failure_text(&failure)),
-                None => ("loading", "status", t("app.starting")),
-            };
-            let _ = shell.set_attribute("data-state", state);
-            let _ = status.set_attribute("role", role);
-            status.set_text_content(Some(&label));
-        }
-        if let Ok(Some(retry)) = shell.query_selector("button") {
-            retry.set_text_content(Some(&t("ui.view.retry")));
-        }
-    });
+    ui_kit::startup::show(opening.into(), Signal::derive(move || {
+        startup_failure.get().as_ref().map(format::failure_text)
+    }));
     let router_base = base().trim_end_matches('/').to_owned();
     view! {
         <Router base=router_base>

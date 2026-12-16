@@ -747,7 +747,7 @@ test('F20 F29 at «Einsteiger» the settings show equipment first and reveal all
   await expect(page.getByRole('heading', { level: 2, name: 'Energiekosten' })).toBeVisible()
   await expect(page.locator('[data-action="show-all-settings"]')).toHaveCount(0)
   await expect(accountButton(page)).toHaveText('installer · Einsteiger')
-  // The status panel and the account menu on the System page also open every group.
+  // Settings has one entry point in the header, including on the System page.
   const allShown = async (): Promise<void> => {
     await expect(page).toHaveURL(/\/settings\?all$/)
     await expect(page.locator('.operating-field[data-setting]').first()).toBeVisible()
@@ -758,14 +758,16 @@ test('F20 F29 at «Einsteiger» the settings show equipment first and reveal all
   await page.goto(`${base('postgres')}/`)
   await overviewReady(page)
   await page.locator('header.top button.status').click()
-  const statusLink = page.locator('.popover:not([hidden]) .status-panel').getByRole('link', { name: 'Einstellungen', exact: true })
-  await expect(statusLink).toHaveAttribute('href', '/settings?all')
-  await statusLink.click()
-  await allShown()
+  const statusPanel = page.locator('.popover:not([hidden]) .status-panel')
+  const faults = statusPanel.getByRole('link', { name: 'Fehler', exact: true })
+  await expect(faults).toHaveAttribute('href', '/errors')
+  await expect(faults.locator('svg.icon')).toBeVisible()
+  await expect(statusPanel.getByRole('link', { name: 'Einstellungen', exact: true })).toHaveCount(0)
   await page.goto(`${base('postgres')}/system`)
   await expect(page.locator('[data-field="serialNumber"]')).toBeVisible()
   const systemLink = (await accountMenu(page)).getByRole('link', { name: 'Einstellungen', exact: true })
   await expect(systemLink).toHaveAttribute('href', '/settings?all')
+  await expect(systemLink.locator('svg.icon')).toBeVisible()
   await systemLink.click()
   await allShown()
   // The energy settings address opens the group at this level.

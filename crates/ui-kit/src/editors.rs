@@ -1,10 +1,86 @@
-//! The fields of a value editor: a number with its unit, a choice of options, a switch. Each field
-//! writes the user's input into its draft signal and calls `on_edit`; validating, confirming and
-//! saving belong to the application. `FormRow` is one line of a form with its label, its control
-//! and the unit of the value in aligned columns.
+//! Value fields and the shared interaction for confirming changes to a device. The application
+//! validates the draft, writes the value and supplies the result.
 
 use crate::help::{HelpCaption, attach_help};
+use crate::popover::Popover;
+use crate::text::t;
 use leptos::prelude::*;
+use wasm_bindgen::JsCast;
+
+/// Puts the value, its actions and the open editor in the same table cell.
+#[component]
+pub fn ValueCell(value: ViewFn, #[prop(optional)] actions: ViewFn, #[prop(optional)] editor: ViewFn) -> impl IntoView {
+    view! {
+        <td class="value">
+            <div class="value-line">{value.run()}{actions.run()}</div>
+            {editor.run()}
+        </td>
+    }
+}
+
+/// Keeps the question, write progress and feedback at the save button. A value editor focuses its
+/// field on opening; the popover takes care of focusing the confirmation and restoring focus.
+#[component]
+pub fn WriteEditor(
+    field_id: String,
+    label: Signal<String>,
+    question: Signal<Option<String>>,
+    busy: Signal<bool>,
+    unchanged: Signal<bool>,
+    feedback_visible: Signal<bool>,
+    explicit_dismiss: Signal<bool>,
+    feedback: ViewFn,
+    on_save: Callback<()>,
+    on_confirm: Callback<()>,
+    on_cancel: Callback<()>,
+    on_dismiss_feedback: Callback<()>,
+    #[prop(optional)] blocked: Signal<bool>,
+    #[prop(optional_no_strip)] engaged: Option<RwSignal<bool>>,
+    children: Children,
+) -> impl IntoView {
+    let save_button = NodeRef::<leptos::html::Button>::new();
+    let open = Signal::derive(move || question.with(Option::is_some) || busy.get() || feedback_visible.get());
+    let closable = Signal::derive(move || question.with(Option::is_none) && !busy.get());
+    if let Some(engaged) = engaged {
+        Effect::new(move |_| engaged.set(open.get()));
+    }
+    let dismiss = Callback::new(move |_: ()| {
+        if question.with_untracked(Option::is_some) {
+            on_cancel.run(());
+        } else if !busy.get_untracked() {
+            on_dismiss_feedback.run(());
+        }
+    });
+    Effect::new(move |_| {
+        let id = field_id.clone();
+        request_animation_frame(move || {
+            if let Some(field) = document().get_element_by_id(&id).and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok()) {
+                let _ = field.focus();
+            }
+        });
+    });
+    view! {
+        <div class="editor">
+            {children()}
+            <button type="button" class="save" node_ref=save_button on:click=move |_| on_save.run(())
+                disabled=move || blocked.get() || busy.get() || unchanged.get()>
+                {move || t("edit.save")}
+            </button>
+            <Popover anchor=save_button open=open on_dismiss=dismiss label=label closable=closable explicit_dismiss=explicit_dismiss>
+                {move || question.get().map(|text| view! {
+                    <div class="confirm" role="alertdialog" aria-label=text.clone() aria-live="assertive">
+                        <p>{text}</p>
+                        <button type="button" class="primary" data-popover-focus="true" on:click=move |_| on_confirm.run(())
+                            disabled=move || blocked.get()>{move || t("edit.confirm")}</button>
+                        <button type="button" on:click=move |_| on_cancel.run(())>{move || t("edit.cancel")}</button>
+                    </div>
+                })}
+                {move || busy.get().then(|| view! { <p class="message info" role="status">{t("edit.writing")}</p> })}
+                {feedback.run()}
+            </Popover>
+        </div>
+    }
+}
 
 /// A label that ends in a unit in brackets, «Preis (Rp./kWh)», as its name and its unit; any
 /// other label stays whole, without a unit.
@@ -108,6 +184,19 @@ pub fn NumberField(id: String, label: Signal<String>, draft: RwSignal<String>, u
             />
             <span class="unit">{unit}</span>
         </span>
+    }
+}
+
+/// A time of day in the browser's local display format.
+#[component]
+pub fn TimeField(id: String, label: Signal<String>, draft: RwSignal<String>, on_edit: Callback<()>) -> impl IntoView {
+    view! {
+        <input id=id class="time" type="time" aria-label=move || label.get() prop:value=move || draft.get()
+            on:input=move |ev| {
+                draft.set(event_target_value(&ev));
+                on_edit.run(());
+            }
+        />
     }
 }
 

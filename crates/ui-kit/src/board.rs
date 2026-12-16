@@ -227,6 +227,7 @@ fn CardName(value: String, #[prop(optional_no_strip)] label: Option<(String, Str
     let committed = RwSignal::new(false);
     let finish = Callback::new(move |focus: bool| {
         if committed.try_get_untracked().unwrap_or(true) { return; }
+        if is_label && focus { crate::chart_focus::before_update(); }
         committed.set(true);
         clear();
         if let Some(field) = input.get_untracked() {
@@ -252,7 +253,16 @@ fn CardName(value: String, #[prop(optional_no_strip)] label: Option<(String, Str
                 }
                 on:blur=move |_| finish.run(false)
                 on:keydown=move |event| match event.key().as_str() {
-                    "Escape" => { event.prevent_default(); if is_label { event.stop_propagation(); } committed.set(true); clear(); close.run(true); }
+                    "Escape" => {
+                        event.prevent_default();
+                        if is_label {
+                            event.stop_propagation();
+                            crate::chart_focus::before_update();
+                        }
+                        committed.set(true);
+                        clear();
+                        close.run(true);
+                    }
                     "Enter" => { event.prevent_default(); finish.run(true); }
                     "Tab" if is_label => {
                         // Keep native tab navigation and finish even if it does not dispatch blur.

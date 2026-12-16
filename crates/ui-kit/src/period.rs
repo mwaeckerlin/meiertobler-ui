@@ -82,6 +82,17 @@ pub fn date_text(days: i64) -> String {
     }
 }
 
+/// Shift a preset by whole civil days when it ends at midnight, and by elapsed days when it rolls.
+pub fn shift_preset_end(end: i64, direction: i64, days: i64) -> i64 {
+    let day = zurich::local_day(end);
+    let shift = direction * days;
+    if end + 1 == zurich::midnight(day + 1) {
+        zurich::midnight(day + 1 + shift) - 1
+    } else {
+        end + shift * zurich::DAY
+    }
+}
+
 /// Half-open history bounds. Date selections follow Zurich civil days, while
 /// rolling presets end immediately after the selected or current second.
 pub fn history_interval(span: Span, custom: (i64, i64), past: Option<i64>, now: i64) -> (i64, i64) {

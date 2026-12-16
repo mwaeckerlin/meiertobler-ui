@@ -12,6 +12,7 @@ use leptos::task::spawn_local;
 use leptos_router::hooks::use_params_map;
 use serde_json::{Value, json};
 use ui_kit::board::{CardTitle, CardTitleLevel};
+use ui_kit::pages::{RecorderDetails, SystemDocument, SystemFacts, SystemFrame, SystemRecorder};
 
 /// The reason a login page names: its own text, or the message of the failure behind it.
 fn reason_text(code: &str) -> String {
@@ -336,8 +337,7 @@ fn Document(title: &'static str, url: &'static str) -> impl IntoView {
     load();
     on_connection_restored(load);
     view! {
-        <section class="document" data-document=title>
-            <CardTitle level=CardTitleLevel::Section>{move || t(title)}</CardTitle>
+        <SystemDocument title=Signal::derive(move || t(title)) document=title>
             {move || match answer.get() {
                 None => view! { <p class="message info" role="status">{t("value.loading")}</p> }.into_any(),
                 Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
@@ -355,7 +355,7 @@ fn Document(title: &'static str, url: &'static str) -> impl IntoView {
                 }
                 .into_any(),
             }}
-        </section>
+        </SystemDocument>
     }
 }
 
@@ -379,10 +379,8 @@ struct RecorderInfo {
 /// Whether the history is recorded, when the last sample was taken, and the last failure.
 #[component]
 fn RecorderPanel(info: RwSignal<Option<Result<RecorderInfo, Failure>>>) -> impl IntoView {
-    let when = |at: Option<f64>| at.map(|time| crate::format::date_time(time).replace('\u{a0}', " ")).unwrap_or_else(|| t("system.recorder_never"));
     view! {
-        <section class="recorder">
-            <CardTitle level=CardTitleLevel::Section>{move || t("system.recorder")}</CardTitle>
+        <SystemRecorder>
             {move || match info.get() {
                 None => view! { <p class="message info" role="status">{t("value.loading")}</p> }.into_any(),
                 Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
@@ -403,24 +401,18 @@ fn RecorderPanel(info: RwSignal<Option<Result<RecorderInfo, Failure>>>) -> impl 
                         problem.unwrap_or_else(|| t("system.recorder_ok"))
                     };
                     view! {
-                        <dl data-recorder="active">
-                            <dt>{t("system.recorder_state")}</dt>
-                            <dd data-state=state data-login=info.login.state.clone()>{shown}</dd>
-                            <dt>{t("system.recorder_interval")}</dt>
-                            <dd>{tf("system.recorder_seconds", &[("seconds", crate::format::number(info.interval_seconds, 0))])}</dd>
-                            <dt>{t("system.recorder_last_round")}</dt>
-                            <dd data-field="last_round">{when(info.status.last_round)}</dd>
-                            <dt>{t("system.recorder_last_settings")}</dt>
-                            <dd data-field="last_settings_round">{when(info.status.last_settings_round)}</dd>
-                            <dt>{t("system.recorder_last_maintenance")}</dt>
-                            <dd>{when(info.status.last_maintenance)}</dd>
-                        </dl>
+                        <RecorderDetails state=state summary=shown login=info.login.state interval_seconds=info.interval_seconds
+                            times=vec![
+                                ("system.recorder_last_round", "last_round", info.status.last_round),
+                                ("system.recorder_last_settings", "last_settings_round", info.status.last_settings_round),
+                                ("system.recorder_last_maintenance", "last_maintenance", info.status.last_maintenance),
+                            ] />
                     }
                     .into_any()
                 }
             }}
             <OperatingNotice />
-        </section>
+        </SystemRecorder>
     }
 }
 
@@ -606,16 +598,15 @@ pub fn SystemPage() -> impl IntoView {
         })
         .collect_view();
     view! {
-        <section class="system">
-            <h1>{move || t("system.title")}</h1>
+        <SystemFrame>
             <div class="system-tools">
                 <div class="system-column">
                     <crate::export::ExportPanel database=Signal::derive(move || recorder.get().and_then(Result::ok).map(|r| r.active)) />
-                    <div class="system-facts">
+                    <SystemFacts>
                         <Document title="system.identity" url="/api/device/identity" />
                         <Document title="system.versions" url="/api/device/versions" />
                         <RecorderPanel info=recorder />
-                    </div>
+                    </SystemFacts>
                 </div>
                 <div class="system-column">
                     <section class="system-models">
@@ -629,6 +620,6 @@ pub fn SystemPage() -> impl IntoView {
                 </div>
             </div>
             <div class="system-inventory">{unit_list}</div>
-        </section>
+        </SystemFrame>
     }
 }

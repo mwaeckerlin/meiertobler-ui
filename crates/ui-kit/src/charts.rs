@@ -10,7 +10,7 @@ use crate::icons::{Icon, icon, menu_item_label};
 use crate::text::{abbr_title, abbreviated, t, table_label, tf};
 use crate::view::{Level, layout, level, update_layout};
 use leptos::prelude::*;
-pub use crate::chart_focus::before_update as preserve_chart_focus;
+pub use crate::chart_focus::{ChartInteraction, before_update as preserve_chart_focus};
 
 pub(crate) fn editable_chart_label(label: &str, key: Option<&str>) -> AnyView {
     chart_label(label, key, None)
