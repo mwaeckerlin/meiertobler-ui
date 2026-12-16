@@ -1,3 +1,6 @@
+- 2026-12-16 **1.0.42**
+    - Keep newer recorder readings and availability authoritative in unit tables.
+
 - 2026-12-16 **1.0.41**
     - Use the same verified base images when loading the compiler cache.
 

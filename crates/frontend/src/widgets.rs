@@ -5,7 +5,7 @@ use crate::format::{
     Shown, date_time, datapoint_label, failure_text, number_plain, range_text, reading_parts, reading_text, unit_href,
     value_text,
 };
-use crate::state::{DatapointAnswer, Failure, WriteAnswer, cached_at, offline_target, read, read_failure, refresh_reading, t, tf, unsupported, url, write};
+use crate::state::{DatapointAnswer, Failure, WriteAnswer, cached_at, last_known, offline_target, read, read_failure, refresh_reading, t, tf, unsupported, url, write};
 use catalogue::levels::write_level;
 use catalogue::{Catalogue, DataType, Datapoint, Reading, Refusal, Unit, UnitKind, validate};
 use leptos::prelude::*;
@@ -651,8 +651,15 @@ pub fn DatapointRow(
     let expert = move || level() == Level::Expert;
     let live_reading = Memo::new(move |_| {
         if offline_target().is_some() { return None; }
-        if let Some(at) = read_failed_at.get() && crate::live::round().is_none_or(|round| round as f64 <= at) { return None; }
-        crate::live::reading(unit, dp.id)
+        let failed_at = read_failed_at.get();
+        let round = crate::live::round();
+        if failed_at.is_none_or(|failed_at| round.is_some_and(|at| at as f64 > failed_at))
+            && let Some(reading) = crate::live::reading(unit, dp.id)
+        {
+            return Some(reading);
+        }
+        let failed_at = failed_at?;
+        last_known(unit, dp.id).filter(|(_, at)| *at > failed_at).map(|(answer, _)| answer.reading)
     });
     let value = move || {
         if let Some(reading) = live_reading.get() { return device_reading(unit, dp, &reading); }
@@ -738,10 +745,10 @@ pub fn DatapointRow(
         crate::live::round();
         let direct = current.get();
         let live = live_reading.get();
-        if live.is_none() && let Some(Err(failure)) = &direct { return failure.code() != "device_not_available"; }
         let reading = live.as_ref().or_else(|| direct.as_ref().and_then(|answer| answer.as_ref().ok()).map(|answer| &answer.reading));
-        !crate::status::uninstalled_datapoint(unit, dp.id, reading)
-            && (expert() || hash.get() == anchor || !crate::status::inactive_datapoint(unit, dp.id))
+        if crate::status::uninstalled_datapoint(unit, dp.id, reading) { return false; }
+        if live.is_none() && let Some(Err(failure)) = &direct { return failure.code() != "device_not_available"; }
+        expert() || hash.get() == anchor || !crate::status::inactive_datapoint(unit, dp.id)
     });
     let change_level = Signal::derive(move || needed.get().filter(|_| offered.get()));
     move || {

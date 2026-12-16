@@ -252,6 +252,64 @@ test('F27 a fresh recorder reading clears a fault input warning', async ({ page 
   await expect(status).toHaveAttribute('data-state', 'ok')
 })
 
+test('F4 F27 a unit row follows newer recorder observations after its direct read failed', async ({ page }) => {
+  const unit = '1/1'
+  const id = 5072
+  const key = `${unit}/${id}`
+  let observed: 'available' | 'unavailable' | 'omitted' | undefined
+  page.on('websocket', socket => {
+    if (!socket.url().endsWith('/api/live')) return
+    socket.on('framereceived', ({ payload }) => {
+      if (typeof payload !== 'string') return
+      const frame = JSON.parse(payload)
+      if (!frame.readings) return
+      if (Object.hasOwn(frame.readings, key)) observed = 'available'
+      else if (frame.unavailable?.includes(key)) observed = 'unavailable'
+      else observed = 'omitted'
+    })
+  })
+  let releaseReads!: () => void
+  const released = new Promise<void>(resolve => { releaseReads = resolve })
+  let firstRead = true
+  await page.route(url => url.pathname === `/api/units/${unit}/datapoints/${id}`, async route => {
+    if (firstRead) {
+      firstRead = false
+      await route.fulfill(FAILED)
+      return
+    }
+    await released
+    await route.continue()
+  })
+  try {
+    await fake('status', 'POST', { unit, id, status: 503 })
+    await loggedIn(page, 'postgres')
+    await pickLevel(page, 'expert')
+    await page.goto(`${base('postgres')}/unit/${unit}`)
+    const row = page.locator(`tr[data-datapoint="${id}"]`)
+    const reading = row.locator('.reading[data-state="ok"]')
+    const diagnostic = row.locator('button[data-reading-diagnostic="error"]')
+    await expect(diagnostic).toBeVisible()
+
+    await fake('status', 'POST', { unit, id, status: 416 })
+    await expect.poll(() => observed, { timeout: 60_000 }).toBe('unavailable')
+    await expect(row).toHaveCount(0, { timeout: 60_000 })
+    await fake('status', 'POST', { unit, id })
+    await expect.poll(() => observed, { timeout: 60_000 }).toBe('available')
+    await expect(reading).toBeVisible({ timeout: 60_000 })
+    const displayed = await reading.textContent()
+
+    await fake('status', 'POST', { unit, id, status: 503 })
+    await fake('values', 'POST', { unit, id: 1001, value: 48.5 })
+    await expect.poll(() => observed, { timeout: 60_000 }).toBe('omitted')
+    await expect(page.locator('tr[data-datapoint="1001"] .reading')).toHaveText('48.5 °C', { timeout: 60_000 })
+    await expect(reading).toHaveText(displayed ?? '')
+    await expect(diagnostic).toHaveCount(0)
+  } finally {
+    releaseReads()
+    await fake('status', 'POST', { unit, id })
+  }
+})
+
 test('F27 after sign-out and sign-in only the new session receives recorder updates', async ({ page }) => {
   const subscriptions: Array<{ socket: WebSocket, rounds: number }> = []
   page.on('websocket', socket => {
