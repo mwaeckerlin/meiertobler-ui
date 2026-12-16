@@ -1,3 +1,6 @@
+- 2026-12-16 **1.0.46**
+    - Verify the status and account menu destinations and align the guide with the shared interface.
+
 - 2026-12-16 **1.0.45**
     - Check the shared system layout and wait for stable chart controls in browser tests.
 

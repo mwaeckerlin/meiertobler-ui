@@ -97,7 +97,7 @@ A change in the recording interval keeps the earlier readings visible. A break i
 
 ### Controller and system components
 
-Open a component to see whether it is in use. **Readings** shows measurements such as the flow temperature. **States** shows conditions such as a heating request. **Settings** lists the values you can change. To read the controller or component again, select the refresh icon beside the connection status in the header.
+Open a component to see whether it is in use. **Readings** shows measurements such as the flow temperature. **States** shows conditions such as a heating request. **Settings** lists the values you can change. The page updates when new readings arrive.
 
 ![System component](doc/screenshots/unit.png)
 
@@ -238,7 +238,7 @@ If the SmartGuard reports that this installation does not provide a datapoint (s
 
 At the top of **System**, select the data you want to [export](#export-data). Further down you can see the controller's identity, hardware and software versions, and detected heat pump model. The recording section gives the sampling interval and the times of the latest measurement, settings check and aggregation. If a recording round fails, its cause appears here.
 
-The component tables separate In use and Not in use. Their links open the component pages in both cases. Reload configuration refreshes the detected installation. Under All heat pump models, expand a model to reach its nine documented instances. These pages query the actual SmartGuard; a model listed in the document need not exist in the installation.
+The component tables separate In use and Not in use. Their links open the component pages in both cases. Under All heat pump models, expand a model to reach its nine documented instances. These pages query the actual SmartGuard; a model listed in the document need not exist in the installation.
 
 The Datapoints section states the catalogue counts and documented writability.
 

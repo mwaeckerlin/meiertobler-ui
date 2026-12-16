@@ -114,7 +114,7 @@ test('F27 the header stands in one line at 1280 px: brand, pages, status and acc
   await closeAccountMenu(page)
 })
 
-test('F27 the status panel names every group with its rows and leads to the pages «Fehler» and «Einstellungen»', async ({ page }) => {
+test('F27 the status panel shows its groups and opens Fehler, and the account menu opens Einstellungen', async ({ page }) => {
   await loggedIn(page, 'live')
   await overviewReady(page)
   const status = page.locator('header.top button.status')
@@ -137,16 +137,22 @@ test('F27 the status panel names every group with its rows and leads to the page
   await expect(groups).toHaveText([...expectedGroups, 'Stromnetz'])
   await expect(rows(3)).toHaveText(['Smart Grid Status · Normalbetrieb'])
   await expect(rows(3)).toHaveAttribute('data-state', 'ok')
-  await expect(panel.locator('p.links a')).toHaveText(['Fehler', 'Einstellungen'])
-  expect(await panel.locator('p.links a').evaluateAll((links) => links.map((a) => new URL((a as HTMLAnchorElement).href).pathname))).toEqual(['/errors', '/settings'])
+  await expect(panel.locator('p.links a')).toHaveText(['Fehler'])
+  const faultsLink = panel.getByRole('link', { name: 'Fehler', exact: true })
+  await expect(faultsLink).toHaveAttribute('href', '/errors')
+  await expect(panel.getByRole('link', { name: 'Einstellungen', exact: true })).toHaveCount(0)
   // Escape closes the panel; the link leads to its page and closes it too
   await page.keyboard.press('Escape')
   await expect(status).toHaveAttribute('aria-expanded', 'false')
   await expect(panel).toHaveCount(0)
   await status.click()
-  await page.locator('.popover:not([hidden]) .status-panel').getByRole('link', { name: 'Fehler', exact: true }).click()
+  await faultsLink.click()
   await expect(page).toHaveURL(/\/errors$/)
   await expect(status).toHaveAttribute('aria-expanded', 'false')
+  const settingsLink = (await accountMenu(page)).getByRole('link', { name: 'Einstellungen', exact: true })
+  await expect(settingsLink).toHaveAttribute('href', '/settings?all')
+  await settingsLink.click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Einstellungen', exact: true })).toBeVisible()
 })
 
 test('F27 a fault the SmartGuard reports turns the status red, names it in the panel and stands as the banner of the overview while it lasts', async ({ page }) => {
