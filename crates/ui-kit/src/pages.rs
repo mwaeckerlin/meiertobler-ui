@@ -61,10 +61,11 @@ pub fn FilterSelect(
     on_change: Callback<()>,
 ) -> impl IntoView {
     let id = format!("filter-{name}");
+    let field_id = id.clone();
     view! {
-        <label for=id.clone()>
+        <label for=id>
             <span>{move || label.get()}</span>
-            <crate::editors::ChoiceField id=id name=name label=label draft=value options=options on_edit=on_change />
+            <crate::editors::ChoiceField id=field_id name=name label=label draft=value options=options on_edit=on_change />
         </label>
     }
 }

@@ -1,3 +1,6 @@
+- 2026-12-16 **1.0.32**
+    - Keep both the field and its label available when compiling the shared filter.
+
 - 2026-12-16 **1.0.31**
     - Use the same dashboard heading, date control, measurement cards, page styling and account navigation as VistaPool.
     - Start OpenID Connect directly on a missing session and after signing out of the app.
