@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use wasm_bindgen::{closure::Closure, JsCast};
 use web_sys::{Element, HtmlDetailsElement, HtmlElement, KeyboardEvent, MutationObserver, MutationObserverInit, PointerEvent};
 
-const CHART_CONTROL: &str = ".slot[data-plot] > .card-heading > [data-chart-menu], .slot[data-plot] :is(.chart, .chart-options) :is(button, label, input, summary)";
+const CHART_CONTROL: &str = ".slot[data-plot] > .card-heading > [data-chart-menu], :is(.slot[data-plot] :is(.chart, .chart-options), figure.chart[data-chart]) :is(button, label, input, summary)";
 
 /// Hold the native control at its document coordinates while live readings reflow the grid.
 /// The card stays in its grid cell, so scrolling and dragging the pointer away work normally.
@@ -55,8 +55,8 @@ impl PressedChart {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChartPress { Pointer(i32), Space, Released }
 
-/// Keeps a board's chart controls mounted until pointer or Space activation completes.
-/// The board continues collecting readings while its drawing waits.
+/// Keeps chart controls mounted until pointer or Space activation completes.
+/// The application continues collecting readings while its drawing waits.
 #[derive(Clone, Copy)]
 pub struct ChartInteraction {
     press: StoredValue<Option<ChartPress>>,
@@ -160,7 +160,8 @@ impl ChartInteraction {
 #[derive(Clone)]
 struct Focused {
     previous: Element,
-    card: String,
+    chart_attribute: &'static str,
+    chart_key: String,
     control: String,
     reading: Option<f64>,
     series: Option<String>,
@@ -204,17 +205,20 @@ pub fn before_update() {
     let Some(document) = web_sys::window().and_then(|w| w.document()) else { return };
     let Some(previous) = document.active_element() else { return };
     let Some(control) = control_key(&previous) else { return };
-    let Some(tile) = previous.closest("[data-card]").ok().flatten() else { return };
-    let Some(card) = tile.get_attribute("data-card") else { return };
+    let Some((scope, chart_attribute)) = previous.closest("[data-card]").ok().flatten()
+        .map(|card| (card, "data-card"))
+        .or_else(|| previous.closest("figure.chart[data-chart]").ok().flatten().map(|chart| (chart, "data-chart")))
+        else { return };
+    let Some(chart_key) = scope.get_attribute(chart_attribute) else { return };
     let reading = previous.get_attribute("data-inspected-time").and_then(|time| time.parse().ok());
     let series = previous.get_attribute("data-inspected-series");
-    let schedule = FOCUS.with(|state| state.replace(Some(Focused { previous, card, control, reading, series })).is_none());
+    let schedule = FOCUS.with(|state| state.replace(Some(Focused { previous, chart_attribute, chart_key, control, reading, series })).is_none());
     if schedule {
         // A native key can arrive after DOM replacement and before the next paint.
         // Restore at the mutation checkpoint, once the replacement control exists.
         let changed = Closure::<dyn FnMut()>::new(restore);
         let observer = MutationObserver::new(changed.as_ref().unchecked_ref()).ok();
-        if let (Some(observer), Some(board)) = (&observer, tile.parent_element()) {
+        if let (Some(observer), Some(board)) = (&observer, scope.parent_element()) {
             let options = MutationObserverInit::new();
             options.set_child_list(true);
             options.set_subtree(true);
@@ -248,9 +252,9 @@ fn restore() {
     let table_control = matches!(saved.control.as_str(), "data-chart-download" | "data-chart-table-content");
     if (saved.previous.is_connected() && !table_control)
         || !document.active_element().is_some_and(|e| e.tag_name() == "BODY") { return; }
-    let Ok(cards) = document.query_selector_all("[data-card]") else { return };
+    let Ok(cards) = document.query_selector_all(&format!("[{}]", saved.chart_attribute)) else { return };
     let Some(card) = (0..cards.length()).filter_map(|i| cards.item(i)?.dyn_into::<Element>().ok())
-        .find(|element| element.get_attribute("data-card").as_deref() == Some(&saved.card)) else { return };
+        .find(|element| element.get_attribute(saved.chart_attribute).as_deref() == Some(&saved.chart_key)) else { return };
     let target = if table_control {
         crate::charts::table_focus_target(&card)
     } else {

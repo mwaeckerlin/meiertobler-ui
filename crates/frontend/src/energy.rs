@@ -2,7 +2,7 @@
 //! settings of the tariffs and of the assignment of the energy to the consumers.
 
 use crate::format::{date_text, day_label, failure_text, now_seconds, number_plain, unit_name};
-use ui_kit::charts::{Stack, StackedBarChart};
+use ui_kit::charts::{ChartInteraction, Stack, StackedBarChart};
 use crate::state::{Failure, get, lang, t, tf};
 use crate::widgets::{ErrorBox, Help};
 use ui_kit::editors::FormRow;
@@ -675,6 +675,8 @@ impl DayEnd {
 
 #[component]
 pub fn EnergyPage() -> impl IntoView {
+    let chart_interaction = ChartInteraction::new(|| ());
+    provide_context(chart_interaction);
     // the days of the report are those of Switzerland, whatever the time zone of the browser
     let now = || now_seconds() as i64;
     let today = zurich::local_day(now());
@@ -826,8 +828,10 @@ pub fn EnergyPage() -> impl IntoView {
         answer.track();
         labels.track();
         finish_edit.track();
-        if editing_name() && let Some(previous) = previous {
-            pending_draw.set_value(true);
+        let pressing = chart_interaction.defer_redraw();
+        let editing = editing_name();
+        if (editing || pressing) && let Some(previous) = previous {
+            if editing { pending_draw.set_value(true); }
             return (previous, false);
         }
         pending_draw.set_value(false);
@@ -879,7 +883,9 @@ pub fn EnergyPage() -> impl IntoView {
         (*consumer, circuit_temperatures(*baseline).map(|value| value.map(f64::to_bits)))
     };
     view! {
-        <section class="energy-page" on:focusout=move |_| resume_report() on:focusin=move |_| resume_report()>
+        <section class="energy-page" on:focusout=move |_| resume_report() on:focusin=move |_| resume_report()
+            on:pointerdown=move |event| chart_interaction.pointer_down(event)
+            on:keydown=move |event| chart_interaction.key_down(event)>
             <div class="page-head">
                 <h1 id="energy-title">{move || t("energy.title")}</h1>
                 {crate::period::period_control(span, select, end_day, step, reset, choose_end, || false, range, move |from, to| range.set((from, to)))}

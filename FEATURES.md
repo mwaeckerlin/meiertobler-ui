@@ -534,6 +534,7 @@ Each measured line shows its name and last value without hovering. Constant reco
 - **Paired hot-water sensors.** The boiler sensor 1001 and heat-pump sensor 1021 can share a curve when at least 95% of paired readings differ by at most `CHART_TOGETHER_THRESHOLD` (default 0.5 K). Recorded readings pair at equal times, live readings within two minutes. At least two pairs are required. The menu offers individual curves. The data table retains both readings.
 - **Timeline.** A state holds until its next reading or until a reading without a value. After the last reading it holds up to now where now lies within three usual spacings, otherwise for one spacing. A single reading holds up to now. The chart shows each recorded series in a visible track, including a state that stays constant.
 - The menu and table use the same series as the chart. The table opens in a dialog with the CSV download and the close button at its top right. The chart editor and other popups use the same close control. The button and Escape return focus to the opener. Charts omit measurements with no valid reading in the chosen period. Expert can select these measurements in the editor, where a muted label identifies them.
+- The energy charts and the overview keep their controls in place through a pointer or Space press. The latest readings appear when the action finishes, and the chart restores keyboard focus after redrawing.
 
 ## F31 Interface crate ui-kit
 

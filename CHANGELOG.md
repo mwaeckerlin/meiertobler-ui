@@ -1,3 +1,6 @@
+- 2026-12-16 **1.0.47**
+    - Keep energy chart controls active while the report updates.
+
 - 2026-12-16 **1.0.46**
     - Verify the status and account menu destinations and align the guide with the shared interface.
 

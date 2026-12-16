@@ -271,7 +271,15 @@ fn drawing_size() -> (NodeRef<leptos::html::Div>, RwSignal<f64>) {
 
 fn responsive_chart(draw: impl Fn(f64) -> AnyView + Send + 'static) -> AnyView {
     let (frame, width) = drawing_size();
-    view! { <div class="chart-frame" node_ref=frame>{move || draw(width.get())}</div> }.into_any()
+    let interaction = use_context::<ChartInteraction>();
+    let displayed_width = Memo::new_owning(move |previous| {
+        let measured = width.get();
+        if interaction.is_some_and(ChartInteraction::defer_redraw) && let Some(previous) = previous {
+            return (previous, false);
+        }
+        (measured, previous != Some(measured))
+    });
+    view! { <div class="chart-frame" node_ref=frame>{move || draw(displayed_width.get())}</div> }.into_any()
 }
 
 fn drawing_kind(w: f64) -> &'static str {

@@ -1123,14 +1123,20 @@ test('F24 the circuit history continues past the server point limit without losi
 })
 
 test('F24 heat pump electricity with uncertain use remains in the total and never becomes a consumer', async ({ page }) => {
+  let publishRound: ((at: number) => void) | undefined
+  await page.routeWebSocket('**/api/live', browser => {
+    publishRound = at => browser.send(JSON.stringify({ at, readings: {} }))
+  })
   await loggedIn(page, 'postgres')
   // The recorder retains pump electricity under "other" when a tank temperature rise
   // coincides with the tank heater and the pump supplies no charging signal.
   let knownHotWater = 0
   let confirmedCharging = false
+  let recalculating = false
   await page.route('**/api/energy/report?**', async route => {
     const response = await route.fetch()
     const envelope = await response.json()
+    envelope.recalculating = recalculating
     const report = envelope.report
     report.consumers = ['circuit_1_1', 'circuit_1_2', 'hot_water', 'heater_hot_water', 'other']
     report.tariffs = true
@@ -1197,6 +1203,7 @@ test('F24 heat pump electricity with uncertain use remains in the total and neve
     await expect(dhw.locator(`[data-field="${field}"]`)).toHaveAttribute('data-partial', 'true')
   }
   confirmedCharging = true
+  publishRound = undefined
   await page.reload()
   for (const [index, projection] of [-0.11, 0.52].entries()) {
     const chart = charts.nth(index)
@@ -1220,7 +1227,33 @@ test('F24 heat pump electricity with uncertain use remains in the total and neve
     await expect(slider).not.toHaveAttribute('aria-valuetext', /Hochrechnung/)
     await openChartTable(chart)
     await expect(chart.locator('tbody tr').nth(offset).locator('td[data-label="Warmwasser"]')).toHaveText(displayed)
-    const [download] = await Promise.all([page.waitForEvent('download'), chart.locator('[data-chart-download]').click()])
+    const downloadButton = chart.locator('[data-chart-download]')
+    const activateDownload = async () => {
+      if (index !== 0) return downloadButton.click()
+      await expect.poll(() => !!publishRound).toBe(true)
+      await downloadButton.hover()
+      await downloadButton.focus()
+      const control = await downloadButton.elementHandle()
+      await page.mouse.down()
+      try {
+        const roundReport = page.waitForResponse(async response =>
+          response.ok() && new URL(response.url()).pathname === '/api/energy/report' &&
+          (await response.json()).recalculating === true
+        )
+        recalculating = true
+        publishRound!(Math.floor(Date.now() / 1000) - 1)
+        await roundReport
+        await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+        await expect(page.locator('[data-energy="recalculating"]')).toHaveCount(0)
+        expect(await control?.evaluate(element => element.isConnected)).toBe(true)
+      } finally {
+        await page.mouse.up()
+        await control?.dispose()
+      }
+      await expect(page.locator('[data-energy="recalculating"]')).toBeVisible()
+      await expect(downloadButton).toBeFocused()
+    }
+    const [download] = await Promise.all([page.waitForEvent('download'), activateDownload()])
     expect(await download.failure()).toBeNull()
     const csv = readFileSync(await download.path(), 'utf8')
     const csvRows = csv.trim().split('\r\n').map(line => line.split(','))
