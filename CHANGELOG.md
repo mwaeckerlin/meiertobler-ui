@@ -1,3 +1,6 @@
+- 2026-12-16 **1.0.36**
+    - Keep the shared settings notice available when the form is reopened.
+
 - 2026-12-16 **1.0.35**
     - Use the WebAssembly URL setter to select the WebSocket protocol.
 

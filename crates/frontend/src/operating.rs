@@ -426,7 +426,7 @@ pub fn OperatingPage() -> impl IntoView {
             </Show>
             <Show when=full>
                 <SettingsForm dirty=Signal::derive(dirty) saved=saved.into() on_edit=Callback::new(edited)
-                    on_save=Callback::new(move |()| save()) notice=notice>
+                    on_save=Callback::new(move |()| save()) notice=notice.clone()>
                     <fieldset class="settings-draft" disabled=move || crate::state::offline_target() == Some(crate::state::OfflineTarget::Backend)>
                         <div class="service-settings">
                             {body}
