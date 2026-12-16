@@ -306,6 +306,7 @@ pub fn grid_line() -> (String, &'static str, bool) {
 /// The faults: the names of the active ones, whether every fault datapoint answered, and the
 /// failure of a read that did not.
 fn faults(discovery: &Discovery) -> (Vec<String>, bool, Option<Failure>) {
+    let _ = crate::live::round();
     let catalogue = Catalogue::embedded();
     let mut active = Vec::new();
     let mut known = true;

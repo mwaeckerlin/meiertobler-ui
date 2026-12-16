@@ -666,6 +666,13 @@ pub(crate) fn remember_round(at: i64, readings: &BTreeMap<String, Reading>) {
             }
         }
     });
+    // A successful observation supersedes a failed HTTP read of the same point.
+    FAILED.with(|failed| {
+        let recovered = |key: &String, (_, failed_at): &(Failure, f64)| *failed_at < at && readings.contains_key(key);
+        if failed.with_untracked(|points| points.iter().any(|(key, failure)| recovered(key, failure))) {
+            failed.update(|points| points.retain(|key, failure| !recovered(key, failure)));
+        }
+    });
 }
 
 /// Keeps what the device answered last for a datapoint, with the time of that answer.

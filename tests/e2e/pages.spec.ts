@@ -58,22 +58,35 @@ test('login help explains local SmartGuard access', async ({ page }) => {
 })
 
 test('F4 F8 System updates its inactive datapoints after a recorder round', async ({ page }) => {
+  const unit = '1/1'
+  const id = 5072
+  const key = `${unit}/${id}`
+  let available: boolean | undefined
+  page.on('websocket', socket => {
+    if (!socket.url().endsWith('/api/live')) return
+    socket.on('framereceived', ({ payload }) => {
+      if (typeof payload !== 'string') return
+      const frame = JSON.parse(payload)
+      if (frame.readings) available = Object.hasOwn(frame.readings, key)
+    })
+  })
   await loggedIn(page, 'postgres')
-  let missing = false
-  const inactive = /\/api\/units\/inactive(?:\?|$)/
-  await page.route(inactive, route => route.fulfill({
-    json: missing ? { '1/1/5072': Math.ceil(Date.now() / 1000) } : {}
-  }))
-  const first = page.waitForResponse(response => inactive.test(response.url()) && response.ok())
   await openPage(page, 'System')
-  await first
-  const point = page.locator('table.inactive-datapoints tr[data-unit="1/1"][data-datapoint="5072"]')
+  const point = page.locator(`table.inactive-datapoints tr[data-unit="${unit}"][data-datapoint="${id}"]`)
+  await expect.poll(() => available, { timeout: 60_000 }).toBe(true)
   await expect(page.getByRole('button', { name: 'Konfiguration neu lesen' })).toHaveCount(0)
   await expect(point).toHaveCount(0)
-  missing = true
-  await expect(point.locator('[data-edit-label="1/1/5072"]')).toBeVisible({ timeout: 60_000 })
-  await expect(point.getByText('5072', { exact: true })).toBeVisible()
-  await expect(point.getByRole('link')).toHaveCount(0)
+  try {
+    await fake('status', 'POST', { unit, id, status: 416 })
+    await expect.poll(() => available, { timeout: 60_000 }).toBe(false)
+    await expect(point.locator(`[data-edit-label="${key}"]`)).toBeVisible({ timeout: 60_000 })
+    await expect(point.getByText(String(id), { exact: true })).toBeVisible()
+    await expect(point.getByRole('link')).toHaveCount(0)
+  } finally {
+    await fake('status', 'POST', { unit, id })
+  }
+  await expect.poll(() => available, { timeout: 60_000 }).toBe(true)
+  await expect(point).toHaveCount(0, { timeout: 60_000 })
 })
 
 const pages = [

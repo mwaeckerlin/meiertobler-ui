@@ -1,3 +1,6 @@
+- 2026-12-16 **1.0.38**
+    - Update fault indicators when a later recorder reading arrives.
+
 - 2026-12-16 **1.0.37**
     - Return recorder status after clearing the saved sign-in.
 

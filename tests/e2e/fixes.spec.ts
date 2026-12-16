@@ -1,4 +1,4 @@
-import { test, expect, type Locator, type Page, type Request, type Route } from '@playwright/test'
+import { test, expect, type Locator, type Page, type Route, type WebSocket } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import {
   accountMenu, base, browserView, card, cardMenu, closeAccountMenu, csrf, fake, loggedIn, logout, navigation, openPage, overviewReady, password, reset, resetView, waitForSettingsSave, settled,
@@ -190,11 +190,14 @@ function reportDays (params: URLSearchParams): string[] {
 
 // F27 header and status
 
+const faultyInput = '/api/units/controller/datapoints/1004'
+const inputFailure = { status: 503, json: { code: 'device_unreachable', message: 'the SmartGuard does not answer', params: {} } }
+
 test('F27 a failed re-read of a fault input turns the status to «Störmeldungen nicht lesbar» while the other reads answer, until that input answers again', async ({ page }) => {
   let failing = false
-  await page.route('**/api/units/controller/datapoints/1004', async (route) => {
+  await page.route(url => url.pathname === faultyInput, async (route) => {
     if (failing && route.request().method() === 'GET') {
-      await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ code: 'device_unreachable', message: 'the SmartGuard does not answer', params: {} }) })
+      await route.fulfill(inputFailure)
     } else {
       await route.continue()
     }
@@ -226,39 +229,55 @@ test('F27 a failed re-read of a fault input turns the status to «Störmeldungen
   await expect(status).toHaveAttribute('data-state', 'ok')
 })
 
-test('F27 after a quick sign-out and sign-in one status poller reads the recorder once per interval', async ({ page }) => {
-  await loggedIn(page, 'live')
-  await overviewReady(page)
-  const url = `${base('live')}/api/recorder?renew=false`
-  const isRecorderRead = (request: Request) => request.method() === 'GET' && request.url() === url
-  const { held } = await holdRequest(page, url, 'GET')
-  const previous = await held
-  const previousAnswer = await previous.fetch()
-  expect(previousAnswer.ok()).toBe(true)
-  const interval = (await previousAnswer.json()).interval_seconds as number
-  expect(interval, 'the recorder interval of the live test stack').toBe(3)
+test('F27 a fresh recorder reading clears a fault input warning', async ({ page }) => {
+  let forward = false
+  let recoveredInput = false
+  await page.routeWebSocket('**/api/live', browser => {
+    const server = browser.connectToServer()
+    server.onMessage(message => {
+      if (!forward) return
+      if (typeof message === 'string' && JSON.parse(message).readings?.['controller/1004']) recoveredInput = true
+      browser.send(message)
+    })
+  })
+  await page.route(url => url.pathname === faultyInput, route => route.fulfill(inputFailure))
+  await loggedIn(page, 'postgres')
+  const status = page.locator('header.top button.status')
+  await expect(status.locator('.text')).toHaveText('Störmeldungen nicht lesbar', { timeout: 60_000 })
+  await expect(status).toHaveAttribute('data-state', 'warning')
 
-  // Keep the old poller awaiting its real response while the new session starts.
+  forward = true
+  await expect.poll(() => recoveredInput, { timeout: 60_000 }).toBe(true)
+  await expect(status.locator('.text')).toHaveText('Keine Störung', { timeout: 60_000 })
+  await expect(status).toHaveAttribute('data-state', 'ok')
+})
+
+test('F27 after sign-out and sign-in only the new session receives recorder updates', async ({ page }) => {
+  const subscriptions: Array<{ socket: WebSocket, rounds: number }> = []
+  page.on('websocket', socket => {
+    if (!socket.url().endsWith('/api/live')) return
+    const subscription = { socket, rounds: 0 }
+    subscriptions.push(subscription)
+    socket.on('framereceived', ({ payload }) => {
+      if (typeof payload === 'string' && JSON.parse(payload).readings) subscription.rounds++
+    })
+  })
+
+  await loggedIn(page, 'postgres')
+  await overviewReady(page)
+  await expect.poll(() => subscriptions[0]?.rounds, { timeout: 60_000 }).toBeGreaterThan(0)
+  expect(subscriptions).toHaveLength(1)
+
   await logout(page)
-  const firstRead = page.waitForRequest(isRecorderRead)
+  await expect.poll(() => subscriptions[0].socket.isClosed()).toBe(true)
+  const previousRounds = subscriptions[0].rounds
   await signIn(page)
-  expect((await (await firstRead).response())?.ok()).toBe(true)
   await overviewReady(page)
+  await expect.poll(() => subscriptions[1]?.rounds, { timeout: 60_000 }).toBeGreaterThan(1)
 
-  const reads: Request[] = []
-  const followingReads = page.waitForRequest((request) => {
-    if (!isRecorderRead(request)) return false
-    reads.push(request)
-    return reads.length === 4
-  }, { timeout: 60_000 })
-  await previous.fulfill({ response: previousAnswer })
-  await followingReads
-  for (const read of reads) expect((await read.response())?.ok()).toBe(true)
-  // The interval starts when the preceding round finishes, including its queued device reads.
-  const starts = reads.map(read => read.timing().startTime)
-  for (const [index, start] of starts.slice(1).entries()) {
-    expect(start - starts[index], `time between recorder reads ${index + 1} and ${index + 2}`).toBeGreaterThanOrEqual(interval * 1000 - 100)
-  }
+  expect(subscriptions).toHaveLength(2)
+  expect(subscriptions[0].rounds).toBe(previousRounds)
+  expect(subscriptions[1].socket.isClosed()).toBe(false)
 })
 
 test('F27 F29 «Mehr dazu» by keyboard puts the focus on the revealed text, Tab stays in the help, and Escape returns the focus to (i)', async ({ page }) => {
