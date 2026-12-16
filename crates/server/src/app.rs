@@ -971,7 +971,7 @@ async fn clear_recorder_login(State(state): State<Shared>, headers: HeaderMap) -
         ));
     }
     state.clear_recorder_login(&Actor::of(&active)).await.map_err(|e| ApiError::internal(e.to_string()))?;
-    recorder(State(state), headers).await
+    recorder(State(state), headers, Query(ReadQuery { renew: None })).await
 }
 
 #[derive(Deserialize)]

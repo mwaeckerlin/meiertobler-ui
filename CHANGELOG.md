@@ -1,3 +1,6 @@
+- 2026-12-16 **1.0.37**
+    - Return recorder status after clearing the saved sign-in.
+
 - 2026-12-16 **1.0.36**
     - Keep the shared settings notice available when the form is reopened.
 
