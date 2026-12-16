@@ -128,6 +128,6 @@ fn socket_address(path: &str) -> Option<String> {
         "http:" => "ws:",
         _ => return None,
     };
-    address.set_protocol(scheme).ok()?;
-    Some(address.href())
+    address.set_protocol(scheme);
+    (address.protocol() == scheme).then(|| address.href())
 }

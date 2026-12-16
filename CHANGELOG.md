@@ -1,3 +1,6 @@
+- 2026-12-16 **1.0.35**
+    - Use the WebAssembly URL setter to select the WebSocket protocol.
+
 - 2026-12-16 **1.0.34**
     - Share WebSockets, settings and error views with VistaPool. Keep menu icons visible and refresh pages automatically.
 
