@@ -60,10 +60,7 @@ def image_config(reference):
     entries = [item for item in json.loads(raw).get('manifests', [])
                if item.get('platform', {}).get('architecture') not in (None, 'unknown')]
     if entries:
-        repository = reference.split('@', 1)[0]
-        if ':' in repository.rsplit('/', 1)[-1]:
-            repository = repository.rsplit(':', 1)[0]
-        reference = repository + '@' + entries[0]['digest']
+        reference = image_repository(reference) + '@' + entries[0]['digest']
     return json.loads(command(['docker', 'buildx', 'imagetools', 'inspect', reference,
                                '--format', '{{json .Image}}']).stdout)
 
@@ -71,6 +68,11 @@ def image_config(reference):
 def normalize(reference):
     name = reference.split('@', 1)[0]
     return reference if '@' in reference or ':' in name.rsplit('/', 1)[-1] else reference + ':latest'
+
+
+def image_repository(reference):
+    name = reference.split('@', 1)[0]
+    return name.rsplit(':', 1)[0] if ':' in name.rsplit('/', 1)[-1] else name
 
 
 def expand(value, scope):
@@ -214,14 +216,25 @@ def download_identity(url):
     return None
 
 
-def source_record(services, root):
+def source_record(services, root, *, pinned_parents=None):
     parents, downloads = source_references(services, root)
+    pinned_parents = pinned_parents or {}
+    if pinned_parents.keys() - parents:
+        raise ValueError('a pinned parent is not used by the selected services')
     result = {PARENTS: {}, DOWNLOADS: {}}
     for parent in sorted(parents):
-        raw = manifest(parent)
+        digest = pinned_parents.get(parent)
+        reference = parent
+        if digest is not None and '@' not in parent:
+            reference = f'{image_repository(parent)}@{digest}'
+        raw = manifest(reference)
         if raw is None:
-            raise ValueError(f'the parent image {parent} is not published')
-        result[PARENTS][parent] = 'sha256:' + hashlib.sha256(raw).hexdigest()
+            source = 'parent image' if digest is None else 'recorded image'
+            raise ValueError(f'the {source} {reference} is not published')
+        actual = 'sha256:' + hashlib.sha256(raw).hexdigest()
+        if digest is not None and actual != digest:
+            raise ValueError(f'the recorded image {reference} returned bytes with digest {actual}')
+        result[PARENTS][parent] = actual
     for url in sorted(downloads):
         identity = download_identity(url)
         if identity:
@@ -323,13 +336,23 @@ def plan(destination):
         print(f'no build: image sources are unchanged; package rebuild after {days:g} days')
 
 
-def verify(filename):
+def verify(filename, pinned=()):
     recorded = json.loads(Path(filename).read_text())
     if recorded['revision'] != os.environ.get('GITHUB_SHA'):
         raise ValueError('the build plan belongs to another commit')
+    record = recorded['record']
+    if not isinstance(pinned, (list, tuple)) or any(not isinstance(parent, str) for parent in pinned):
+        raise ValueError('pinned parents must be a JSON list of image references')
+    planned = json.loads(record[PARENTS])
+    pins = {}
+    for parent in pinned:
+        digest = planned.get(parent)
+        if not isinstance(digest, str) or not re.fullmatch(r'sha256:[a-f0-9]{64}', digest):
+            raise ValueError(f'pinned parent {parent} has no recorded digest')
+        pins[parent] = digest
     services = compose_services()
     selected = {entry['service']: services[entry['service']] for entry in recorded['publish']}
-    if source_record(selected, os.getcwd()) != recorded['record']:
+    if source_record(selected, os.getcwd(), pinned_parents=pins) != record:
         raise ValueError('image parents or downloads changed after planning; no image may be published from this plan')
 
 
@@ -359,9 +382,12 @@ def archive(filename):
 
 if __name__ == '__main__':
     try:
-        if len(sys.argv) != 3 or sys.argv[1] not in ('plan', 'verify', 'archive'):
-            raise ValueError('usage: metadata.py plan|verify|archive <rebuild.json>')
-        {'plan': plan, 'verify': verify, 'archive': archive}[sys.argv[1]](sys.argv[2])
+        if len(sys.argv) not in (3, 4) or sys.argv[1] not in ('plan', 'verify', 'archive') or (len(sys.argv) == 4 and sys.argv[1] != 'verify'):
+            raise ValueError('usage: metadata.py plan|verify|archive <rebuild.json> [pinned-parent JSON list for verify]')
+        if len(sys.argv) == 4:
+            verify(sys.argv[2], json.loads(sys.argv[3]))
+        else:
+            {'plan': plan, 'verify': verify, 'archive': archive}[sys.argv[1]](sys.argv[2])
     except (OSError, RuntimeError, ValueError, KeyError) as error:
         print(f'image metadata: {error}', file=sys.stderr)
         sys.exit(1)

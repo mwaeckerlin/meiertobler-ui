@@ -169,5 +169,63 @@ RUN curl https://example.test/tool -o /tool
                 compose.assert_not_called()
 
 
+class PinnedVerificationTest(unittest.TestCase):
+    def setUp(self):
+        self.parent = 'registry.test:5000/example/base:latest'
+        self.other = 'example/assets:latest'
+        self.url = 'https://example.test/tool'
+        self.parent_bytes = b'{"schemaVersion":2,"manifests":[]}'
+        digest = 'sha256:' + hashlib.sha256(self.parent_bytes).hexdigest()
+        self.pinned = f'registry.test:5000/example/base@{digest}'
+        self.literal = f'{self.parent}@{digest}'
+        self.manifests = {
+            self.parent: self.parent_bytes, self.other: b'assets',
+            self.pinned: self.parent_bytes, self.literal: self.parent_bytes,
+        }
+        self.inspect = self.enterContext(patch.object(metadata, 'manifest', side_effect=self.manifests.get))
+        self.download = self.enterContext(patch.object(metadata, 'download_identity', return_value='etag:current'))
+        services = {'app': {'image': 'example/app', 'build': {'dockerfile_inline': f'''
+FROM {self.parent}
+COPY --from={self.other} /assets /assets
+COPY --from={self.literal} /pinned /pinned
+ADD {self.url} /tool
+'''}}}
+        self.enterContext(patch.object(metadata, 'compose_services', return_value=services))
+        revision = 'a' * 40
+        self.enterContext(patch.dict(metadata.os.environ, {'GITHUB_SHA': revision}))
+        self.plan = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'rebuild.json'
+        self.plan.write_text(json.dumps({'revision': revision, 'publish': [{'service': 'app'}],
+                                         'record': metadata.source_record(services, '/work')}))
+        self.inspect.reset_mock()
+
+    def test_verify_checks_planned_bytes_instead_of_a_moved_pinned_tag(self):
+        self.manifests[self.parent] = b'new image index'
+        metadata.verify(self.plan, [self.parent, self.literal])
+        self.assertEqual({call.args[0] for call in self.inspect.call_args_list}, {self.other, self.pinned, self.literal})
+        with self.assertRaisesRegex(ValueError, 'changed after planning'):
+            metadata.verify(self.plan)
+
+    def test_verify_rejects_missing_or_wrong_bytes_at_the_recorded_digest(self):
+        for data in [None, b'wrong image index']:
+            with self.subTest(data=data), self.assertRaisesRegex(ValueError, 'recorded image'):
+                self.manifests[self.pinned] = data
+                metadata.verify(self.plan, [self.parent])
+
+    def test_verify_still_checks_unpinned_parents_and_downloads(self):
+        self.manifests[self.other] = b'new assets'
+        with self.assertRaisesRegex(ValueError, 'changed after planning'):
+            metadata.verify(self.plan, [self.parent])
+        self.manifests[self.other] = b'assets'
+        self.download.return_value = 'etag:new'
+        with self.assertRaisesRegex(ValueError, 'changed after planning'):
+            metadata.verify(self.plan, [self.parent])
+
+    def test_verify_rejects_unplanned_or_invalid_pins(self):
+        for pins in [['example/unplanned:latest'], 'not a list', [42], None]:
+            with self.subTest(pins=pins), self.assertRaisesRegex(ValueError, 'pinned parent'):
+                metadata.verify(self.plan, pins)
+        self.inspect.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

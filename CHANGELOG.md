@@ -1,3 +1,6 @@
+- 2026-12-16 **1.0.40**
+    - Verify digest-pinned build inputs by their recorded digest throughout CI.
+
 - 2026-12-16 **1.0.39**
     - Update the System inventory from confirmed live datapoint availability.
 

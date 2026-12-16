@@ -38,14 +38,22 @@ const tag = (name) => `meiertobler-ci-${process.env.GITHUB_RUN_ID}-${arch}:${nam
 const inspectedImages = (manifest) => Object.fromEntries(imageNames.map((name) => [name, jsonDocker(['image', 'inspect', manifest.images[name].tag])[0]]))
 const bundlePath = () => path.join(out, 'bundle', 'bundle.json')
 const bundleArchive = () => path.join(out, 'bundle', 'images.tar')
-const parentArgs = (plan) => {
+const buildParents = (plan) => {
   const parents = JSON.parse(plan.record['org.mwaeckerlin.parents'])
-  return [...readFileSync(path.join(root, 'Dockerfile'), 'utf8').matchAll(/^ARG (\w+)=([^\s]+)$/gm)].flatMap(([, name, reference]) => {
+  const pinned = new Set()
+  const args = [...readFileSync(path.join(root, 'Dockerfile'), 'utf8').matchAll(/^ARG (\w+)=([^\s]+)$/gm)].flatMap(([, name, reference]) => {
     const normalized = reference.includes('@') || reference.split('/').at(-1).includes(':') ? reference : `${reference}:latest`
     const digest = parents[normalized]
-    return digest ? ['--build-arg', `${name}=${normalized.includes('@') ? normalized : `${normalized.slice(0, normalized.lastIndexOf(':'))}@${digest}`}`] : []
+    if (!digest) return []
+    const immutable = normalized.includes('@') ? normalized : `${normalized.slice(0, normalized.lastIndexOf(':'))}@${digest}`
+    if (!normalized.includes('@')) pinned.add(normalized)
+    return ['--build-arg', `${name}=${immutable}`]
   })
+  return { args, pinned: [...pinned] }
 }
+
+const verifyDependencies = ({ pinned }) =>
+  command('python3', ['tests/ci/metadata.py', 'verify', path.join(out, 'rebuild.json'), JSON.stringify(pinned)])
 
 async function loadBundle(plan) {
   const manifest = readJson(bundlePath())
@@ -82,7 +90,8 @@ if (mode === 'plan') {
 } else if (mode === 'prepare') {
   native()
   const plan = currentPlan()
-  command('python3', ['tests/ci/metadata.py', 'verify', path.join(out, 'rebuild.json')])
+  const inputs = buildParents(plan)
+  verifyDependencies(inputs)
   for (const [reference, digest] of Object.entries(JSON.parse(plan.record['org.mwaeckerlin.parents']))) {
     const pinned = reference.includes('@') ? reference : `${reference.slice(0, reference.lastIndexOf(':'))}@${digest}`
     docker(['pull', '--quiet', pinned])
@@ -90,19 +99,20 @@ if (mode === 'plan') {
   }
   const cache = path.join(out, 'compiler', 'cache')
   mkdirSync(path.dirname(cache), { recursive: true })
-  docker(['buildx', 'build', ...parentArgs(plan), '--target', 'wasm-tools', '--cache-to', `type=local,dest=${cache},mode=max`, '--load', '--tag', tag('compiler'), '.'])
+  docker(['buildx', 'build', ...inputs.args, '--target', 'wasm-tools', '--cache-to', `type=local,dest=${cache},mode=max`, '--load', '--tag', tag('compiler'), '.'])
   save(path.join(out, 'compiler', 'compiler.json'), { ...identity(), indexSha256: sha(readFileSync(path.join(cache, 'index.json'))) })
 } else if (mode === 'bundle') {
   native()
   const plan = currentPlan(), cache = cacheEnvironment(plan).TEST_BUILD_CACHE
+  const inputs = buildParents(plan)
   const labels = { ...plan.record, 'org.mwaeckerlin.built': plan.built, 'org.opencontainers.image.revision': plan.revision, 'org.mwaeckerlin.source': plan.source }
   const labelArgs = Object.entries(labels).flatMap(([key, value]) => ['--label', `${key}=${value}`])
-  for (const name of imageNames) docker(['buildx', 'build', '--load', ...(name === 'authentik' ? [] : parentArgs(plan)), '--cache-from', `type=local,src=${cache}`, ...labelArgs, '--tag', tag(name), ...(name === 'fake' || name === 'store-tests' ? ['--target', name] : []), name === 'authentik' ? 'tests/authentik' : '.'])
+  for (const name of imageNames) docker(['buildx', 'build', '--load', ...(name === 'authentik' ? [] : inputs.args), '--cache-from', `type=local,src=${cache}`, ...labelArgs, '--tag', tag(name), ...(name === 'fake' || name === 'store-tests' ? ['--target', name] : []), name === 'authentik' ? 'tests/authentik' : '.'])
   const images = Object.fromEntries(imageNames.map((name) => [name, { tag: tag(name), id: jsonDocker(['image', 'inspect', tag(name)])[0].Id }]))
   mkdirSync(path.dirname(bundleArchive()), { recursive: true })
   docker(['save', '--output', bundleArchive(), ...imageNames.map(tag)])
   const manifest = { ...identity(), archiveSha256: await fileSha(bundleArchive()), images }
-  command('python3', ['tests/ci/metadata.py', 'verify', path.join(out, 'rebuild.json')])
+  verifyDependencies(inputs)
   validateBundle(manifest, identity(), inspectedImages(manifest))
   save(bundlePath(), manifest)
   save(path.join(out, `bundle-meta-${arch}.json`), manifest)
