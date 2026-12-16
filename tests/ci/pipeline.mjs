@@ -73,7 +73,7 @@ function cacheEnvironment(plan) {
   for (const key of ['revision', 'source', 'arch']) if (manifest[key] !== expected[key]) throw new Error(`the compiler cache has a different ${key}`)
   const cache = path.join(out, 'compiler', 'cache')
   if (sha(readFileSync(path.join(cache, 'index.json'))) !== manifest.indexSha256 || plan.source !== manifest.source) throw new Error('the compiler cache index differs')
-  return { TEST_BUILD_CACHE: cache, TEST_BUILD_ARGS_JSON: JSON.stringify(parentArgs(plan)) }
+  return { TEST_BUILD_CACHE: cache, TEST_BUILD_ARGS_JSON: JSON.stringify(buildParents(plan).args) }
 }
 
 mkdirSync(out, { recursive: true })

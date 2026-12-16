@@ -1,3 +1,6 @@
+- 2026-12-16 **1.0.41**
+    - Use the same verified base images when loading the compiler cache.
+
 - 2026-12-16 **1.0.40**
     - Verify digest-pinned build inputs by their recorded digest throughout CI.
 
