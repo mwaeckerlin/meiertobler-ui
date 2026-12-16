@@ -113,10 +113,14 @@ pub fn NumberField(id: String, label: Signal<String>, draft: RwSignal<String>, u
 
 /// A choice of options: each with the value it writes and its label in the current language.
 #[component]
-pub fn ChoiceField(id: String, label: Signal<String>, draft: RwSignal<String>, options: Vec<(String, Signal<String>)>, on_edit: Callback<()>) -> impl IntoView {
+pub fn ChoiceField(
+    id: String, label: Signal<String>, draft: RwSignal<String>, options: Vec<(String, Signal<String>)>, on_edit: Callback<()>,
+    #[prop(optional)] name: Option<&'static str>,
+) -> impl IntoView {
     view! {
         <select
             id=id
+            name=name
             aria-label=move || label.get()
             prop:value=move || draft.get()
             on:change=move |ev| {

@@ -375,11 +375,4 @@ pub fn unit_href(unit: Unit) -> String {
     }
 }
 
-/// A date, in days since 1970-01-01, as the language writes it.
-pub fn date_text(days: i64) -> String {
-    let (y, m, d) = catalogue::energy::zurich::civil_from_days(days);
-    match lang() {
-        Lang::De | Lang::Fr => format!("{d:02}.{m:02}.{y}"),
-        _ => format!("{d:02}/{m:02}/{y}"),
-    }
-}
+pub use ui_kit::period::date_text;

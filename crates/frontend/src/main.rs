@@ -30,14 +30,9 @@ use leptos_router::hooks::use_location;
 use leptos_router::path;
 use serde::Deserialize;
 use serde_json::json;
-use ui_kit::header::{Header, NavEntry, NavLink};
+use ui_kit::header::{Header, NavEntry, NavLink, current_route, device_account_links};
 use ui_kit::icons::Icon;
 use ui_kit::view::{Level, level};
-
-#[derive(Deserialize)]
-struct LogoutAnswer {
-    logout_url: Option<String>,
-}
 
 #[derive(Deserialize)]
 struct AuthAnswer {
@@ -65,26 +60,26 @@ fn Navigation() -> impl IntoView {
     let active_refresh = expect_context::<ActivePageRefresh>().0;
     let logout_failure = RwSignal::new(None::<Failure>);
     let logout = move |_: ()| {
+        let Some(pending) = ui_kit::oidc::PendingLogout::begin() else { return };
         let oidc = auth_mode().as_deref() == Some("oidc");
         let generation = state::generation();
         logout_failure.set(None);
         spawn_local(async move {
-            let answer = post::<LogoutAnswer>("/api/logout", &json!({})).await;
-            if session().is_some() && !state::is_current(generation) { return; }
-            let answer = match answer {
-                Ok(answer) => Some(answer),
-                Err(failure) if oidc && session().is_some() => {
+            let _pending = pending;
+            let answer = post::<serde_json::Value>("/api/logout", &json!({})).await;
+            if !state::is_current(generation) { return; }
+            if let Err(failure) = answer && oidc {
+                let ended = matches!(&failure, Failure::Api { status: 401, body }
+                    if matches!(body.code.as_str(), "no_session" | "session_expired"));
+                if !ended {
                     let _ = logout_failure.try_set(Some(failure));
                     return;
                 }
-                Err(_) => None,
-            };
-            if oidc { auth::signed_out(); }
+            }
+            set_login_reason(None);
             set_session(None);
-            if let Some(target) = answer.and_then(|a| a.logout_url) {
-                if let Some(window) = web_sys::window() {
-                    let _ = window.location().set_href(&target);
-                }
+            if oidc && !auth::browser().after_logout() {
+                set_login_reason(Some("oidc_session".into()));
             }
         });
     };
@@ -99,16 +94,7 @@ fn Navigation() -> impl IntoView {
         }
     });
     // a link is the current page when its path, below the base path, is the path of the address
-    let is_current = Callback::new(move |href: String| {
-        let prefix = base().trim_end_matches('/').to_owned();
-        let relative = |path: &str| {
-            let path = path.split(['?', '#']).next().unwrap_or(path);
-            let rest = path.strip_prefix(prefix.as_str()).filter(|r| r.is_empty() || r.starts_with('/')).unwrap_or(path);
-            let rest = rest.trim_end_matches('/');
-            if rest.is_empty() { "/".to_owned() } else { rest.to_owned() }
-        };
-        relative(&pathname.get()) == relative(&href)
-    });
+    let is_current = Callback::new(move |href: String| current_route(&base(), &pathname.get(), &href));
     let system_page = move || is_current.run(url("system"));
     let refresh_label = move || t(if system_page() { "system.units_reload" } else { "unit.refresh" });
     let page = |key: &str, path: &str, icon| NavLink { label: t(key), href: url(path), icon };
@@ -139,18 +125,7 @@ fn Navigation() -> impl IntoView {
         entries.push(link("nav.energy", "energy", Icon::Energy));
         entries
     });
-    let account_links = Signal::derive(move || {
-        let mut entries = Vec::new();
-        if level() >= Level::Standard {
-            entries.extend([
-                page("nav.changes", "changes", Icon::Changes),
-                page("nav.errors", "errors", Icon::Errors),
-                page("nav.system", "system", Icon::System),
-            ]);
-        }
-        entries.push(page("operating.title", &format!("settings?{}", operating::SHOW_ALL), Icon::Settings));
-        entries
-    });
+    let account_links = Signal::derive(move || device_account_links(url, url(&format!("settings?{}", operating::SHOW_ALL))));
     view! {
         <Header
             brand=Signal::derive(|| t("app.title"))
@@ -191,11 +166,12 @@ fn App() -> impl IntoView {
         let mode = get::<AuthAnswer>("/api/auth").await;
         let oidc = mode.as_ref().is_ok_and(|auth| auth.mode == "oidc");
         if let Ok(auth) = &mode { set_auth_mode(auth.mode.clone()); }
-        let landing = auth::landing();
+        let browser = auth::browser();
+        let landing = browser.landing();
         let result: Result<SessionInfo, Failure> = get("/api/session").await;
         match result {
             Ok(info) => {
-                if oidc && auth::signed_in(landing.completed) { return; }
+                if oidc && browser.signed_in(landing.completed) { return; }
                 set_login_reason(None);
                 set_session(Some(info));
                 load_units(false);
@@ -203,17 +179,16 @@ fn App() -> impl IntoView {
             Err(Failure::Api { status: 401, body }) if matches!(body.code.as_str(), "session_expired" | "no_session") => {
                 if let Err(failure) = mode {
                     startup_failure.set(Some(failure));
-                } else if let Some(failure) = landing.failure.filter(|_| oidc) {
-                    set_login_reason(Some(failure));
+                } else if oidc {
+                    if let Some(failure) = landing.failure {
+                        set_login_reason(Some(failure));
+                    } else if landing.completed || !browser.start() {
+                        set_login_reason(Some("oidc_session".into()));
+                    } else {
+                        return;
+                    }
                 } else if body.code == "session_expired" {
                     set_login_reason(Some(body.code));
-                } else if oidc && landing.completed {
-                    set_login_reason(Some("oidc_session".into()));
-                } else if oidc && auth::may_start() {
-                    match auth::start() {
-                        Ok(()) => return,
-                        Err(failure) => startup_failure.set(Some(failure)),
-                    }
                 }
             }
             Err(failure) => startup_failure.set(Some(failure)),
@@ -275,6 +250,9 @@ fn App() -> impl IntoView {
                     return ().into_any();
                 }
                 if session().is_none() {
+                    if auth_mode().as_deref() == Some("oidc") {
+                        return view! { <pages::OidcStatus /> }.into_any();
+                    }
                     return view! { <pages::Login /> }.into_any();
                 }
                 view! {

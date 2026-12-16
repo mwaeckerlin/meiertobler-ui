@@ -243,8 +243,9 @@ async function commonCharts (page: Page): Promise<void> {
   await hasLine(page, 'Stromverbrauch und Heizleistung')
   await expect(chart(page, 'Stromverbrauch und Heizleistung')).toContainText('ganzen Kilowatt')
   await hasLine(page, 'Effizienz der Wärmepumpe')
-  await expect(chart(page, 'Betriebsstunden Verdichter').locator('path.fill')).toHaveCount(1)
-  await expect(chart(page, 'Schaltzyklen Verdichter').locator('path.fill')).toHaveCount(1)
+  // The rolling 24-hour window can contain samples on two different Swiss calendar days.
+  await expect(chart(page, 'Betriebsstunden Verdichter').locator('g.bar path.fill[d^="M"]').first()).toBeAttached()
+  await expect(chart(page, 'Schaltzyklen Verdichter').locator('g.bar path.fill[d^="M"]').first()).toBeAttached()
   await expect(chart(page, '50 FBH Haus: Vorlauf in Abhängigkeit von der Aussentemperatur').locator('circle.dot').first()).toBeVisible()
   // the heating curve names its limits with their values, in the drawing or below it
   const curve = chart(page, '50 FBH Haus: Vorlauf in Abhängigkeit von der Aussentemperatur')

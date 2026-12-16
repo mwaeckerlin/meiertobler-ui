@@ -7,7 +7,7 @@ use crate::energy::consumer_label;
 use crate::energy_summary::ReportReadings;
 use crate::format::{datapoint_label, day_label, local_day, now_seconds, number, option_label, unit_name, with_unit};
 use crate::state::{Discovery, Failure, get, read, t, tf, units};
-use crate::widgets::{ErrorBox, ReadingDiagnostic};
+use crate::widgets::ErrorBox;
 use catalogue::energy::{Consumer, Report, zurich};
 use catalogue::graphs::{self, Counter, DerivedSeries, ReportSeries, Series, counter_parts, counter_value, recorded_series};
 use catalogue::{Catalogue, Reading, Unit, UnitKind, shift};
@@ -16,7 +16,8 @@ use leptos::task::spawn_local;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use ui_kit::board::{Board, Card, EditableLabel, Row, SeriesOption};
+use ui_kit::board::{Board, BoardHeading, Card, Row, SeriesOption};
+use ui_kit::reading::{ReadingHeadline, ReadingItem, ReadingRows};
 use ui_kit::charts::{BarChart, Line, LineChart, ReferenceLine, Scatter, ScatterSeries, Segment, Stack, StackedBarChart, Timeline, TimelineRow, Together, pair, unchanged_with_source};
 use ui_kit::icons::{Icon, icon};
 use ui_kit::multi_chart::{Band, MultiUnitChart};
@@ -238,23 +239,7 @@ fn recorded_extrema(answer: &HistoryAnswer, from: f64, to: f64) -> Bounds {
     bounds
 }
 use crate::period::Span;
-
-/// Half-open history bounds. Date selections follow Zurich civil days, while
-/// rolling presets end immediately after the selected or current second.
-fn history_interval(span: Span, custom: (i64, i64), past: Option<i64>, now: i64) -> (i64, i64) {
-    let Some(days) = span.days() else {
-        return (zurich::midnight(custom.0), zurich::midnight(custom.1 + 1));
-    };
-    let cutoff = past.unwrap_or(now);
-    let end = cutoff + 1;
-    let last = zurich::local_day(cutoff);
-    let start = if past.is_some() && end == zurich::midnight(last + 1) {
-        zurich::midnight(last + 1 - days)
-    } else {
-        end - days * zurich::DAY
-    };
-    (start, end)
-}
+use ui_kit::period::history_interval;
 
 fn key(unit: Unit, id: u32) -> String {
     Series::new(unit, id).key()
@@ -587,174 +572,30 @@ struct ReadingFigure {
 
 type ReadingRow = (ReadingSource, String, String, Option<String>, &'static str);
 type RowsBody = Arc<dyn Fn() -> (Vec<ReadingRow>, &'static str) + Send + Sync>;
-
-fn extrema_view(source: Option<ReadingSource>, ranges: DailyRanges, compact: bool) -> impl IntoView {
-    move || {
-        let source = source.as_ref()?;
-        let (low, high) = source.bounds(ranges)?;
-        let extremes = view! {
-            <div class="temperature-range" data-extrema-for=source.key()>
-                <dl aria-label=t("ui.editor.daily_extrema")>
-                    <div><dt aria-label=compact.then(|| t("overview.maximum"))><span aria-hidden="true">"↑"</span>
-                        {(!compact).then(|| t("overview.maximum"))}</dt><dd>{high}</dd></div>
-                    <div><dt aria-label=compact.then(|| t("overview.minimum"))><span aria-hidden="true">"↓"</span>
-                        {(!compact).then(|| t("overview.minimum"))}</dt><dd>{low}</dd></div>
-                </dl>
-            </div>
-        };
-        Some(if compact {
-            view! { <dd class="metric-extrema">{extremes}</dd> }.into_any()
-        } else {
-            extremes.into_any()
-        })
-    }
-}
-
-
-/// Keep a number and its unit together.
-fn metric_value(value: &str) -> AnyView {
-    if value == t("value.loading") {
-        return view! { <span role="img" aria-label=value.to_owned()>"…"</span> }.into_any();
-    }
-    if !value.trim_start_matches(['+', '-', '−']).starts_with(|c: char| c.is_ascii_digit()) {
-        return value.to_owned().into_any();
-    }
-    let unit_at = value.find(|c: char| c.is_alphabetic() || matches!(c, '°' | '%' | '×'));
-    let reading = match unit_at {
-        Some(at) if at > 0 => view! {
-            <span class="metric-number">{value[..at].trim_end().to_owned()}</span>
-            <span class="metric-unit">" "{value[at..].to_owned()}</span>
-        }.into_any(),
-        _ => view! { <span class="metric-number">{value.to_owned()}</span> }.into_any(),
-    };
-    view! { <span class="metric-quantity">{reading}</span> }.into_any()
-}
-
-fn reading_label(key: Option<String>, name: String) -> AnyView {
-    match key {
-        Some(key) => view! { <EditableLabel value=Signal::derive(move || name.clone()) label_key=key /> }.into_any(),
-        None => abbreviated(&name).into_any(),
-    }
-}
-
-fn reading_note(state: &'static str, note: Option<String>) -> Option<AnyView> {
-    note.map(|message| match state {
-        "warning" | "error" | "unavailable" | "stale" => {
-            let level = if state == "error" { "error" } else { "warning" };
-            view! { <ReadingDiagnostic state=level message=message /> }.into_any()
-        }
-        _ => view! { <small>{abbreviated(&message)}</small> }.into_any(),
-    })
-}
-
-type ValueTableRow = (Option<String>, String, String, Option<String>, &'static str);
 type SumReading = Memo<Option<String>>;
 
-fn value_table(rows: impl Fn() -> Vec<ValueTableRow> + Send + Sync + 'static, sum: Option<SumReading>) -> AnyView {
-    let rows = StoredValue::new(rows);
-    ui_kit::charts::value_card_table(move || {
-        let values = Memo::new(move |_| rows.with_value(|read| read()));
-        view! {
-        <table class="reading-table">
-            <thead><tr><th scope="col">{t("table.label")}</th><th scope="col">{t("table.value")}</th></tr></thead>
-            <tbody><For each=move || values.get() key=|(key, name, ..)| key.as_ref().unwrap_or(name).clone()
-                children=move |(key, name, ..)| {
-                    let id = key.clone().unwrap_or_else(|| name.clone());
-                    let value = move || values.with(|rows| rows.iter().find(|(key, name, ..)| key.as_ref().unwrap_or(name) == &id)
-                        .map(|(_, _, value, note, state)| (metric_value(value), reading_note(state, note.clone()))));
-                    view! { <tr><th scope="row">{reading_label(key, name)}</th><td>{value}</td></tr> }
-                } /></tbody>
-            {move || sum.and_then(|amount| amount.get()).map(|amount| view! {
-                <tfoot><tr><th scope="row">{t("energy.total")}</th><td>{metric_value(&amount)}</td></tr></tfoot>
-            })}
-        </table>
-        }.into_any()
-    })
-}
-
 fn reading_card(kind: &'static str, figure: Option<ReadingFigure>, rows: Option<RowsBody>, ranges: DailyRanges, sum: Option<(SumReading, bool)>, show_feature_label: bool) -> AnyView {
-    let main = figure.map(|ReadingFigure { label, read, source }| (label, Memo::new(move |_| read()), source));
-    let rows = rows.map(|read| Memo::new(move |_| read()));
-    let main_value = main.as_ref().map(|(_, value, _)| *value);
-    let feature = main.as_ref().map(|(name, value, source)| {
-        let value = *value;
-        let key = source.as_ref().and_then(ReadingSource::label_key);
-        let name = name.clone();
-        let source = source.clone();
-        view! {
-            <Show when=move || value.with(|(_, state, _)| *state != "absent")>
-            <div class="reading-feature" data-series=key.clone()>
-                <div class="reading-primary">
-                    <p class="value" aria-label=name.clone()>{move || metric_value(&value.get().0)}</p>
-                    {show_feature_label.then(|| view!{ <span class="feature-caption">{reading_label(key.clone(), name.clone())}</span> })}
-                </div>
-                {extrema_view(source.clone(), ranges, false)}
-                {move || value.with(|(_, state, note)| reading_note(state, note.clone()))}
-            </div>
-            </Show>
-        }
+    let figure = figure.map(|ReadingFigure { label, read, source }| ReadingHeadline {
+        label,
+        series: source.as_ref().and_then(ReadingSource::label_key),
+        read,
+        bounds: source.map(|source| Arc::new(move || source.bounds(ranges)) as _),
+        help: None,
     });
-    let row_view = rows.map(|rows| view! {
-        <dl class="reading-rows" hidden=move || rows.with(|(values, _)| values.is_empty())>
-            <For each=move || rows.with(|(entries, _)| entries.iter().map(|row| row.0.clone()).collect::<Vec<_>>())
-                key=ReadingSource::key children=move |source| {
-                let key = source.key();
-                let row_key = key.clone();
-                let row = Memo::new(move |_| rows.with(|(all, _)| all.iter().find(|r| r.0.key() == row_key)
-                    .map(|r| (r.1.clone(), r.2.clone(), r.3.clone(), r.4)).unwrap_or_default()));
-                let label = Signal::derive(move || row.with(|r| r.0.clone()));
-                view! {
-                    <div class="metric-pair" data-series=key>
-                        <dt>{match source.label_key() {
-                            Some(key) => view! { <EditableLabel value=label label_key=key /> }.into_any(),
-                            None => (move || label.with(|s| abbreviated(s))).into_any(),
-                        }}</dt>
-                        <dd class="metric-value">{move || row.with(|r| metric_value(&r.1))}
-                            {move || row.with(|r| reading_note(r.3, r.2.clone()))}</dd>
-                        {extrema_view(Some(source), ranges, true)}
-                    </div>
-                }
-            } />
-        </dl>
-    });
-    let table = value_table(move || {
-        let mut table = Vec::new();
-        if let Some((label, body, source)) = &main
-            && body.with(|(_, state, _)| *state != "absent") {
-            let (value, state, note) = body.get();
-            table.push((source.as_ref().and_then(ReadingSource::label_key), label.clone(), value, note, state));
-            if let Some((low, high)) = source.as_ref().and_then(|source| source.bounds(ranges)) {
-                table.push((None, t("overview.minimum"), low, None, "ok"));
-                table.push((None, t("overview.maximum"), high, None, "ok"));
-            }
-        }
-        if let Some(rows) = rows {
-            table.extend(rows.get().0.into_iter().map(|(source, label, value, note, state)| (source.label_key(), label, value, note, state)));
-        }
-        table
-    }, sum.map(|(amount, _)| amount));
-    view! {
-        <div class=format!("card reading-card {kind}")
-            data-state=move || {
-                let row_state = rows.map_or("ok", |rows| rows.with(|(_, state)| *state));
-                main_value.map_or(row_state, |value| value.with(|(_, state, _)| if *state == "absent" { row_state } else { *state }))
-            }>
-            {feature}
-            {move || sum.filter(|(_, large)| *large).and_then(|(amount, _)| amount.get()).map(|amount| view! {
-                <div class="reading-feature" data-card-sum="large">
-                    <div class="reading-primary">
-                        <p class="value" aria-label=t("energy.total")>{metric_value(&amount)}</p>
-                        {show_feature_label.then(|| view! { <span class="feature-caption">{t("energy.total")}</span> })}
-                    </div>
-                </div>
-            })}
-            {row_view}
-            {move || sum.filter(|(_, large)| !*large).and_then(|(amount, _)| amount.get()).map(|amount| view! {
-                <dl class="reading-sum" data-card-sum="footer"><dt>{t("energy.total")}</dt><dd>{metric_value(&amount)}</dd></dl>
-            })}
-            {table}
-        </div>
-    }.into_any()
+    let rows = rows.map(|read| Arc::new(move || {
+        let (rows, state) = read();
+        let rows = rows.into_iter().map(|(source, label, value, note, state)| ReadingItem {
+            key: source.key(),
+            label_key: source.label_key(),
+            label,
+            value,
+            note,
+            state,
+            bounds: source.bounds(ranges),
+        }).collect();
+        (rows, state)
+    }) as ReadingRows);
+    ui_kit::reading::reading_card(kind, figure, rows, sum, show_feature_label)
 }
 
 fn measured_figure(label: String, series: Series, read: FigureBody, ranges: DailyRanges, show_feature_label: bool) -> AnyView {
@@ -924,9 +765,9 @@ fn numeric_selection(keys: &[String], report: &ReportReadings, latest: &Latest) 
         };
         if !amount.is_finite() { continue; }
         if index == 0 { values.first = Some((label.clone(), amount)); }
-        *values.sum.get_or_insert(0.0) += amount;
         values.slices.push(PieSlice { id, label, label_key: Some(key.clone()), slot: 1 + index % 11, amount });
     }
+    values.sum = ui_kit::reading::compatible_sum(values.slices.iter().map(|slice| (values.unit.as_str(), Some(slice.amount))));
     Some(values)
 }
 
@@ -2748,13 +2589,9 @@ pub fn Overview() -> impl IntoView {
 
     view! {
         <section class="overview" data-first-live-round=move || (!active() && first_live_round.get()).then_some("") on:pointerdown=hold_summary on:keydown=hold_space>
-            <div class="page-head" node_ref=toolbar>
-                <h1>{move || t("overview.title")}</h1>
-                <div class="board-tools">
-                <button type="button" class="chart-add" data-board-action="add" disabled=move || !matches!(units(), Some(Ok(_)))
-                    aria-label=move || t("ui.board.add_tile") title=move || t("ui.board.add_tile") on:click=move |_| adding.set(true)>{icon(Icon::Plus)}</button>
-                </div>
-                {move || active().then(|| crate::period::period_control(
+            <BoardHeading title=Signal::derive(|| t("overview.title")) adding
+                add_disabled=Signal::derive(move || !matches!(units(), Some(Ok(_)))) anchor=toolbar
+                period=ViewFn::from(move || (move || active().then(|| crate::period::period_control(
                     selected_span,
                     move |span| {
                         let previous = selected_span.get_untracked();
@@ -2805,10 +2642,11 @@ pub fn Overview() -> impl IntoView {
                     },
                     move || selected_span.get() != Span::Range && past.get().is_none(),
                     custom, choose_custom,
-                ))}
-
-                {move || source().map(|label| view! { <p class="source" data-recorder=if active() { "active" } else { "inactive" }>{label}</p> })}
-            </div>
+                ))).into_any())
+                source=ViewFn::from(move || (move || source().map(|label| view! {
+                    <p class="source" data-recorder=if active() { "active" } else { "inactive" }>{label}</p>
+                })).into_any())
+            />
             <Alarm />
             {body}
         </section>

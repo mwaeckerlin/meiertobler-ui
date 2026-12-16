@@ -1,3 +1,11 @@
+- 2026-12-16 **1.0.31**
+    - Use the same dashboard heading, date control, measurement cards, page styling and account navigation as VistaPool.
+    - Start OpenID Connect directly on a missing session and after signing out of the app.
+    - Enlarge the heat waves in the transparent MRW icon.
+    - Check the counter bars across Swiss calendar days in the rolling 24-hour browser test.
+    - Open the status panel by keyboard when verifying the refreshed network operator.
+    - Check EVU lock history across completed status reads on the changes page.
+
 - 2026-12-16 **1.0.30**
     - Give extrema lines their intrinsic height in Chromium and Firefox.
     - Verify that the pointer reaches the plot before inspecting the live chart in the browser test.

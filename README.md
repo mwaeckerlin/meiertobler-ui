@@ -482,7 +482,7 @@ Set `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET_FILE` and `PUBLIC_U
 
 Register `PUBLIC_URL` + `BASE_PATH` + `auth/callback` as the redirect URI, for example `http://swarm-01/meiertobler/auth/callback`. A plain-HTTP issuer is accepted; its [security implications](#security-trade-offs) require a trusted network.
 
-In Authentik, create an OAuth2/OpenID provider with a confidential client, a signing key, and the scopes `openid`, `profile` with the `groups` claim, and `email`. Create an application for that provider and bind the permitted group, for example "Home", to the application. `OIDC_REQUIRED_GROUP` repeats that check in the service. Sign out ends the service session and then opens the provider's `end_session_endpoint`.
+In Authentik, create an OAuth2/OpenID provider with a confidential client, a signing key, and the scopes `openid`, `profile` with the `groups` claim, and `email`. Create an application for that provider and bind the permitted group, for example "Home", to the application. `OIDC_REQUIRED_GROUP` repeats that check in the service. Sign-out ends the application session and starts sign-in again. An active Authentik session opens the dashboard. Otherwise Authentik prompts for sign-in.
 
 ### Monitoring
 

@@ -1383,9 +1383,13 @@ test('F27 a lock that started in the newest quarter hour names its start once th
   const now = Math.floor((Date.now() / 1000 - 600) / 900) * 900 + 300
   await page.clock.setFixedTime(new Date(now * 1000))
   const start = now - 60
+  await loggedIn(page, 'postgres')
+  // The status button is global. Leave the overview before enabling the lock so the
+  // dashboard's history reads and live refreshes are outside this observation.
+  await page.goto(`${base('postgres')}/changes`)
+  await expect(page.getByRole('heading', { level: 1, name: 'Änderungen' })).toBeVisible()
   let stored = false
   const requests = await mockLockHistory(page, (from, to) => lockHistory(from, to, stored ? start : null))
-  await loggedIn(page, 'postgres')
   await fake('values', 'POST', { unit: 'controller', id: 2053, value: true })
   // the first lookup finds no change: the button names the first reading, and the next round looks again
   await expect(lockButton(page)).toHaveText(/^EVU-Sperre bereits gemeldet: /, { timeout: 60_000 })
@@ -1393,10 +1397,16 @@ test('F27 a lock that started in the newest quarter hour names its start once th
   stored = true
   const time = await localClock(page)
   await expect(lockButton(page)).toHaveText(`EVU-Sperre aufgezeichnet: ${time(start)}`, { timeout: 60_000 })
-  // once found, nothing is looked up any more
   const count = requests.length
-  await page.waitForTimeout(10_000)
-  expect(requests.length, 'no lookup after the start was found').toBe(count)
+  let recorderPolls = 0
+  page.on('response', response => {
+    if (response.ok() && new URL(response.url()).pathname === '/api/recorder') recorderPolls += 1
+  })
+  // Each round starts with the recorder response. The fourth response confirms that
+  // three later rounds had time to look up the start again, whatever their cadence.
+  await expect.poll(() => recorderPolls, { timeout: 30_000 }).toBeGreaterThanOrEqual(4)
+  expect(requests.slice(count), 'no history requests after the start was found').toEqual([])
+  await expect(lockButton(page)).toHaveText(`EVU-Sperre aufgezeichnet: ${time(start)}`)
 })
 
 test('F27 averages alone name no exact start of a lock: the button keeps the first reading and nothing is looked up again', async ({ page }) => {

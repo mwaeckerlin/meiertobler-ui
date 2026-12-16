@@ -42,7 +42,7 @@ async function openSignIn (page: Page, start: string, destination = start): Prom
   const handoff = signInRequested(page, start)
   await page.goto(destination, { waitUntil: 'domcontentloaded' })
   await handoff
-  await expect(page.locator('main.login input[autocomplete="current-password"]')).toHaveCount(0)
+  await expect(page.locator('main.login')).toHaveCount(0)
 }
 
 async function signedIn (page: Page, start: string, user: string, destination = start): Promise<void> {
@@ -134,7 +134,8 @@ test('F16 the service refuses a user without the required group', async ({ page 
   page.on('request', request => { if (request.url() === `${groupApp()}auth/login`) requests.push(request.url()) })
   await page.reload()
   await expect(page.locator('[data-reason="oidc_group"]')).toContainText('gehört nicht zur Gruppe')
-  await expect(page.getByRole('link', { name: 'Anmelden' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Erneut versuchen' })).toBeVisible()
+  await expect(page.locator('main.login')).toHaveCount(0)
   expect(requests).toEqual([])
 })
 
@@ -149,10 +150,11 @@ test('F16 a tampered state is refused', async ({ page }) => {
   expect((await page.context().cookies()).find((c) => c.name === 'sid')).toBeUndefined()
   await page.goto(`${app()}?oidc_complete=1`)
   await expect(page.locator('[data-reason="oidc_session"]')).toHaveText('Die Sitzung konnte nicht geöffnet werden.')
-  await expect(page.getByRole('link', { name: 'Anmelden' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Erneut versuchen' })).toBeVisible()
+  await expect(page.locator('main.login')).toHaveCount(0)
 })
 
-test('F16 an expired session shows the login with the reason', async ({ page }) => {
+test('F16 an expired session starts SSO and reopens the requested page', async ({ page }) => {
   test.setTimeout(300_000)
   await signedIn(page, groupApp(), 'home-user')
   await openPage(page, 'System')
@@ -167,9 +169,10 @@ test('F16 an expired session shows the login with the reason', async ({ page }) 
     const answer = await page.request.get(`${groupApp()}api/session`)
     expect([answer.status(), (await answer.json()).code]).toEqual([401, 'session_expired'])
   }).toPass({ intervals: [6000], timeout: 90_000 })
-  await page.goto(groupApp())
-  await expect(page.locator('[data-reason="session_expired"]')).toContainText('Ihre Sitzung ist abgelaufen')
-  await expect(page.getByRole('link', { name: 'Anmelden' })).toBeVisible()
+  const destination = `${groupApp()}system`
+  await openSignIn(page, groupApp(), destination)
+  await expect(page).toHaveURL(destination, { timeout: signIn })
+  await expect(page.locator('[data-field="serialNumber"]')).toHaveText('42424242')
 })
 
 test('F16 F19 F20 F33 the change log names the OIDC user with the subject of the provider, and only OIDC_ADMIN_GROUP may change the settings', async ({ page }) => {
@@ -312,12 +315,18 @@ test('F10 F16 a cached controller reading belongs to its confirmed session, incl
     await expect(outdoor.locator('button[data-reading-diagnostic="error"]')).toBeVisible()
     await expect(outdoor.locator('.reading')).toHaveCount(0)
 
-    // A reload without a session must return to sign-in even when this tab holds cached readings.
+    // A reload without a session must return to sign-in even with cached readings and an old
+    // sign-out marker left by an earlier release.
+    await page.evaluate(address => {
+      sessionStorage.setItem('meiertobler-ui.oidc.signed-out:/meiertobler/', '1')
+      sessionStorage.setItem('meiertobler-ui.oidc.destination:/meiertobler/', address)
+    }, `${app()}controller`)
     await page.context().clearCookies()
     const handoff = signInRequested(page, app())
     await page.reload({ waitUntil: 'domcontentloaded' })
     await handoff
     await expect(page.locator('input[name="uidField"]')).toBeVisible({ timeout: signIn })
+    await expect(page.locator('main.login')).toHaveCount(0)
     await expect(page.locator('tr[data-datapoint]')).toHaveCount(0)
   } finally {
     await fake('status', 'POST', { unit: 'controller', id: 1115 })
@@ -325,27 +334,37 @@ test('F10 F16 a cached controller reading belongs to its confirmed session, incl
   }
 })
 
-test('F16 logout ends the local session and opens the provider logout page', async ({ page }) => {
+test('F16 logout starts SSO and an active provider session returns to the dashboard', async ({ page }) => {
   await signedIn(page, app(), 'home-user')
+  await openPage(page, 'System')
   const endpoint = `${app()}api/logout`
   await page.route(endpoint, route => route.fulfill({ status: 500, json: { code: 'internal' } }))
   await logout(page)
   await expect(page.locator('.account-panel').getByRole('alert')).toContainText('Interner Serverfehler.')
   await expect(page.locator('header.top .account-button')).toHaveText(/^home-user(?: · Profi)?$/)
-  await expect(page).toHaveURL(app())
+  await expect(page).toHaveURL(`${app()}system`)
   const current = await page.request.get(`${app()}api/session`)
   expect(current.status()).toBe(200)
   expect((await current.json()).username).toBe('home-user')
   await page.unroute(endpoint)
+  const handoff = signInRequested(page, app())
   await logout(page)
-  // Authentik passes its end-session address on to its invalidation flow, with the ID token of the session
-  await expect(page).toHaveURL(/\/application\/o\/meiertobler\/end-session\/|\/if\/flow\/default-provider-invalidation-flow\/\?id_token_hint=/, { timeout: signIn })
-  const answer = await page.request.get(`${app()}api/session`)
-  expect(answer.status()).toBe(401)
-  await page.goto(app())
-  await expect(page.getByRole('link', { name: 'Anmelden' })).toBeVisible()
-  await page.reload()
-  await expect(page).toHaveURL(app())
-  await expect(page.getByRole('link', { name: 'Anmelden' })).toBeVisible()
-  await expect(page.locator('main.login input[autocomplete="current-password"]')).toHaveCount(0)
+  await handoff
+  await expect(page).toHaveURL(app(), { timeout: signIn })
+  await expect(page.getByRole('heading', { level: 1, name: 'Übersicht' })).toBeVisible()
+  await expect(page.locator('main.login')).toHaveCount(0)
+  const next = await page.request.get(`${app()}api/session`)
+  expect(next.status()).toBe(200)
+  expect((await next.json()).csrf).not.toBe((await current.json()).csrf)
+})
+
+test('F16 logout without a provider session opens Authentik directly', async ({ page }) => {
+  await signedIn(page, app(), 'home-user')
+  await page.context().clearCookies({ name: /^(?!sid$).+$/ })
+  const handoff = signInRequested(page, app())
+  await logout(page)
+  await handoff
+  await expect(page.locator('input[name="uidField"]')).toBeVisible({ timeout: signIn })
+  await expect(page.locator('main.login')).toHaveCount(0)
+  expect((await page.request.get(`${app()}api/session`)).status()).toBe(401)
 })

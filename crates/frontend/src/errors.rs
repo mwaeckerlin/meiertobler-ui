@@ -59,25 +59,14 @@ pub fn ErrorsPage() -> impl IntoView {
                         })
                         .collect_view();
                     view! {
-                        <div class="scroll">
-                            <table class="problems" data-errors="active">
-                                <colgroup>
-                                    <col class="col-part" />
-                                    <col class="col-datapoint" />
-                                    <col class="col-message" />
-                                    <col class="col-time" />
-                                </colgroup>
-                                <thead>
-                                    <tr>
-                                        <th scope="col">{t("changes.unit")}</th>
-                                        <th scope="col">{t("changes.datapoint")}</th>
-                                        <th scope="col">{t("errors.message")}</th>
-                                        <th scope="col">{t("changes.time")}</th>
-                                    </tr>
-                                </thead>
-                                <tbody>{rows}</tbody>
-                            </table>
-                        </div>
+                        <ui_kit::pages::ScrollTable kind=ui_kit::pages::ListKind::Problems columns=vec![
+                            ("col-part", "changes.unit"),
+                            ("col-datapoint", "changes.datapoint"),
+                            ("col-message", "errors.message"),
+                            ("col-time", "changes.time"),
+                        ]>
+                            {rows}
+                        </ui_kit::pages::ScrollTable>
                     }
                     .into_any()
                 }

@@ -35,6 +35,8 @@ meiertobler-ui copies `crates/ui-kit/ui-kit.css` into its served assets in the `
 
 The stylesheet defines palette values and semantic colour roles for light and dark themes. Component styles use the semantic roles. [DESIGN.md](https://github.com/mwaeckerlin/meiertobler-ui/blob/master/DESIGN.md) defines the visual rules. Use the available page width and the shared `--gutter` token for the horizontal margin.
 
+Device applications share the scrolling shell, dashboard heading, `period::period_control`, `reading::reading_card` and the board. The application supplies its measurements, available dates and labels. Load the stylesheet from the same UI kit revision as the Rust dependency. Device applications supply the translations named in `DEVICE_KEYS` alongside `KEYS`.
+
 ## Setup
 
 Initialize the translation and persistence adapters before mounting the interface:

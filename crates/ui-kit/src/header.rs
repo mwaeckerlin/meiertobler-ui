@@ -49,6 +49,33 @@ pub struct NavLink {
     pub icon: Icon,
 }
 
+/// Whether an application link addresses the route currently shown.
+pub fn current_route(base: &str, pathname: &str, href: &str) -> bool {
+    let base = base.trim_end_matches('/');
+    fn relative<'a>(base: &str, path: &'a str) -> &'a str {
+        let path = path.split(['?', '#']).next().unwrap_or(path);
+        path.strip_prefix(base)
+            .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+            .unwrap_or(path)
+            .trim_end_matches('/')
+    }
+    relative(base, pathname) == relative(base, href)
+}
+
+/// Account destinations shared by device applications.
+pub fn device_account_links(href: impl Fn(&str) -> String, settings: String) -> Vec<NavLink> {
+    let mut links = Vec::new();
+    if level() >= Level::Standard {
+        links.extend([
+            NavLink { label: t("nav.changes"), href: href("changes"), icon: Icon::Changes },
+            NavLink { label: t("nav.errors"), href: href("errors"), icon: Icon::Errors },
+            NavLink { label: t("nav.system"), href: href("system"), icon: Icon::System },
+        ]);
+    }
+    links.push(NavLink { label: t("operating.title"), href: settings, icon: Icon::Settings });
+    links
+}
+
 /// An entry of the navigation: a page, or a group of pages behind one menu.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NavEntry {
@@ -175,6 +202,7 @@ pub fn Header(
     /// The pages reached through the account menu.
     account_links: Signal<Vec<NavLink>>,
     #[prop(optional)] account_notice: Option<ViewFn>,
+    #[prop(optional)] logout_available: Option<Signal<bool>>,
     on_logout: Callback<()>,
     /// Optional page actions immediately before the installation status.
     #[prop(optional)] children: Option<Children>,
@@ -480,9 +508,11 @@ pub fn Header(
                                     </a>
                                 }
                             }).collect_view()}
-                            <button type="button" class="menu-item logout" on:click=move |_| on_logout.run(())>
-                                {menu_item_label(Icon::Logout, move || t("ui.nav.logout"))}
-                            </button>
+                            {move || logout_available.is_none_or(|available| available.get()).then(|| view! {
+                                <button type="button" class="menu-item logout" on:click=move |_| on_logout.run(())>
+                                    {menu_item_label(Icon::Logout, move || t("ui.nav.logout"))}
+                                </button>
+                            })}
                         </div>
                         {account_notice.map(|notice| notice.run())}
                     </div>

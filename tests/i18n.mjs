@@ -27,6 +27,12 @@ for (const key of used) if (!(key in de)) problems.push(`used by the frontend, m
 // the keys of ui-kit (`ui.…`): the kit lists them in KEYS; every key its sources or the pages use
 // is listed there, and every listed key has a text
 const kitSources = rustSources('crates/ui-kit/src')
+const deviceKeys = read('crates/ui-kit/src/lib.rs').split('pub const DEVICE_KEYS')[1].split('];')[0]
+for (const [, key] of deviceKeys.matchAll(/"([a-z_.]+)"/g)) {
+  for (const [code, dictionary] of Object.entries(languages)) {
+    if (!dictionary[key]?.trim()) problems.push(`shared device key without text in ${code}: ${key}`)
+  }
+}
 const kitKeys = new Set([...read('crates/ui-kit/src/lib.rs').split('pub const KEYS')[1].matchAll(/"(ui\.[a-z_.]+)"/g)].map((m) => m[1]))
 if (kitKeys.size < 40) problems.push(`only ${kitKeys.size} keys in ui-kit KEYS`)
 for (const key of kitKeys) if (!(key in de)) problems.push(`ui-kit key without text: ${key}`)

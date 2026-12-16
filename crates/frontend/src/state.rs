@@ -328,9 +328,15 @@ async fn receive(request: Result<gloo_net::http::Request, gloo_net::Error>, star
         VALID.with(|k| k.borrow_mut().clear());
     }
     // only an answer of the session of the page ends it; a late answer of an earlier one does not
-    if SESSION_ENDED.contains(&body.code.as_str()) && is_current(started) {
-        if session().is_some() { set_login_reason(Some(body.code.clone())); }
+    if SESSION_ENDED.contains(&body.code.as_str()) && is_current(started) && session().is_some()
+        && !ui_kit::oidc::logout_pending() {
+        let resume_oidc = status == 401 && auth_mode().as_deref() == Some("oidc")
+            && matches!(body.code.as_str(), "no_session" | "session_expired");
+        set_login_reason((!resume_oidc).then(|| body.code.clone()));
         set_session(None);
+        if resume_oidc && !crate::auth::browser().start() {
+            set_login_reason(Some("oidc_session".into()));
+        }
     }
     Err(Failure::Api { status, body })
 }

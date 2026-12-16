@@ -100,28 +100,9 @@ fn change_datapoint_label(unit: Option<Unit>, datapoint: u32) -> String {
 }
 
 /// A choice of a filter; changing it starts again at the first page.
-fn select(name: &'static str, label: &'static str, value: RwSignal<String>, options: Vec<(String, Signal<String>)>, on_change: impl Fn() + 'static) -> impl IntoView {
-    view! {
-        <label>
-            <span>{t(label)}</span>
-            <select
-                name=name
-                prop:value=move || value.get()
-                on:change=move |ev| {
-                    value.set(event_target_value(&ev));
-                    on_change();
-                }
-            >
-                {options
-                    .into_iter()
-                    .map(|(key, text)| {
-                        let selected = key.clone();
-                        view! { <option value=key selected=move || value.get() == selected>{move || text.get()}</option> }
-                    })
-                    .collect_view()}
-            </select>
-        </label>
-    }
+fn select(name: &'static str, label: &'static str, value: RwSignal<String>, options: Vec<(String, Signal<String>)>, on_change: impl Fn() + Send + Sync + 'static) -> impl IntoView {
+    view! { <ui_kit::pages::FilterSelect name=name label=Signal::derive(move || t(label)) value=value
+        options=options on_change=Callback::new(move |()| on_change()) /> }
 }
 
 #[component]
@@ -240,32 +221,19 @@ pub fn ChangesPage() -> impl IntoView {
             view! {
                 {filter_view(&a)}
                 {empty.then(|| view! { <p class="message info" data-changes="empty">{t("changes.empty")}</p> })}
-                <div class="scroll">
-                    <table class="changes" data-changes="active">
-                        <colgroup>
-                            <col class="col-time" />
-                            <col class="col-part" />
-                            <col class="col-datapoint" />
-                            <col class="col-change" />
-                            <col class="col-user" />
-                        </colgroup>
-                        <thead>
-                            <tr>
-                                <th scope="col">{t("changes.time")}</th>
-                                <th scope="col">{t("changes.unit")}</th>
-                                <th scope="col">{t("changes.datapoint")}</th>
-                                <th scope="col">{t("changes.change")}</th>
-                                <th scope="col">{t("changes.user")}</th>
-                            </tr>
-                        </thead>
-                        <tbody>{rows}</tbody>
-                    </table>
-                </div>
-                <nav class="pages" aria-label=t("changes.title")>
-                    <button type="button" disabled={current == 0} on:click=move |_| filters.page.update(|p| *p = (*p - 1).max(0))>{t("changes.newer")}</button>
-                    <span>{tf("changes.page", &[("page", (current + 1).to_string()), ("pages", pages.to_string()), ("total", a.total.to_string())])}</span>
-                    <button type="button" disabled={current + 1 >= pages} on:click=move |_| filters.page.update(|p| *p += 1)>{t("changes.older")}</button>
-                </nav>
+                <ui_kit::pages::ScrollTable kind=ui_kit::pages::ListKind::Changes columns=vec![
+                    ("col-time", "changes.time"),
+                    ("col-part", "changes.unit"),
+                    ("col-datapoint", "changes.datapoint"),
+                    ("col-change", "changes.change"),
+                    ("col-user", "changes.user"),
+                ]>
+                    {rows}
+                </ui_kit::pages::ScrollTable>
+                <ui_kit::pages::Pagination page=filters.page current=current pages=pages
+                    label=Signal::derive(|| t("changes.title"))
+                    summary=Signal::derive(move || tf("changes.page", &[("page", (current + 1).to_string()), ("pages", pages.to_string()), ("total", a.total.to_string())]))
+                    newer=Signal::derive(|| t("changes.newer")) older=Signal::derive(|| t("changes.older")) />
             }
             .into_any()
         }

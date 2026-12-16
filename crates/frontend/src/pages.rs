@@ -2,7 +2,7 @@
 
 use crate::format::{heat_pump_model, unit_href, unit_name};
 use crate::state::{
-    Failure, SessionInfo, UnitConfig, auth_mode, get, load_units, login_reason, post, set_login_reason, set_session, t, tf,
+    Failure, SessionInfo, UnitConfig, get, load_units, login_reason, post, set_login_reason, set_session, t, tf,
     unit_path, units, url,
 };
 use crate::widgets::{DatapointRow, ErrorBox, read_time};
@@ -13,10 +13,6 @@ use leptos_router::hooks::use_params_map;
 use serde_json::{Value, json};
 use ui_kit::board::{CardTitle, CardTitleLevel};
 
-fn oidc() -> bool {
-    auth_mode().as_deref() == Some("oidc")
-}
-
 /// The reason a login page names: its own text, or the message of the failure behind it.
 fn reason_text(code: &str) -> String {
     let key = format!("reason.{code}");
@@ -25,6 +21,24 @@ fn reason_text(code: &str) -> String {
     } else {
         crate::format::failure_text(&Failure::from(crate::state::ErrorBody { code: code.to_owned(), message: String::new(), params: Value::Null }))
     }
+}
+
+fn reason() -> Signal<Option<(String, String)>> {
+    Signal::derive(|| login_reason().map(|code| {
+        let text = reason_text(&code);
+        (code, text)
+    }))
+}
+
+#[component]
+pub fn OidcStatus() -> impl IntoView {
+    let retry = Callback::new(|()| {
+        set_login_reason(None);
+        if !crate::auth::browser().start() {
+            set_login_reason(Some("oidc_session".into()));
+        }
+    });
+    view! { <ui_kit::pages::OidcStatus pending=Signal::derive(|| t("app.starting")) reason=reason() on_retry=retry /> }
 }
 
 struct LoginHelpLinks;
@@ -69,24 +83,7 @@ pub fn Login() -> impl IntoView {
         });
     };
     view! {
-        <main class="login" id="main">
-            <div class="login-heading">
-                <h1>{move || t("app.title")}</h1>
-                <ui_kit::header::LanguageChoice name="language-login" compact=true />
-            </div>
-            {move || login_reason().map(|code| view! { <p class="message warning" role="alert" data-reason=code.clone()>{reason_text(&code)}</p> })}
-            <Show
-                when=move || !oidc()
-                fallback=move || {
-                    view! {
-                        <p>
-                            // rel="external": the router of the page leaves the click to the browser, which asks the server
-                            <a class="button primary" rel="external" href=url("auth/login")
-                                on:click=move |_| crate::auth::remember_destination()>{move || t("login.oidc")}</a>
-                        </p>
-                    }
-                }
-            >
+        <ui_kit::pages::LoginFrame title=Signal::derive(|| t("app.title")) reason=reason()>
             <div class="login-intro">
                 <ui_kit::help::Help
                     name=Signal::derive(|| t("login.setup_name"))
@@ -123,9 +120,8 @@ pub fn Login() -> impl IntoView {
                     {move || t(if busy.get() { "login.checking" } else { "login.submit" })}
                 </button>
             </form>
-            </Show>
             {move || failure.get().map(|f| view! { <ErrorBox failure=f /> })}
-        </main>
+        </ui_kit::pages::LoginFrame>
     }
 }
 
@@ -306,10 +302,7 @@ pub fn ControllerPage() -> impl IntoView {
 #[component]
 pub fn NotFound() -> impl IntoView {
     view! {
-        <section>
-            <h1>{move || t("notfound.title")}</h1>
-            <p><a href=url("")>{move || t("nav.overview")}</a></p>
-        </section>
+        <ui_kit::pages::NotFound title=Signal::derive(|| t("notfound.title")) label=Signal::derive(|| t("nav.overview")) home=url("") />
     }
 }
 

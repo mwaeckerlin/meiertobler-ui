@@ -17,13 +17,25 @@ pub mod header;
 pub mod help;
 pub mod icons;
 pub mod multi_chart;
+pub mod oidc;
+pub mod pages;
+pub mod period;
 pub mod pie_chart;
 pub mod popover;
+pub mod reading;
 pub mod text;
 pub mod view;
 
 /// The stylesheet of the kit; an application links it before its own (README.md).
 pub const STYLE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui-kit.css"));
+
+/// Existing application keys used by the common device pages and dashboard components.
+pub const DEVICE_KEYS: &[&str] = &[
+    "energy.date", "energy.from", "energy.next", "energy.previous", "energy.span_range", "energy.to",
+    "energy.total", "error.details", "nav.changes", "nav.errors", "nav.system", "operating.title",
+    "overview.maximum", "overview.minimum", "range.day", "range.month", "range.title",
+    "range.today", "range.week", "range.year", "table.label", "table.value", "value.loading",
+];
 
 /// Every key of the kit's texts; each application provides them in each of its languages.
 pub const KEYS: &[&str] = &[
@@ -135,6 +147,8 @@ mod tests {
         ("board_move.rs", include_str!("board_move.rs")),
         ("chart_editor.rs", include_str!("chart_editor.rs")),
         ("multi_chart.rs", include_str!("multi_chart.rs")),
+        ("oidc.rs", include_str!("oidc.rs")),
+        ("pages.rs", include_str!("pages.rs")),
         ("charts.rs", include_str!("charts.rs")),
         ("charts/scatter.rs", include_str!("charts/scatter.rs")),
         ("editors.rs", include_str!("editors.rs")),
@@ -142,8 +156,10 @@ mod tests {
         ("header.rs", include_str!("header.rs")),
         ("help.rs", include_str!("help.rs")),
         ("icons.rs", include_str!("icons.rs")),
+        ("period.rs", include_str!("period.rs")),
         ("pie_chart.rs", include_str!("pie_chart.rs")),
         ("popover.rs", include_str!("popover.rs")),
+        ("reading.rs", include_str!("reading.rs")),
         ("text.rs", include_str!("text.rs")),
         ("view.rs", include_str!("view.rs")),
     ];

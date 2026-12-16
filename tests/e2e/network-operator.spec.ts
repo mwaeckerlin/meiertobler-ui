@@ -15,6 +15,14 @@ test('F35 the selected current tariff supplies sourced guidance in four language
   await useHttpReadings(page)
   await loggedIn(page, 'postgres')
   const root = base('postgres')
+  const openStatusPanel = async () => {
+    const button = page.locator('header.top button.status')
+    await button.press('Enter')
+    await expect(button).toHaveAttribute('aria-expanded', 'true')
+    const panel = page.locator('.popover:not([hidden]) .status-panel')
+    await expect(panel).toBeVisible()
+    return panel
+  }
   const openControllerHelp = async (id: number) => {
     const row = page.locator(`tr[data-datapoint="${id}"]`)
     await expect(row.locator('.reading'), `datapoint ${id} has loaded`).toHaveAttribute('data-state', /^(ok|warning)$/)
@@ -57,8 +65,7 @@ test('F35 the selected current tariff supplies sourced guidance in four language
       await chooseLanguage(page, language)
       const text = dictionary(language)
       const notice = text['operator.selected_tariff'].replace('{utility}', sheet!.utility).replace('{notice}', text[recorder.network_operator.notice])
-      await page.locator('header.top button.status').click()
-      const panel = page.locator('.popover:not([hidden]) .status-panel')
+      const panel = await openStatusPanel()
       await expect(panel).toContainText(notice)
       await expect(panel.locator(`a[href="${overviewSource}"]`)).toHaveText(text['operator.source_overview'])
       await expect(panel.locator('a[href*="Fragen%20und%20Antworten"]')).toHaveText(text['operator.source_faq'])
@@ -105,8 +112,7 @@ test('F35 the selected current tariff supplies sourced guidance in four language
     await expect.poll(() => releasedResponses).toBe(heldResponses)
     expect((await (await blockingSignal).json()).reading.value).toBe(true)
     await expect(page.locator('header.top .status-area button.command').first()).toBeVisible()
-    await page.locator('header.top button.status').click()
-    const panel = page.locator('.popover:not([hidden]) .status-panel')
+    const panel = await openStatusPanel()
     await expect(panel).not.toContainText('Netzbetreiber laut gewähltem Tarif: Stadtwerk Winterthur.')
     await expect(panel.locator(`a[href="${overviewSource}"]`)).toHaveCount(0)
     await expect(page.locator('header.top .status-area button.command').first()).toBeVisible()

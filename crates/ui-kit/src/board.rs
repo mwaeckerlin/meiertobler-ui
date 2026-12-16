@@ -35,6 +35,31 @@ pub fn CardTitle(#[prop(optional)] level: CardTitleLevel, #[prop(optional)] id: 
     }
 }
 
+/// The dashboard heading, with its add action, history controls and optional source label.
+#[component]
+pub fn BoardHeading(
+    title: Signal<String>,
+    adding: RwSignal<bool>,
+    #[prop(optional)] add_disabled: Option<Signal<bool>>,
+    #[prop(default = NodeRef::new())] anchor: NodeRef<leptos::html::Div>,
+    period: ViewFn,
+    #[prop(optional)] source: Option<ViewFn>,
+) -> impl IntoView {
+    view! {
+        <div class="page-head" node_ref=anchor>
+            <h1>{move || title.get()}</h1>
+            <div class="board-tools">
+                <button type="button" class="chart-add" data-board-action="add"
+                    disabled=move || add_disabled.is_some_and(|disabled| disabled.get())
+                    aria-label=move || t("ui.board.add_tile") title=move || t("ui.board.add_tile")
+                    on:click=move |_| adding.set(true)>{icon(Icon::Plus)}</button>
+            </div>
+            {period.run()}
+            {source.map(|source| source.run())}
+        </div>
+    }
+}
+
 /// Dashboard cards and standalone charts share the same heading and title element.
 #[component]
 pub(crate) fn CardHeading(

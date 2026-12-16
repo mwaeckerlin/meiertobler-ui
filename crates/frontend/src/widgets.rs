@@ -57,59 +57,15 @@ pub fn ErrorBox(failure: Failure, #[prop(optional)] write_failure: bool) -> impl
         if shared && offline_target().is_some() {
             return view! { <span class="unavailable" data-state="unavailable">{t("value.no_reading")}</span> }.into_any();
         }
+        let failure = failure.clone();
         view! {
-            <div class="message error" role="alert">
-                <p>{failure_text(&failure)}</p>
-                {(!detail.is_empty()).then(|| view! { <details>
-                    <summary>{move || t("error.details")}</summary>
-                    <p class="detail">{detail.clone()}</p>
-                </details> })}
-            </div>
+            <ui_kit::pages::ErrorMessage text=Signal::derive(move || failure_text(&failure))
+                detail_label=Signal::derive(|| t("error.details")) detail=detail.clone() />
         }.into_any()
     }
 }
 
-#[component]
-pub fn ReadingDiagnostic(state: &'static str, message: String, #[prop(optional)] detail: String) -> impl IntoView {
-    let anchor = NodeRef::<leptos::html::Button>::new();
-    let open = RwSignal::new(false);
-    let pinned = RwSignal::new(false);
-    let hovering = RwSignal::new(false);
-    let dismissing = RwSignal::new(false);
-    let dismiss = Callback::new(move |()| {
-        dismissing.set(true);
-        open.set(false);
-        pinned.set(false);
-        request_animation_frame(move || { let _ = dismissing.try_set(false); });
-    });
-    let label = Signal::derive(|| t("error.details"));
-    view! {
-        <span class="reading-diagnostic"
-            on:pointerenter=move |_| { hovering.set(true); open.set(true); }
-            on:pointerleave=move |_| {
-                hovering.set(false);
-                set_timeout(move || {
-                    if hovering.try_get_untracked() == Some(false) && pinned.try_get_untracked() == Some(false) {
-                        let focused = anchor.try_get_untracked().flatten().is_some_and(|marker| marker.matches(":focus-visible").unwrap_or(false));
-                        if !focused { let _ = open.try_set(false); }
-                    }
-                }, std::time::Duration::from_millis(180));
-            }>
-            <button type="button" class="reading-diagnostic-marker" data-state=state data-reading-diagnostic=state
-                node_ref=anchor aria-label=move || label.get() aria-expanded=move || open.get().to_string()
-                on:focus=move |_| { if !dismissing.get_untracked() { open.set(true); } }
-                on:blur=move |_| { if !hovering.get_untracked() && !pinned.get_untracked() { open.set(false); } }
-                on:click=move |_| {
-                    if pinned.get_untracked() { dismiss.run(()); }
-                    else { pinned.set(true); open.set(true); }
-                } />
-            <Popover anchor=anchor open=open.into() on_dismiss=dismiss label=label closable=Signal::derive(|| true) top_layer=true>
-                <p>{message}</p>
-                {(!detail.is_empty()).then(|| view! { <p class="detail">{detail}</p> })}
-            </Popover>
-        </span>
-    }
-}
+pub use ui_kit::reading::ReadingDiagnostic;
 
 pub fn refusal_text(refusal: &Refusal) -> String {
     match refusal {
