@@ -87,7 +87,7 @@ test('F35 the selected current tariff supplies sourced guidance in four language
     let releasedResponses = 0
     const gate = new Promise<void>((resolve) => { releaseOld = resolve })
     page.on('request', (request) => { if (request.url() === `${root}/api/settings` && request.method() === 'POST') saving = true })
-    await page.route(`${root}/api/recorder`, async (route) => {
+    await page.route(url => url.pathname === '/api/recorder', async (route) => {
       const hold = !saving
       const response = await route.fetch()
       if (hold) {
@@ -107,7 +107,7 @@ test('F35 the selected current tariff supplies sourced guidance in four language
     const refreshed = page.waitForRequest((request) => saving && request.url() === `${root}/api/recorder` && request.method() === 'GET').then(async (request) => await request.response())
     await waitForSettingsSave(page)
     expect((await (await refreshed)!.json()).network_operator).toBeNull()
-    const blockingSignal = page.waitForResponse(`${root}/api/units/controller/datapoints/2053`)
+    const blockingSignal = page.waitForResponse(response => new URL(response.url()).pathname === '/api/units/controller/datapoints/2053')
     releaseOld()
     await expect.poll(() => releasedResponses).toBe(heldResponses)
     expect((await (await blockingSignal).json()).reading.value).toBe(true)

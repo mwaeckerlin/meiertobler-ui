@@ -164,7 +164,7 @@ fn DeviceStatus(config: Option<UnitConfig>, failure: Option<Failure>, #[prop(opt
 #[component]
 pub fn UnitView(unit: Unit) -> impl IntoView {
     let catalogue = Catalogue::embedded();
-    let refresh = crate::page_refresh();
+    let refresh = RwSignal::new(0u32);
     let config = RwSignal::new(None::<Result<UnitConfig, Failure>>);
     // a link of a help text leads here with `#dp-<id>`: that row comes into view, marked
     let hash = leptos_router::hooks::use_location().hash;
@@ -446,7 +446,7 @@ fn OperatingNotice() -> impl IntoView {
 
 #[component]
 pub fn SystemPage() -> impl IntoView {
-    let refresh = crate::page_refresh();
+    load_units(true);
     let recorded = RwSignal::new(std::collections::BTreeMap::<String, i64>::new());
     let inventory_error = RwSignal::new(None::<Failure>);
     let inventory_request = RwSignal::new(0u32);
@@ -454,7 +454,7 @@ pub fn SystemPage() -> impl IntoView {
         let request = inventory_request.get_untracked().wrapping_add(1);
         inventory_request.set(request);
         spawn_local(async move {
-            let result = crate::status::read_inactive_datapoints().await;
+            let result = get::<std::collections::BTreeMap<String, i64>>("/api/units/inactive?renew=false").await;
             if inventory_request.try_get_untracked() != Some(request) { return }
             match result {
                 Ok(snapshot) => { recorded.set(snapshot); inventory_error.set(None); }
@@ -462,21 +462,16 @@ pub fn SystemPage() -> impl IntoView {
             }
         });
     };
-    load_inactive();
+    let updates = crate::live::updates();
+    let recorder = ui_kit::live::watch(move || {
+        updates.track();
+        let _ = crate::state::offline_target();
+    }, |initial| get::<RecorderInfo>(if initial { "/api/recorder" } else { "/api/recorder?renew=false" }));
     on_connection_restored(load_inactive);
     Effect::new(move |_| {
-        if refresh.get() != 0 {
-            load_units(true);
-            load_inactive();
-        }
+        updates.track();
+        load_inactive();
     });
-    let recorder = RwSignal::new(None::<Result<RecorderInfo, Failure>>);
-    let load = move || spawn_local(async move {
-        let result = get::<RecorderInfo>("/api/recorder").await;
-        let _ = recorder.try_set(Some(result));
-    });
-    load();
-    on_connection_restored(load);
     let catalogue = Catalogue::embedded();
     let probes = Memo::new(move |_| units().and_then(Result::ok).map(|discovery| discovery.enabled()));
     let probe_round = RwSignal::new(0u32);

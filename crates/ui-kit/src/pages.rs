@@ -4,6 +4,21 @@ use crate::{header::LanguageChoice, text::t};
 use leptos::prelude::*;
 
 #[component]
+pub fn ProblemsPage(children: Children) -> impl IntoView {
+    view! {
+        <section class="errors-page">
+            <h1>{move || crate::text::t("nav.errors")}</h1>
+            {children()}
+        </section>
+    }
+}
+
+#[component]
+pub fn EmptyErrors() -> impl IntoView {
+    view! { <p data-errors="empty" role="status">{move || crate::text::t("errors.empty")}</p> }
+}
+
+#[component]
 pub fn LoginFrame(
     title: Signal<String>,
     reason: Signal<Option<(String, String)>>,

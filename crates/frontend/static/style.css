@@ -172,15 +172,10 @@ table.changes .sign-in { display: block; color: var(--text-quiet); font-size: va
 .circuit-preferences legend { max-inline-size: 100%; padding: 0; margin-block-end: var(--short); font-weight: 600; }
 .circuit-preferences label { display: grid; gap: var(--close); color: var(--text-quiet); font-size: var(--size-small); }
 .circuit-preferences :is(input, select) { box-sizing: border-box; inline-size: min(100%, 24rem); }
-.service-settings { display: grid; gap: var(--long); }
-.operating-field[data-changed="true"] { border-inline-start-color: var(--state-warning); }
 :is(.recorder-login, .recorder-login-status) { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--short) var(--gap); }
 .recorder-login > h2, .recorder-login-status p { margin: 0; }
 .recorder-login > .message { flex-basis: 100%; }
 .energy-settings-group > h2 + p { max-inline-size: 70ch; color: var(--text-quiet); }
-form.settings-form > fieldset.settings-draft { display: grid; gap: var(--long); min-inline-size: 0; margin: 0; padding: 0; border: 0; }
-form.settings-form .form-state { margin-block: var(--short); color: var(--text-quiet); font-size: var(--size-small); }
-form.settings-form .form-state:empty { display: none; }
 .device-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--short) var(--long); margin-block-end: var(--gap); }
 .device-identity { min-inline-size: 0; }
 .device-name { position: relative; display: flex; align-items: flex-start; gap: var(--close); }

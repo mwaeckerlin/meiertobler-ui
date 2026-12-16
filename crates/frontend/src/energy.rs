@@ -681,11 +681,7 @@ pub fn EnergyPage() -> impl IntoView {
     let span = RwSignal::new(Span::Month);
     let anchor = RwSignal::new(today);
     let until = RwSignal::new(DayEnd::Today(now()));
-    let refresh = crate::page_refresh();
-    let refreshed_at = Memo::new(move |_| {
-        refresh.track();
-        now()
-    });
+    let opened_at = now();
     let latest_at = Memo::new(move |_| {
         let browser_now = now();
         crate::live::round().filter(|at| *at <= browser_now)
@@ -709,7 +705,7 @@ pub fn EnergyPage() -> impl IntoView {
         let window = until.get();
         let (mut path, follows_live) = match (selected, window) {
             (Span::Day, DayEnd::Today(_)) => {
-                let at = latest_at.get_untracked().unwrap_or_default().max(refreshed_at.get());
+                let at = latest_at.get_untracked().unwrap_or_default().max(opened_at);
                 let end = window.timestamp(at).expect("a rolling day has an end");
                 (format!("/api/energy/report?until={end}"), true)
             }
@@ -745,7 +741,6 @@ pub fn EnergyPage() -> impl IntoView {
         });
     };
     Effect::new(move |_| {
-        refresh.track();
         // The fresh discovery also updates the server's circuit classification.
         crate::state::track_units();
         let (path, follows_live) = report_path();
@@ -766,7 +761,7 @@ pub fn EnergyPage() -> impl IntoView {
     // to the calendar day after the day they end on
     let step_day = move |by: i64| {
         let window = until.get_untracked();
-        let at = latest_at.get_untracked().unwrap_or_default().max(refreshed_at.get_untracked());
+        let at = latest_at.get_untracked().unwrap_or_default().max(opened_at);
         let Some(end) = window.timestamp(at) else {
             return choose_day(anchor.get_untracked() + by);
         };
@@ -796,7 +791,7 @@ pub fn EnergyPage() -> impl IntoView {
         }
         choose_day(today);
     };
-    let end_day = move || match (span.get(), until.get().timestamp(latest_at.get().unwrap_or_default().max(refreshed_at.get()))) {
+    let end_day = move || match (span.get(), until.get().timestamp(latest_at.get().unwrap_or_default().max(opened_at))) {
         (Span::Day, Some(end)) => zurich::local_day(end),
         (period, _) => bounds(period, anchor.get(), range.get()).1,
     };

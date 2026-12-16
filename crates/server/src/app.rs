@@ -485,6 +485,17 @@ pub(crate) fn session_activity(state: &AppState, headers: &HeaderMap, activity: 
     Ok(active)
 }
 
+#[derive(Deserialize)]
+struct ReadQuery {
+    renew: Option<bool>,
+}
+
+impl ReadQuery {
+    fn authorize(&self, state: &AppState, headers: &HeaderMap) -> Result<Active, ApiError> {
+        session_activity(state, headers, |_| self.renew != Some(false))
+    }
+}
+
 fn check_installation(state: &AppState, active: &Active) -> Result<(), ApiError> {
     if state.device.serial().is_some_and(|serial| serial != active.serial) {
         state.sessions.remove(&active.id);
@@ -502,9 +513,7 @@ pub(crate) fn session_with_csrf(state: &AppState, headers: &HeaderMap) -> Result
     Ok(active)
 }
 
-pub(crate) fn constant_time_equal(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
+pub(crate) use live_server::constant_time_equal;
 
 /// A device error inside a session; a 401 ends the session, because its login no longer works.
 pub(crate) fn in_session(state: &AppState, active: &Active, error: DeviceError) -> ApiError {
@@ -749,9 +758,9 @@ struct DatapointAnswer {
     raw: Value,
 }
 
-async fn read_datapoint(state: Shared, headers: HeaderMap, unit: Unit, id: u32) -> Result<DeviceReply<DatapointAnswer>, ApiError> {
+async fn read_datapoint(state: Shared, headers: HeaderMap, query: ReadQuery, unit: Unit, id: u32) -> Result<DeviceReply<DatapointAnswer>, ApiError> {
     let dp = Catalogue::embedded().find(unit, id).ok_or_else(|| ApiError::unknown_datapoint(&unit.key(), id))?;
-    let active = session(&state, &headers)?;
+    let active = query.authorize(&state, &headers)?;
     let observation = match state.device.read(&active.credentials, &unit.datapoint_path(active.serial, id), true).await {
         Ok(observation) => observation,
         Err(e) => {
@@ -767,8 +776,8 @@ async fn read_datapoint(state: Shared, headers: HeaderMap, unit: Unit, id: u32) 
 }
 
 /// The inactive datapoints known from the recording round and subsequent interactive reads.
-async fn inactive_datapoints(State(state): State<Shared>, headers: HeaderMap) -> Result<Json<BTreeMap<String, i64>>, ApiError> {
-    session(&state, &headers)?;
+async fn inactive_datapoints(State(state): State<Shared>, headers: HeaderMap, Query(query): Query<ReadQuery>) -> Result<Json<BTreeMap<String, i64>>, ApiError> {
+    query.authorize(&state, &headers)?;
     use crate::metrics::{DeviceView, Observation};
     let snapshot = state.monitor.snapshot();
     let mut inactive = BTreeMap::new();
@@ -795,8 +804,8 @@ async fn inactive_datapoints(State(state): State<Shared>, headers: HeaderMap) ->
 }
 
 /// The datapoints the device did not answer at their last read, with the reason.
-async fn problems(State(state): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
-    session(&state, &headers)?;
+async fn problems(State(state): State<Shared>, headers: HeaderMap, Query(query): Query<ReadQuery>) -> Result<Json<Value>, ApiError> {
+    query.authorize(&state, &headers)?;
     let list: Vec<Value> = state.problems.lock().expect("problems lock").values().cloned().collect();
     Ok(Json(json!({ "problems": list })))
 }
@@ -899,16 +908,17 @@ async fn write_datapoint(state: Shared, headers: HeaderMap, unit: Unit, id: u32,
     }))
 }
 
-async fn controller_read(State(state): State<Shared>, Path(id): Path<u32>, headers: HeaderMap) -> Result<DeviceReply<DatapointAnswer>, ApiError> {
-    read_datapoint(state, headers, Unit::Controller, id).await
+async fn controller_read(State(state): State<Shared>, Path(id): Path<u32>, headers: HeaderMap, Query(query): Query<ReadQuery>) -> Result<DeviceReply<DatapointAnswer>, ApiError> {
+    read_datapoint(state, headers, query, Unit::Controller, id).await
 }
 
 async fn unit_read(
     State(state): State<Shared>,
     Path((subsystem, instance, id)): Path<(u32, u32, u32)>,
     headers: HeaderMap,
+    Query(query): Query<ReadQuery>,
 ) -> Result<DeviceReply<DatapointAnswer>, ApiError> {
-    read_datapoint(state, headers, Unit::sub(subsystem, instance), id).await
+    read_datapoint(state, headers, query, Unit::sub(subsystem, instance), id).await
 }
 
 async fn controller_write(
@@ -929,8 +939,8 @@ async fn unit_write(
     write_datapoint(state, headers, Unit::sub(subsystem, instance), id, body).await
 }
 
-async fn recorder(State(state): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
-    session(&state, &headers)?;
+async fn recorder(State(state): State<Shared>, headers: HeaderMap, Query(query): Query<ReadQuery>) -> Result<Json<Value>, ApiError> {
+    query.authorize(&state, &headers)?;
     let status = state.recorder_status.lock().expect("status lock").clone();
     let s = state.operating();
     let network_operator = state.store.as_ref().and_then(|store| {
@@ -972,10 +982,11 @@ struct HistoryQuery {
     #[serde(default)]
     whole_intervals: bool,
     state_cursor: Option<i64>,
+    renew: Option<bool>,
 }
 
 async fn history(State(state): State<Shared>, headers: HeaderMap, Query(query): Query<HistoryQuery>) -> Result<Json<Value>, ApiError> {
-    session(&state, &headers)?;
+    ReadQuery { renew: query.renew }.authorize(&state, &headers)?;
     let now = unix_now();
     if query.from > query.to || query.from < 0 || query.to > now.saturating_add(86400) {
         return Err(ApiError::bad_request("from and to must be seconds since 1970, from not after to, to not after tomorrow"));
@@ -1221,7 +1232,7 @@ async fn asset(State(state): State<Shared>, uri: axum::http::Uri) -> Response {
 async fn security_headers(State(state): State<Shared>, request: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let api = request.uri().path().contains("/api/");
     let sockets = if api { String::new() } else {
-        crate::live::socket_sources(request.uri(), request.headers(), state.settings.public_url.as_deref(), &state.settings.base_path)
+        live_server::socket_sources(request.uri(), request.headers(), state.settings.public_url.as_deref(), &state.settings.base_path)
     };
     let mut response = next.run(request).await;
     let headers = response.headers_mut();

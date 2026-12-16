@@ -57,22 +57,21 @@ test('login help explains local SmartGuard access', async ({ page }) => {
     .toHaveAttribute('href', 'https://vimeo.com/1196581175/b0731c6dd2?fe=ec&fl=ip')
 })
 
-test('rereading System configuration refreshes the inactive datapoints from the recorder', async ({ page }) => {
-  await loggedIn(page, 'live')
+test('F4 F8 System updates its inactive datapoints after a recorder round', async ({ page }) => {
+  await loggedIn(page, 'postgres')
   let missing = false
-  await page.route('**/api/units/inactive', route => route.fulfill({
+  const inactive = /\/api\/units\/inactive(?:\?|$)/
+  await page.route(inactive, route => route.fulfill({
     json: missing ? { '1/1/5072': Math.ceil(Date.now() / 1000) } : {}
   }))
-  await page.goto(base('live') + '/system')
-  const reload = page.locator('header.top').getByRole('button', { name: 'Konfiguration neu lesen' })
+  const first = page.waitForResponse(response => inactive.test(response.url()) && response.ok())
+  await openPage(page, 'System')
+  await first
   const point = page.locator('table.inactive-datapoints tr[data-unit="1/1"][data-datapoint="5072"]')
-  await expect(reload).toBeEnabled()
-  await expect(reload.locator('svg')).toBeVisible()
-  await expect(page.locator('.system').getByRole('button', { name: 'Konfiguration neu lesen' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Konfiguration neu lesen' })).toHaveCount(0)
   await expect(point).toHaveCount(0)
   missing = true
-  await reload.click()
-  await expect(point.locator('[data-edit-label="1/1/5072"]')).toBeVisible()
+  await expect(point.locator('[data-edit-label="1/1/5072"]')).toBeVisible({ timeout: 60_000 })
   await expect(point.getByText('5072', { exact: true })).toBeVisible()
   await expect(point.getByRole('link')).toHaveCount(0)
 })

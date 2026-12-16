@@ -1,3 +1,6 @@
+- 2026-12-16 **1.0.34**
+    - Share WebSockets, settings and error views with VistaPool. Keep menu icons visible and refresh pages automatically.
+
 - 2026-12-16 **1.0.33**
     - Use more of the transparent MRW icon for the heating symbol.
 

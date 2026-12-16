@@ -16,8 +16,10 @@ pub mod format;
 pub mod header;
 pub mod help;
 pub mod icons;
+pub mod live;
 pub mod multi_chart;
 pub mod oidc;
+pub mod operating;
 pub mod pages;
 pub mod period;
 pub mod pie_chart;
@@ -148,6 +150,7 @@ mod tests {
         ("chart_editor.rs", include_str!("chart_editor.rs")),
         ("multi_chart.rs", include_str!("multi_chart.rs")),
         ("oidc.rs", include_str!("oidc.rs")),
+        ("operating.rs", include_str!("operating.rs")),
         ("pages.rs", include_str!("pages.rs")),
         ("charts.rs", include_str!("charts.rs")),
         ("charts/scatter.rs", include_str!("charts/scatter.rs")),
@@ -156,6 +159,7 @@ mod tests {
         ("header.rs", include_str!("header.rs")),
         ("help.rs", include_str!("help.rs")),
         ("icons.rs", include_str!("icons.rs")),
+        ("live.rs", include_str!("live.rs")),
         ("period.rs", include_str!("period.rs")),
         ("pie_chart.rs", include_str!("pie_chart.rs")),
         ("popover.rs", include_str!("popover.rs")),

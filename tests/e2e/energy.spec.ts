@@ -537,9 +537,7 @@ test('F23 F24 the energy view shows energy and costs per consumer, and a period 
   await fake('values', 'POST', { unit: '1/2', id: 5003, value: 0 })
   await energyPage(page)
   const circuit = page.locator('table.energy-costs tr[data-consumer="circuit_1_1"]')
-  // the recorder samples every 3s in the test stack; only time brings the next sample
   await expect(async () => {
-    await page.locator('header .status-area').getByRole('button', { name: 'Alle Werte neu lesen' }).click()
     expect(await amount(page, 'circuit_1_1', 'kwh')).toBeGreaterThan(0)
   }).toPass({ timeout: 90_000 })
   await expect(circuit.locator('th')).toHaveText('50 FBH Haus')
@@ -568,10 +566,8 @@ test('F23 F24 the energy view shows energy and costs per consumer, and a period 
   // A range without recordings draws no measured bars.
   await page.getByRole('button', { name: 'Eigener Zeitraum' }).click()
   await page.getByLabel('Von', { exact: true }).fill('2025-01-01')
-  await page.getByLabel('Bis', { exact: true }).fill('2025-01-31')
+  await reportOf(page, 'from=2025-01-01&to=2025-01-31', () => page.getByLabel('Bis', { exact: true }).fill('2025-01-31'))
   const resetDate = page.locator('.period-control .period-date')
-  await expect(resetDate).toHaveText('31.01.2025')
-  await reportOf(page, 'from=2025-01-01&to=2025-01-31', () => page.locator('header .status-area').getByRole('button', { name: 'Alle Werte neu lesen' }).click())
   await expect(resetDate).toHaveText('31.01.2025')
   await expect(page.locator('section.energy-page .grid > .chart-frame:last-child figure rect[data-value]:not([data-projected])')).toHaveCount(0)
   // A future year draws dashed forecast bars.

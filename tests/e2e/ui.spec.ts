@@ -488,8 +488,7 @@ test('F3 a boolean on an integer datapoint reads Ja or Nein, in the language of 
   await expect(row.locator('.reading')).toHaveText('Yes')
   await chooseLanguage(page, 'de')
   await fake('values', 'POST', { unit: '1007/1', id: 1114, value: false })
-  await page.getByRole('button', { name: 'Alle Werte neu lesen' }).click()
-  await expect(row.locator('.reading')).toHaveText('Nein')
+  await expect(row.locator('.reading')).toHaveText('Nein', { timeout: 60_000 })
   await expect(row.locator('.note')).toHaveCount(0)
   // the datapoint with options keeps its option label, also without a note
   await page.goto(`${base('live')}/controller`)

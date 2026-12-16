@@ -4,7 +4,7 @@
 
 use crate::format::{age_text, date_time, datapoint_label, failure_text, is_refused, now_seconds, number, option_label, time_of_day, unit_name};
 use crate::operating::RecorderLogin;
-use crate::state::{Discovery, Failure, connection, generation, get, is_current, last_known, read, read_failure, session, t, tf, units, unsupported, url};
+use crate::state::{Discovery, Failure, connection, generation, get, is_current, last_known, read_failure, refresh_reading, session, t, tf, units, unsupported, url};
 use catalogue::graphs::{self, Series};
 use catalogue::{Catalogue, Reading, Unit, UnitKind};
 use leptos::prelude::*;
@@ -93,8 +93,12 @@ fn status_series(discovery: &Discovery) -> Vec<Series> {
 }
 
 /// The interval of the reads of the status: the recorder's, else a minute.
-fn interval() -> f64 {
+pub(crate) fn interval() -> f64 {
     RECORDER.with(|r| r.with_untracked(|r| r.as_ref().and_then(|r| r.as_ref().ok()).map(|r| r.interval_seconds.max(1.0)))).unwrap_or(DEFAULT_INTERVAL)
+}
+
+pub(crate) fn round_number() -> u64 {
+    TICK.with(|tick| tick.get())
 }
 
 pub(crate) fn network_operator() -> Option<catalogue::network_operator::OperatorContext> {
@@ -107,9 +111,13 @@ pub(crate) fn operator_notice() -> Option<String> {
 
 /// Refreshes metadata once after a saved tariff change, without starting another polling loop.
 pub(crate) async fn refresh() {
+    refresh_recorder("/api/recorder").await;
+}
+
+async fn refresh_recorder(path: &str) {
     let started = generation();
     let request = RECORDER_REQUEST.with(|serial| { let next = serial.get().wrapping_add(1); serial.set(next); next });
-    let info = get::<RecorderInfo>("/api/recorder").await;
+    let info = get::<RecorderInfo>(path).await;
     if is_current(started) && session().is_some() && RECORDER_REQUEST.with(|serial| serial.get() == request) {
         RECORDER.with(|recorder| recorder.set(Some(info)));
     }
@@ -126,7 +134,7 @@ const BUCKET: i64 = 900;
 /// lock (a single reading below 0.5, or an average whose lowest value is below 0.5), and whether
 /// the service answered single readings.
 async fn lock_points(key: &str, from: i64, to: i64) -> Option<(bool, Vec<(f64, bool)>)> {
-    let answer = get::<HistoryAnswer>(&format!("/api/history?series={key}&from={from}&to={to}")).await.ok()?;
+    let answer = get::<HistoryAnswer>(&format!("/api/history?series={key}&from={from}&to={to}&renew=false")).await.ok()?;
     let raw = answer.resolution.as_deref() == Some("raw");
     Some((raw, answer.series.get(key)?.iter().filter_map(|p| p.v.map(|v| (p.t, p.min.unwrap_or(v) < 0.5))).collect()))
 }
@@ -176,7 +184,7 @@ pub fn start() {
             if !live() {
                 return;
             }
-            refresh().await;
+            refresh_recorder("/api/recorder?renew=false").await;
             if !live() {
                 return;
             }
@@ -187,8 +195,9 @@ pub fn start() {
                         continue;
                     }
                     let recent = last_known(s.unit, s.id).is_some_and(|(_, at)| now_seconds() - at < fresh);
-                    if !recent && live() {
-                        let _ = read(s.unit, s.id).await;
+                    let streamed = crate::live::is_fresh(fresh) && crate::live::supplies(s.unit, s.id);
+                    if !recent && !streamed && live() {
+                        let _ = refresh_reading(s.unit, s.id).await;
                     }
                 }
             }
@@ -354,7 +363,7 @@ pub fn active_faults() -> Vec<String> {
 
 /// The status of the header.
 pub fn status() -> Status {
-    TICK.with(|t| t.track());
+    let _ = round_number();
     let offline = crate::state::offline_target().map(|target| match target {
         crate::state::OfflineTarget::Device => ("warning", "status.device_offline", "status.device_cache"),
         crate::state::OfflineTarget::Backend => ("error", "status.backend_offline", "status.browser_cache"),

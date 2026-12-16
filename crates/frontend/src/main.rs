@@ -39,25 +39,8 @@ struct AuthAnswer {
     mode: String,
 }
 
-/// Connects the header refresh control to the page currently on screen.
-#[derive(Clone, Copy)]
-struct ActivePageRefresh(RwSignal<Option<RwSignal<u32>>>);
-
-fn page_refresh() -> RwSignal<u32> {
-    let refresh = RwSignal::new(0);
-    let active = expect_context::<ActivePageRefresh>().0;
-    active.set(Some(refresh));
-    on_cleanup(move || {
-        if active.try_get_untracked() == Some(Some(refresh)) {
-            let _ = active.try_set(None);
-        }
-    });
-    refresh
-}
-
 #[component]
 fn Navigation() -> impl IntoView {
-    let active_refresh = expect_context::<ActivePageRefresh>().0;
     let logout_failure = RwSignal::new(None::<Failure>);
     let logout = move |_: ()| {
         let Some(pending) = ui_kit::oidc::PendingLogout::begin() else { return };
@@ -95,8 +78,6 @@ fn Navigation() -> impl IntoView {
     });
     // a link is the current page when its path, below the base path, is the path of the address
     let is_current = Callback::new(move |href: String| current_route(&base(), &pathname.get(), &href));
-    let system_page = move || is_current.run(url("system"));
-    let refresh_label = move || t(if system_page() { "system.units_reload" } else { "unit.refresh" });
     let page = |key: &str, path: &str, icon| NavLink { label: t(key), href: url(path), icon };
     let nav = Signal::derive(move || {
         let link = |key, path, symbol| NavEntry::Link(page(key, path, symbol));
@@ -140,21 +121,12 @@ fn Navigation() -> impl IntoView {
                 (move || logout_failure.get().map(|failure| view! { <widgets::ErrorBox failure=failure write_failure=true /> })).into_any()
             })
             on_logout=Callback::new(logout)
-        >
-            {move || active_refresh.get().map(|refresh| view! {
-                <button type="button" class="refresh-unit" aria-label=refresh_label title=refresh_label
-                    disabled=move || system_page() && state::units_loading()
-                    on:click=move |_| refresh.update(|n| *n += 1)>
-                    {ui_kit::icons::icon(Icon::Refresh)}
-                </button>
-            })}
-        </Header>
+        />
     }
 }
 
 #[component]
 fn App() -> impl IntoView {
-    provide_context(ActivePageRefresh(RwSignal::new(None)));
     provide_context(ui_kit::board::LabelEdits(Callback::new(labels::save)));
     provide_context(ui_kit::board::LabelDrafts(Callback::new(labels::draft)));
     let checked = RwSignal::new(false);

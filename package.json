@@ -1,6 +1,6 @@
 {
   "name": "@mwaeckerlin/meiertobler-ui",
-  "version": "1.0.33",
+  "version": "1.0.34",
   "private": true,
   "license": "GPL-3.0-or-later",
   "description": "Web interface for the Meier Tobler SmartGuard 2.0 heat pump controller: every datapoint read and written, with graphs",
@@ -35,7 +35,7 @@
     "screenshots": "node tests/screenshots.mjs",
     "screenshots:review": "node tests/screenshots.mjs --review",
     "screenshots:review:partial": "CAPTURE_SKIP=energy,energy-settings node tests/screenshots.mjs --review",
-    "check": "cargo check --offline --tests --features meiertobler-ui/test-support -p catalogue -p i18n -p ui-kit -p frontend -p meiertobler-ui",
+    "check": "cargo check --offline --tests --features meiertobler-ui/test-support -p catalogue -p i18n -p ui-kit -p live-server -p frontend -p meiertobler-ui",
     "setup:browsers": "playwright install chromium firefox"
   },
   "devDependencies": {

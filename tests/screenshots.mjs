@@ -170,7 +170,6 @@ async function offlineScreenshot (page, app) {
   const context = page.context()
   await context.setOffline(true)
   try {
-    await page.getByRole('button', { name: 'Alle Werte neu lesen' }).click()
     await expect(page.locator('header.top button.status')).toContainText('Server offline', { timeout: 30_000 })
     await expect(outdoor.locator('.reading[data-state="stale"]')).toBeVisible()
     await expect(outdoor.locator('time[datetime]')).toBeVisible()

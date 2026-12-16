@@ -229,7 +229,7 @@ test('F27 a failed re-read of a fault input turns the status to «Störmeldungen
 test('F27 after a quick sign-out and sign-in one status poller reads the recorder once per interval', async ({ page }) => {
   await loggedIn(page, 'live')
   await overviewReady(page)
-  const url = `${base('live')}/api/recorder`
+  const url = `${base('live')}/api/recorder?renew=false`
   const isRecorderRead = (request: Request) => request.method() === 'GET' && request.url() === url
   const { held } = await holdRequest(page, url, 'GET')
   const previous = await held
@@ -379,7 +379,12 @@ test('F28 F29 a failed read of the stored view shows the default view with the r
   // a series switched off applies on the page and is not stored
   const chart = lineChart(page, 'Aussen und Wärmepumpe')
   await expect(chart.locator('path.series[data-series="1007/1/1008"]')).toHaveCount(1, { timeout: 60_000 })
-  await inSeries(chart, async (list) => { await list.locator('label.series-row[data-series="1007/1/1008"] input[role="switch"]').uncheck({ timeout: 2000 }) })
+  await inSeries(chart, async (list) => {
+    const control = list.locator('label.series-row[data-series="1007/1/1008"] input[role="switch"]')
+    await expect(control).toBeChecked()
+    await control.click()
+    await expect(control).not.toBeChecked()
+  })
   await expect(chart.locator('path.series[data-series="1007/1/1008"]')).toHaveCount(0)
   // Changes remain available during this visit while loading the saved view has failed.
   const chartMenu = card(page, 'chart:outdoor').locator('[data-chart-menu]')

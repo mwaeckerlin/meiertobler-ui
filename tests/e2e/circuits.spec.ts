@@ -256,7 +256,6 @@ test('device labels follow the installation across views, personal names survive
     await expect.poll(async () => (await saved()).circuits?.['1/2']?.name).toBe('Werkstatt')
     await fake('config', 'POST', { unit: '1/2', config: { label: 'Anbau', enabled: true } })
     await page.goto(root + '/system')
-    await page.getByRole('button', { name: 'Konfiguration neu lesen' }).click()
     const row = page.locator('table.units tr[data-unit="1/2"]')
     await expect(row.locator('th a')).toHaveText('Werkstatt')
     await expect(row).toContainText('Anbau')

@@ -30,7 +30,6 @@ test('F2 a refused login shows the reason and stays on the login', async ({ page
 })
 
 test('F2 a protected address opens the login without a generic sign-in alert', async ({ page }) => {
-  await holdTimers(page)
   const address = `${base('live')}/unit/1007/1`
   await page.goto(address)
   const signIn = page.getByRole('button', { name: 'Anmelden' })
@@ -43,8 +42,7 @@ test('F2 a protected address opens the login without a generic sign-in alert', a
   await expect(page).toHaveURL(address)
 
   await page.context().clearCookies()
-  await page.getByRole('button', { name: 'Alle Werte neu lesen' }).click()
-  await expect(signIn).toBeVisible()
+  await expect(signIn).toBeVisible({ timeout: 30_000 })
   await expect(page.getByRole('alert')).toHaveCount(0)
   await expect(page).toHaveURL(address)
 })
@@ -72,8 +70,6 @@ test('F2 F27 logout in the account menu ends the session', async ({ page }) => {
 
 test('F2 an idle session expires and the login says so', async ({ page }) => {
   test.setTimeout(120_000)
-  // the status of the header would read again after its interval and meet the expiry before the click
-  await holdTimers(page)
   await loggedIn(page, 'expiry')
   await openPage(page, 'System')
   await expect(page.locator('[data-field="serialNumber"]')).toHaveText('42424242')
@@ -85,48 +81,39 @@ test('F2 an idle session expires and the login says so', async ({ page }) => {
     const answer = await page.request.get(`${base('expiry')}/api/session`)
     expect([answer.status(), (await answer.json()).code]).toEqual([401, 'session_expired'])
   }).toPass({ intervals: [4000], timeout: 60_000 })
-  await page.getByRole('button', { name: 'Konfiguration neu lesen' }).click()
+  await page.goto(`${base('expiry')}/system`)
   await expect(page.locator('[data-reason="session_expired"]')).toContainText('Ihre Sitzung ist abgelaufen')
   await expect(page.getByRole('button', { name: 'Anmelden' })).toBeVisible()
 })
 
-/**
- * The status of the header reads the device again after each interval of its timer; the clock of the page stands still from the
- * start, so after the reads of the opened page only the click of the case reads the device.
- */
-const holdTimers = (page: Page): Promise<void> => page.clock.install({ time: new Date() })
-
 test('F2 a login the device no longer accepts ends the session with the reason', async ({ page }) => {
-  await holdTimers(page)
   await loggedIn(page, 'live')
   await page.goto(`${base('live')}/controller`)
-  // every row, the discovery of the parts and the status of the header have their answer, so only the reads after the click meet the refused login
   await settled(page)
   await partsKnown(page)
   await expect(page.locator('header.top .status')).toHaveAttribute('data-state', 'ok')
   await expect(page.locator('tr[data-datapoint="1101"] .reading')).toBeVisible()
   await fake('faults', 'POST', { kind: 'unauthorized' })
-  await page.getByRole('button', { name: 'Alle Werte neu lesen' }).click()
-  await expect(page.locator('[data-reason="device_login_refused"]')).toContainText('akzeptiert die Zugangsdaten dieser Sitzung nicht mehr')
+  await expect(page.locator('[data-reason="device_login_refused"]')).toContainText('akzeptiert die Zugangsdaten dieser Sitzung nicht mehr', { timeout: 30_000 })
 })
 
 test('F2 a read that meets the session after the refusal names the refusal', async ({ page }) => {
-  await holdTimers(page)
+  await page.clock.install()
   await loggedIn(page, 'live')
   await page.goto(`${base('live')}/controller`)
   await settled(page)
-  // the discovery of the parts and the status of the header have their answer, so no read of the page is left that could meet the refused login first
   await partsKnown(page)
   await expect(page.locator('header.top .status')).toHaveAttribute('data-state', 'ok')
+  const browserNow = await page.evaluate(() => Date.now())
+  await page.clock.pauseAt(browserNow + 1_000)
   await fake('faults', 'POST', { kind: 'unauthorized' })
-  // a read of the browser itself ends the session at the server before the click, so every read of the click meets a session that is gone
   const first = await page.evaluate(async () => {
     const response = await fetch('/api/units/controller/datapoints/1101')
     return { status: response.status, code: (await response.json()).code }
   })
   expect(first).toEqual({ status: 401, code: 'device_login_refused' })
-  await page.getByRole('button', { name: 'Alle Werte neu lesen' }).click()
-  await expect(page.locator('[data-reason="device_login_refused"]')).toContainText('akzeptiert die Zugangsdaten dieser Sitzung nicht mehr')
+  await page.clock.resume()
+  await expect(page.locator('[data-reason="device_login_refused"]')).toContainText('akzeptiert die Zugangsdaten dieser Sitzung nicht mehr', { timeout: 30_000 })
 })
 
 test('F10 an unreachable device is named, and login attempts are rate limited', async ({ page }) => {

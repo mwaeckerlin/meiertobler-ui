@@ -440,12 +440,12 @@ fn lost_in_network(failure: &Failure) -> bool {
 /// Reads `path` of this service, for example `/api/units`, below the base path. A read lost in
 /// the network is sent once more after a second; it changes nothing on the device.
 pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, Failure> {
-    get_observed(path).await.map(|(value, _, _)| value)
+    get_observed(path, path).await.map(|(value, _, _)| value)
 }
 
-async fn get_observed<T: DeserializeOwned>(path: &str) -> Result<(T, f64, Option<Failure>), Failure> {
+async fn get_observed<T: DeserializeOwned>(path: &str, request_path: &str) -> Result<(T, f64, Option<Failure>), Failure> {
     let started = generation();
-    let request = || receive(with_timeout(Request::get(&url(path))).build(), started);
+    let request = || receive(with_timeout(Request::get(&url(request_path))).build(), started);
     let mut order = next_request();
     let mut result = request().await;
     if result.as_ref().err().is_some_and(lost_in_network) {
@@ -580,10 +580,6 @@ pub fn update_unit_config(unit: Unit, config: &UnitConfig) {
             true
         });
     });
-}
-
-pub fn units_loading() -> bool {
-    UNITS_LOADING.with(|loading| loading.get())
 }
 
 /// Refreshes the existing discovery in place. A new session starts without the old discovery.
@@ -731,8 +727,18 @@ pub fn read_failure(unit: Unit, id: u32) -> Option<(Failure, f64)> {
 }
 
 pub async fn read(unit: Unit, id: u32) -> Result<DatapointAnswer, Failure> {
+    read_datapoint(unit, id, true).await
+}
+
+pub(crate) async fn refresh_reading(unit: Unit, id: u32) -> Result<DatapointAnswer, Failure> {
+    read_datapoint(unit, id, false).await
+}
+
+async fn read_datapoint(unit: Unit, id: u32, renew: bool) -> Result<DatapointAnswer, Failure> {
     let started = generation();
-    let result = get_observed::<DatapointAnswer>(&format!("{}/datapoints/{id}", unit_path(unit))).await;
+    let path = format!("{}/datapoints/{id}", unit_path(unit));
+    let request_path = if renew { path.clone() } else { format!("{path}?renew=false") };
+    let result = get_observed::<DatapointAnswer>(&path, &request_path).await;
     if !is_current(started) {
         return result.map(|(answer, _, _)| answer);
     }

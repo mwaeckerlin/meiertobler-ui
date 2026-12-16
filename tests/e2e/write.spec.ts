@@ -161,8 +161,7 @@ test('F5 F10 a confirmed write is the value that a failed refresh keeps showing'
   await expect(row.locator('.message.success')).toHaveText('Gespeichert. Der SmartGuard meldet jetzt: 21.5 °C')
   await page.keyboard.press('Escape')
   await failReads(5201)
-  await page.getByRole('button', { name: 'Alle Werte neu lesen' }).click()
-  await expect(row.locator('.reading[data-state="stale"]')).toHaveText('21.5 °C')
+  await expect(row.locator('.reading[data-state="stale"]')).toHaveText('21.5 °C', { timeout: 60_000 })
   await row.locator('button[data-reading-diagnostic="error"]').click()
   await expect(page.getByRole('group', { name: 'Technische Angaben' })).toContainText('nicht innerhalb von 3 Sekunden geantwortet')
 })
@@ -177,8 +176,7 @@ test('F5 F10 a read-back that differs is the device answer that a failed refresh
   await expect(row.locator('.write-audit')).toContainText('Änderungen werden nicht aufgezeichnet.')
   await page.keyboard.press('Escape')
   await failReads(5201)
-  await page.getByRole('button', { name: 'Alle Werte neu lesen' }).click()
-  await expect(row.locator('.reading[data-state="stale"]')).toHaveText('21.0 °C')
+  await expect(row.locator('.reading[data-state="stale"]')).toHaveText('21.0 °C', { timeout: 60_000 })
 })
 
 test('F5 F10 a value the device refused, or could not read back, is never shown as a measured value', async ({ page }) => {
@@ -196,8 +194,7 @@ test('F5 F10 a value the device refused, or could not read back, is never shown 
   await expect(row.locator('.write-outcome')).toContainText('Erneutes Lesen fehlgeschlagen')
   await expect(row.locator('.write-audit')).toContainText('Änderungen werden nicht aufgezeichnet.')
   await page.keyboard.press('Escape')
-  await page.getByRole('button', { name: 'Alle Werte neu lesen' }).click()
-  await expect(row.locator('.reading[data-state="stale"]')).toHaveText('17.5 °C')
+  await expect(row.locator('.reading[data-state="stale"]')).toHaveText('17.5 °C', { timeout: 60_000 })
 })
 
 test('F5 F10 a write interrupted by a server outage keeps its error until closed', async ({ page }) => {

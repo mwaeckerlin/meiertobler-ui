@@ -5,7 +5,6 @@ use crate::state::{ErrorBody, Failure, get, t};
 use crate::widgets::ErrorBox;
 use catalogue::Unit;
 use leptos::prelude::*;
-use leptos::task::spawn_local;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -26,18 +25,16 @@ struct ProblemsAnswer {
 
 #[component]
 pub fn ErrorsPage() -> impl IntoView {
-    let answer = RwSignal::new(None::<Result<ProblemsAnswer, Failure>>);
-    spawn_local(async move {
-        let result = get::<ProblemsAnswer>("/api/problems").await;
-        let _ = answer.try_set(Some(result));
+    let updates = crate::live::updates();
+    let answer = ui_kit::live::watch(move || updates.track(), |initial| {
+        get::<ProblemsAnswer>(if initial { "/api/problems" } else { "/api/problems?renew=false" })
     });
     view! {
-        <section class="errors-page">
-            <h1>{move || t("nav.errors")}</h1>
+        <ui_kit::pages::ProblemsPage>
             {move || match answer.get() {
                 None => view! { <p class="message info" role="status">{t("value.loading")}</p> }.into_any(),
                 Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
-                Some(Ok(a)) if a.problems.is_empty() => view! { <p class="message success" data-errors="empty">{t("errors.empty")}</p> }.into_any(),
+                Some(Ok(a)) if a.problems.is_empty() => view! { <ui_kit::pages::EmptyErrors /> }.into_any(),
                 Some(Ok(a)) => {
                     let rows = a
                         .problems
@@ -71,6 +68,6 @@ pub fn ErrorsPage() -> impl IntoView {
                     .into_any()
                 }
             }}
-        </section>
+        </ui_kit::pages::ProblemsPage>
     }
 }

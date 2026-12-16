@@ -7,15 +7,11 @@ test('F10 an answer slower than the timeout is reported as such', async ({ page 
   await loggedIn(page, 'live')
   await page.goto(`${base('live')}/controller`)
   await settled(page)
-  await fake('faults', 'POST', { kind: 'slow', path: '/datapoints/1115' })
   const before = await page.locator('tr[data-datapoint="1115"] .reading').textContent()
-  const refresh = page.locator('header .status-area').getByRole('button', { name: 'Alle Werte neu lesen' })
-  await expect(refresh).toHaveText('')
-  await expect(refresh.locator('svg')).toBeVisible()
-  await expect(page.locator('main').getByRole('button', { name: 'Alle Werte neu lesen' })).toHaveCount(0)
-  await refresh.click()
+  await expect(page.getByRole('button', { name: 'Alle Werte neu lesen' })).toHaveCount(0)
+  await fake('faults', 'POST', { kind: 'slow', path: '/datapoints/1115' })
   const diagnostic = page.locator('tr[data-datapoint="1115"] button[data-reading-diagnostic="error"]')
-  await expect(diagnostic).toBeVisible()
+  await expect(diagnostic).toBeVisible({ timeout: 60_000 })
   await diagnostic.hover()
   await expect(page.getByRole('group', { name: 'Technische Angaben' })).toContainText('nicht innerhalb von 3 Sekunden geantwortet')
   await page.keyboard.press('Escape')
@@ -23,7 +19,7 @@ test('F10 an answer slower than the timeout is reported as such', async ({ page 
   await expect(page.locator('tr[data-datapoint="1101"] .reading')).toHaveText('1007')
   await expect(page.locator('header.top button.status')).not.toContainText('offline')
   await openPage(page, 'Übersicht')
-  await expect(refresh).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Alle Werte neu lesen' })).toHaveCount(0)
 })
 
 test('F10 an absent sensor stays in the system inventory and a temporary missing value keeps its device row', async ({ page }) => {
@@ -68,8 +64,7 @@ test('F10 the age of the last known value grows on an open page, and the time of
   await settled(page)
   const row = page.locator('tr[data-datapoint="5201"]')
   await fake('faults', 'POST', { kind: 'slow', path: '/datapoints/5201', method: 'GET' })
-  await page.getByRole('button', { name: 'Alle Werte neu lesen' }).click()
-  await expect(row.locator('.reading[data-state="stale"]')).toHaveText('17.5 °C')
+  await expect(row.locator('.reading[data-state="stale"]')).toHaveText('17.5 °C', { timeout: 60_000 })
   const time = row.locator('time[datetime]')
   const readAt = (await time.textContent()) ?? ''
   const timestamp = await time.getAttribute('datetime')
@@ -108,13 +103,13 @@ test('F10 a dropped connection is reported as an unreachable device', async ({ p
   await page.goto(`${base('live')}/unit/5/1`)
   await settled(page)
   const row = page.locator('tr[data-datapoint="4801"]')
-  const refresh = page.getByRole('button', { name: 'Alle Werte neu lesen' })
   await expect(row.locator('.reading[data-state="ok"]')).toHaveText('Aus')
   // Keep this one device path broken until the browser has displayed the failed read.
   await fake('drop', 'POST', { count: 100_000, path: '/5/1/datapoints/4801' })
   try {
-    await refresh.click()
-    await row.locator('button[data-reading-diagnostic="error"]').click()
+    const diagnostic = row.locator('button[data-reading-diagnostic="error"]')
+    await expect(diagnostic).toBeVisible({ timeout: 60_000 })
+    await diagnostic.click()
     await expect(page.getByRole('group', { name: 'Technische Angaben' })).toContainText('Der SmartGuard ist nicht erreichbar')
     await expect(row.locator('.reading[data-state="stale"]')).toHaveText('Aus')
     await expect(row.locator('time[datetime]')).toBeVisible()
@@ -122,8 +117,7 @@ test('F10 a dropped connection is reported as an unreachable device', async ({ p
   } finally {
     await fake('drop', 'POST', { count: 0 })
   }
-  await refresh.click()
-  await expect(row.locator('.reading[data-state="ok"]')).toHaveText('Aus')
+  await expect(row.locator('.reading[data-state="ok"]')).toHaveText('Aus', { timeout: 60_000 })
   await expect(row.locator('button[data-reading-diagnostic]')).toHaveCount(0)
 })
 
@@ -143,14 +137,12 @@ test('F10 F27 the controller goes offline while the server stays reachable; read
   const neverRead = page.locator('tr[data-datapoint="3003"]')
   const edit = editButton(page.locator('tr[data-datapoint="2052"]'))
   const status = page.locator('header.top button.status')
-  const refresh = page.getByRole('button', { name: 'Alle Werte neu lesen' })
   await expect(row.locator('.reading')).toHaveText('7.5 °C')
   await expect(neverRead.locator('button[data-reading-diagnostic="error"]')).toBeVisible()
   await expect(edit).toBeEnabled()
 
   await fake('drop', 'POST', { count: 100000 })
   try {
-    await refresh.click()
     await expect(status).toContainText('Heizung offline', { timeout: 30_000 })
     await expect(status).toHaveAttribute('data-state', 'warning')
     expect((await page.request.get(`${base('live')}/api/session`)).ok()).toBe(true)
@@ -179,8 +171,7 @@ test('F10 F27 the controller goes offline while the server stays reachable; read
   }
 
   await fake('values', 'POST', { unit: 'controller', id: 1115, value: 8.75 })
-  await refresh.click()
-  await expect(row.locator('.reading')).toHaveText('8.8 °C')
+  await expect(row.locator('.reading')).toHaveText('8.8 °C', { timeout: 60_000 })
   await expect(row.locator('.reading[data-state="stale"]')).toHaveCount(0)
   await expect(neverRead.locator('.reading')).toBeVisible()
   await expect(status).toHaveAttribute('data-state', 'ok', { timeout: 30_000 })

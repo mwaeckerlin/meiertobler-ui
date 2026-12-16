@@ -5,7 +5,7 @@ use crate::format::{
     Shown, date_time, datapoint_label, failure_text, number_plain, range_text, reading_parts, reading_text, unit_href,
     value_text,
 };
-use crate::state::{DatapointAnswer, Failure, WriteAnswer, cached_at, offline_target, read, read_failure, t, tf, unsupported, url, write};
+use crate::state::{DatapointAnswer, Failure, WriteAnswer, cached_at, offline_target, read, read_failure, refresh_reading, t, tf, unsupported, url, write};
 use catalogue::levels::write_level;
 use catalogue::{Catalogue, DataType, Datapoint, Reading, Refusal, Unit, UnitKind, validate};
 use leptos::prelude::*;
@@ -628,15 +628,25 @@ pub fn DatapointRow(
 ) -> impl IntoView {
     let current = RwSignal::new(None::<Result<DatapointAnswer, Failure>>);
     let read_failed_at = RwSignal::new(None::<f64>);
-    Effect::new(move |_| {
+    let reading_pending = RwSignal::new(false);
+    Effect::new(move |previous: Option<u32>| {
         let requested = refresh.get();
+        let _ = crate::status::round_number();
+        let interactive = previous != Some(requested);
+        if !interactive && (reading_pending.get_untracked()
+            || untrack(|| crate::live::is_fresh(crate::status::interval()) && crate::live::supplies(unit, dp.id))) {
+            return requested;
+        }
+        reading_pending.set(true);
         spawn_local(async move {
-            let result = read(unit, dp.id).await;
+            let result = if interactive { read(unit, dp.id).await } else { refresh_reading(unit, dp.id).await };
             if refresh.try_get_untracked() == Some(requested) {
+                let _ = reading_pending.try_set(false);
                 read_failed_at.set(result.is_err().then(crate::format::now_seconds));
                 let _ = current.try_set(Some(result));
             }
         });
+        requested
     });
     let expert = move || level() == Level::Expert;
     let live_reading = Memo::new(move |_| {

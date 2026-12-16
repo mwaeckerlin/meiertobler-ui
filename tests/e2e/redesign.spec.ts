@@ -1454,7 +1454,7 @@ test('F30 the chart menu names limits far outside the measured values until «Al
   for (const [id, , value] of limits) readings[`1/1/${id}`] = Array<number>(5).fill(Number(value))
   // Deliver the complete chart interval at once while the live stack keeps its real browser-only profile.
   await page.clock.setFixedTime(new Date())
-  await page.route('**/api/recorder', async route => {
+  await page.route(url => url.pathname === '/api/recorder', async route => {
     const response = await route.fetch()
     const answer = await response.json()
     await route.fulfill({ response, json: { ...answer, active: true } })
