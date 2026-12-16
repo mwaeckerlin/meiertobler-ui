@@ -134,7 +134,7 @@ async function clickWhileLoading (page: Page, scenario: 'healthy' | 'fault' | 'c
     await expect(section(page).locator('[data-export="details"]')).toHaveCount(0)
     await choose(page, 'log')
     await expect(button).toBeEnabled()
-    await expect(page.locator('.system .document [role="status"]')).toHaveCount(2)
+    await expect(page.locator('.system .document:not(.recorder) [role="status"]')).toHaveCount(2)
     const status = page.locator('header.top .status')
     await expect(status).toHaveAttribute('data-state', 'loading')
     await expect(status).toHaveAccessibleName(/Wird gelesen/)
@@ -163,7 +163,7 @@ async function clickWhileLoading (page: Page, scenario: 'healthy' | 'fault' | 'c
     const atPress = await position()
     expect(atPress.held, 'the native button received the press before the device answered').toBe(true)
     release()
-    await expect(page.locator('.system .document dl')).toHaveCount(2)
+    await expect(page.locator('.system .document:not(.recorder) dl')).toHaveCount(2)
     await expect(status).toHaveAttribute('data-state', fault ? 'error' : 'ok')
     if (fault) {
       await expect(status.locator('.text')).toHaveText(de['status.faults'].replace('{count}', '1'))
@@ -194,7 +194,7 @@ async function clickWhileLoading (page: Page, scenario: 'healthy' | 'fault' | 'c
 
 test('F34 System spaces its export and equipment panels by the same gutter as the page edges', async ({ page }) => {
   await systemPage(page, 'postgres')
-  await expect(page.locator('.system .document dl')).toHaveCount(2)
+  await expect(page.locator('.system .document:not(.recorder) dl')).toHaveCount(2)
   await expect(page.locator('.system .recorder [data-field="last_round"]')).toBeVisible()
   const formats = [
     { width: 390, sideBySide: false, choiceRows: 4 },

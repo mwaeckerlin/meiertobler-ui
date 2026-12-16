@@ -127,13 +127,18 @@ export const deviceValue = async (unit: string, id: number): Promise<unknown> =>
 
 export async function login (page: Page, variant: Variant, secret = password()): Promise<void> {
   const url = base(variant)
-  try {
-    await page.goto(url)
-  } catch (error) {
+  const document = await page.goto(url).catch((error: unknown) => {
     if (!(error instanceof Error) || !error.message.includes('net::ERR_NETWORK_CHANGED')) throw error
-    await page.goto(url)
+    return page.goto(url)
+  })
+  expect(document?.status(), `SmartGuard document for ${variant}`).toBe(200)
+  const name = page.getByLabel('Benutzername')
+  const startupAlert = page.locator('#startup[data-state="failed"]').getByRole('alert')
+  await expect(name.or(startupAlert), `SmartGuard login form or startup result for ${variant}`).toBeVisible()
+  if (await startupAlert.isVisible()) {
+    throw new Error(`SmartGuard startup for ${variant}: ${await startupAlert.innerText()}`)
   }
-  await page.getByLabel('Benutzername').fill(username())
+  await name.fill(username())
   await page.getByLabel('Passwort').fill(secret)
   await page.getByRole('button', { name: 'Anmelden' }).click()
 }

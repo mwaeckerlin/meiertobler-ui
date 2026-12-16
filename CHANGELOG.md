@@ -1,3 +1,6 @@
+- 2026-12-16 **1.0.45**
+    - Check the shared system layout and wait for stable chart controls in browser tests.
+
 - 2026-12-16 **1.0.44**
     - Compile the accessible confirmation dialog in both device interfaces.
 

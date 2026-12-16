@@ -624,7 +624,7 @@ try {
     await small.goto(`${app}/system`)
     const phoneDownload = small.locator('section.system section.export [data-export="download"]')
     await expect(phoneDownload).toBeDisabled()
-    await expect(small.locator('section.system .document dl')).toHaveCount(2)
+    await expect(small.locator('section.system .document:not(.recorder) dl')).toHaveCount(2)
     await small.locator('header.top .status[data-state="ok"]').waitFor({ timeout: 60_000 })
     await expect(phoneDownload).toBeInViewport({ ratio: 1 })
     await shoot(small, 'system-phone')

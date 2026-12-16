@@ -41,7 +41,7 @@ test('F20 the navigation opens Settings on the first click while device and reco
     await page.mouse.move(point.x, point.y)
     await page.mouse.down()
     release()
-    await expect(page.locator('.system .document dl')).toHaveCount(2)
+    await expect(page.locator('.system .document:not(.recorder) dl')).toHaveCount(2)
     await expect(page.locator('.recorder [data-field="last_round"]')).toBeVisible()
     expect(await link.evaluate((a, p) => a.contains(document.elementFromPoint(p.x, p.y)), point)).toBe(true)
     await page.mouse.up()

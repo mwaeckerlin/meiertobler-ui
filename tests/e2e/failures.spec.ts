@@ -197,7 +197,7 @@ test('F10 F27 a server outage preserves the system identity and locks a pending 
     await expect(apply).toBeDisabled()
     await openPage(page, 'System')
     await expect(serial).toHaveText('42424242')
-    await expect(page.locator('[data-document] .message.error')).toHaveCount(0)
+    await expect(page.locator('[data-document]:not(.recorder) .message.error')).toHaveCount(0)
     expect(await posts()).toHaveLength(0)
   } finally {
     await context.setOffline(false)
