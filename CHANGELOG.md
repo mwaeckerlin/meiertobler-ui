@@ -1,3 +1,6 @@
+- 2026-12-16 **1.0.33**
+    - Use more of the transparent MRW icon for the heating symbol.
+
 - 2026-12-16 **1.0.32**
     - Keep both the field and its label available when compiling the shared filter.
 
