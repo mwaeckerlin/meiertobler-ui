@@ -7,7 +7,7 @@ use axum::http::{HeaderMap, Uri};
 use axum::response::Response;
 use catalogue::Reading;
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tokio::sync::watch;
 
@@ -19,6 +19,7 @@ pub(crate) struct Update {
     pub serial: u64,
     pub at: i64,
     pub readings: BTreeMap<String, Reading>,
+    pub unavailable: BTreeSet<String>,
 }
 
 pub(crate) type Updates = watch::Sender<Option<Arc<Update>>>;

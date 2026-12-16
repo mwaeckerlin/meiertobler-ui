@@ -108,7 +108,7 @@ async function clickWhileLoading (page: Page, scenario: 'healthy' | 'fault' | 'c
   const held = new Promise<void>(resolve => { release = resolve })
   // The device can finish reading its first alarm while the installer is already on System.
   // Hold the real answer in the browser so the device stays free to answer the other reads.
-  await page.route('**/api/units/controller/datapoints/1004', async route => {
+  await page.route(url => url.pathname === '/api/units/controller/datapoints/1004', async route => {
     const response = await route.fetch()
     await held
     await route.fulfill({ response })

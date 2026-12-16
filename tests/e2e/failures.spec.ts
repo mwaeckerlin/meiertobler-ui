@@ -83,7 +83,7 @@ test('F10 a read the browser loses in the network is sent once more', async ({ p
   await loggedIn(page, 'live')
   // the first read of 5201 fails in the browser as on a change of its network; the second goes through
   let lost = 0
-  await page.route('**/api/units/1/1/datapoints/5201', async (route) => {
+  await page.route(url => url.pathname === '/api/units/1/1/datapoints/5201', async (route) => {
     if (route.request().method() === 'GET' && lost === 0) {
       lost++
       await route.abort('internetdisconnected')

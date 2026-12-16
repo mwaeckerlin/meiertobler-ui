@@ -1455,8 +1455,9 @@ test('F24 hot water uses the reported setpoint and the entered cold water temper
   await expect(target).toHaveValue('52')
   await expect(send).toHaveCount(0)
   sources = ['1007/1']
-  await page.route('**/api/units/1007/1/datapoints/51131', route => route.fulfill({ status: 404, json: { code: 'device_not_available' } }))
-  const unavailable = page.waitForResponse(r => r.url().endsWith('/1007/1/datapoints/51131') && r.status() === 404)
+  const matchesTarget = (url: URL) => url.pathname === '/api/units/1007/1/datapoints/51131'
+  await page.route(matchesTarget, route => route.fulfill({ status: 404, json: { code: 'device_not_available' } }))
+  const unavailable = page.waitForResponse(r => matchesTarget(new URL(r.url())) && r.status() === 404)
   await page.reload()
   await unavailable
   await expect(target).toHaveValue('52')

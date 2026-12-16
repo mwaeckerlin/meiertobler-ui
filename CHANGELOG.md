@@ -1,3 +1,6 @@
+- 2026-12-16 **1.0.39**
+    - Update the System inventory from confirmed live datapoint availability.
+
 - 2026-12-16 **1.0.38**
     - Update fault indicators when a later recorder reading arrives.
 

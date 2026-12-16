@@ -1591,6 +1591,7 @@ pub async fn sample(state: &AppState, credentials: &Credentials, serial: u64, se
     let mut samples = Vec::with_capacity(series.len());
     let mut observed = BTreeMap::new();
     let mut live = BTreeMap::new();
+    let mut unavailable = BTreeSet::new();
     for s in series {
         let Some(dp) = catalogue.find(s.unit, s.id) else { continue };
         let observation = match state.device.get_value(credentials, &s.unit.datapoint_path(serial, s.id)).await {
@@ -1609,7 +1610,12 @@ pub async fn sample(state: &AppState, credentials: &Credentials, serial: u64, se
             }
             Err(error) => {
                 state.monitor.read_failed(&error);
-                if error == DeviceError::NotAvailable { Observation::Unavailable } else { Observation::Failed }
+                if error == DeviceError::NotAvailable {
+                    if state.store.is_some() { unavailable.insert(s.key()); }
+                    Observation::Unavailable
+                } else {
+                    Observation::Failed
+                }
             }
         };
         samples.push((s.key(), observation.value()));
@@ -1622,7 +1628,7 @@ pub async fn sample(state: &AppState, credentials: &Credentials, serial: u64, se
             return Err(RecorderError::Database { message: error.message });
         }
         state.monitor.written(t);
-        state.live.send_replace(Some(Arc::new(crate::live::Update { serial, at: t, readings: live })));
+        state.live.send_replace(Some(Arc::new(crate::live::Update { serial, at: t, readings: live, unavailable })));
     }
     Ok(samples.len())
 }

@@ -356,7 +356,7 @@ test('F28 F32 readings and charts keep their own persistent order within each gr
   let start!: () => void, release!: () => void
   const waiting = new Promise<void>(done => { start = done })
   const held = new Promise<void>(done => { release = done })
-  await page.route('**/api/units/1/1/datapoints/1002', async route => {
+  await page.route(url => url.pathname === '/api/units/1/1/datapoints/1002', async route => {
     const response = await route.fetch()
     expect((await response.json()).reading.value).toBe(32)
     start()
@@ -1707,12 +1707,12 @@ for (const width of [1280, 320]) {
     let delayNextSetpoint = false
     let releaseNextSetpoint!: () => void
     const nextSetpoint = new Promise<void>(resolve => { releaseNextSetpoint = resolve })
-    await page.route(/\/api\/units\/1\/1\/datapoints\/5201$/, async route => {
+    await page.route(url => url.pathname === '/api/units/1/1/datapoints/5201', async route => {
       const response = await route.fetch()
       if (hold && (await response.json()).reading.value === 21) { received(); await held }
       await route.fulfill({ response })
     })
-    await page.route(/\/api\/units\/1\/1\/datapoints\/5202$/, async route => {
+    await page.route(url => url.pathname === '/api/units/1/1/datapoints/5202', async route => {
       const response = await route.fetch()
       if (delayNextSetpoint) await nextSetpoint
       await route.fulfill({ response })
@@ -1791,7 +1791,7 @@ for (const width of [1280, 320]) {
       const pressed = (await summary.boundingBox())!
       // The live reader requests one datapoint at a time. The following request starts after
       // applying the changed setpoint; the next paint includes its effects on the page.
-      const nextReading = page.waitForRequest(request => request.url().endsWith('/api/units/1/1/datapoints/5202'))
+      const nextReading = page.waitForRequest(request => request.method() === 'GET' && new URL(request.url()).pathname === '/api/units/1/1/datapoints/5202')
       delayNextSetpoint = true
       hold = false
       resume()
@@ -1806,7 +1806,7 @@ for (const width of [1280, 320]) {
       await csvButton.focus()
       await page.keyboard.down('Space')
       // The chart must also keep the focused button until the native Space activation on keyup.
-      const afterKeyDown = page.waitForRequest(request => request.url().endsWith('/api/units/1/1/datapoints/5203'))
+      const afterKeyDown = page.waitForRequest(request => request.method() === 'GET' && new URL(request.url()).pathname === '/api/units/1/1/datapoints/5203')
       releaseNextSetpoint()
       await afterKeyDown
       await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
@@ -1932,7 +1932,7 @@ test('F32 the 1720px dashboard keeps legacy small tiles and their loading labels
   expect(save.ok()).toBe(true)
   let resume!: () => void
   const hold = new Promise<void>(done => { resume = done })
-  await page.route('**/api/units/1007/1/datapoints/1049', async route => {
+  await page.route(url => url.pathname === '/api/units/1007/1/datapoints/1049', async route => {
     await hold
     await route.continue()
   })

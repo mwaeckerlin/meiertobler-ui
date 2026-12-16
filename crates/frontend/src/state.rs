@@ -8,7 +8,7 @@ use leptos::prelude::*;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Longest wait for one backend call; the backend queues every device request behind the others.
 const CALL_TIMEOUT_MS: u32 = 120_000;
@@ -647,18 +647,12 @@ fn remember_valid(key: &str, answer: &DatapointAnswer, at: f64) {
 
 /// A recorder observation updates the same in-memory reading cache, without extending the
 /// per-user connection status or replacing a newer direct reading or write confirmation.
-pub(crate) fn remember_round(at: i64, readings: &BTreeMap<String, Reading>) {
+pub(crate) fn remember_round(at: i64, readings: &BTreeMap<String, Reading>, unavailable: &BTreeSet<String>) {
     let at = at as f64;
     KNOWN.with(|known| {
         let mut known = known.borrow_mut();
         for (key, reading) in readings {
-            let available = UNSUPPORTED.with(|units| {
-                let mut units = units.borrow_mut();
-                if units.get(key).is_some_and(|previous| *previous >= at) { return false; }
-                units.remove(key);
-                true
-            });
-            if !available { continue; }
+            if !remember_available(key, at) { continue; }
             if known.get(key).is_none_or(|(_, previous)| *previous < at) {
                 let answer = DatapointAnswer { reading: reading.clone(), raw: Value::Null };
                 remember_valid(key, &answer, at);
@@ -666,9 +660,14 @@ pub(crate) fn remember_round(at: i64, readings: &BTreeMap<String, Reading>) {
             }
         }
     });
-    // A successful observation supersedes a failed HTTP read of the same point.
+    for key in unavailable {
+        remember_unavailable(key, at);
+    }
+    // A confirmed device answer supersedes a failed HTTP read of the same point.
     FAILED.with(|failed| {
-        let recovered = |key: &String, (_, failed_at): &(Failure, f64)| *failed_at < at && readings.contains_key(key);
+        let recovered = |key: &String, (_, failed_at): &(Failure, f64)| {
+            *failed_at < at && (readings.contains_key(key) || unavailable.contains(key))
+        };
         if failed.with_untracked(|points| points.iter().any(|(key, failure)| recovered(key, failure))) {
             failed.update(|points| points.retain(|key, failure| !recovered(key, failure)));
         }
@@ -678,6 +677,7 @@ pub(crate) fn remember_round(at: i64, readings: &BTreeMap<String, Reading>) {
 /// Keeps what the device answered last for a datapoint, with the time of that answer.
 fn remember(unit: Unit, id: u32, answer: DatapointAnswer, at: f64, live: bool) {
     let key = known_key(unit, id);
+    if !remember_available(&key, at) { return; }
     remember_valid(&key, &answer, at);
     KNOWN.with(|known| {
         let mut known = known.borrow_mut();
@@ -721,6 +721,32 @@ pub fn unsupported(unit: Unit, id: u32) -> bool {
     UNSUPPORTED.with(|u| u.borrow().contains_key(&known_key(unit, id)))
 }
 
+fn remember_available(key: &str, at: f64) -> bool {
+    UNSUPPORTED.with(|points| {
+        let mut points = points.borrow_mut();
+        if points.get(key).is_some_and(|previous| *previous >= at) { return false; }
+        points.remove(key);
+        true
+    })
+}
+
+fn remember_unavailable(key: &str, at: f64) {
+    KNOWN.with(|known| {
+        let mut known = known.borrow_mut();
+        if known.get(key).is_some_and(|(_, previous)| *previous >= at) { return; }
+        let stored = UNSUPPORTED.with(|points| {
+            let mut points = points.borrow_mut();
+            if points.get(key).is_some_and(|previous| *previous >= at) { return false; }
+            points.insert(key.to_owned(), at);
+            true
+        });
+        if stored {
+            known.remove(key);
+            VALID.with(|valid| valid.borrow_mut().remove(key));
+        }
+    });
+}
+
 thread_local! {
     /// The datapoints whose latest read in this session failed, with that failure and its time.
     /// Only the next answer of the same datapoint removes an entry.
@@ -753,7 +779,6 @@ async fn read_datapoint(unit: Unit, id: u32, renew: bool) -> Result<DatapointAns
     match &result {
         Ok((answer, at, failure)) => {
             remember(unit, id, answer.clone(), *at, failure.is_none());
-            UNSUPPORTED.with(|u| u.borrow_mut().remove(&key));
             FAILED.with(|f| {
                 if let Some(failure) = failure {
                     let now = js_sys::Date::now() / 1000.0;
@@ -767,9 +792,7 @@ async fn read_datapoint(unit: Unit, id: u32, renew: bool) -> Result<DatapointAns
         }
         // a datapoint the installation does not offer is no failed read: it has no value to miss
         Err(failure) if failure.code() == "device_not_available" => {
-            KNOWN.with(|k| k.borrow_mut().remove(&key));
-            VALID.with(|k| k.borrow_mut().remove(&key));
-            UNSUPPORTED.with(|u| u.borrow_mut().insert(key.clone(), js_sys::Date::now() / 1000.0));
+            remember_unavailable(&key, js_sys::Date::now() / 1000.0);
             FAILED.with(|f| {
                 if f.with_untracked(|f| f.contains_key(&key)) {
                     f.update(|f| {

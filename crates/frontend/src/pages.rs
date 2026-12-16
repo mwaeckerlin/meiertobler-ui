@@ -497,6 +497,7 @@ pub fn SystemPage() -> impl IntoView {
     });
     let inactive_points = move || {
         probe_round.track();
+        let _ = crate::live::round();
         let Some(Ok(discovery)) = units() else { return None; };
         let rows = discovery.enabled().into_iter().flat_map(|unit| {
             catalogue.datapoints_of(unit)

@@ -61,31 +61,38 @@ test('F4 F8 System updates its inactive datapoints after a recorder round', asyn
   const unit = '1/1'
   const id = 5072
   const key = `${unit}/${id}`
-  let available: boolean | undefined
+  let liveState: { available: boolean, unavailable: boolean } | undefined
   page.on('websocket', socket => {
     if (!socket.url().endsWith('/api/live')) return
     socket.on('framereceived', ({ payload }) => {
       if (typeof payload !== 'string') return
       const frame = JSON.parse(payload)
-      if (frame.readings) available = Object.hasOwn(frame.readings, key)
+      if (frame.readings) liveState = {
+        available: Object.hasOwn(frame.readings, key),
+        unavailable: frame.unavailable?.includes(key) === true
+      }
     })
   })
   await loggedIn(page, 'postgres')
   await openPage(page, 'System')
   const point = page.locator(`table.inactive-datapoints tr[data-unit="${unit}"][data-datapoint="${id}"]`)
-  await expect.poll(() => available, { timeout: 60_000 }).toBe(true)
+  await expect.poll(() => liveState, { timeout: 60_000 }).toEqual({ available: true, unavailable: false })
   await expect(page.getByRole('button', { name: 'Konfiguration neu lesen' })).toHaveCount(0)
   await expect(point).toHaveCount(0)
   try {
     await fake('status', 'POST', { unit, id, status: 416 })
-    await expect.poll(() => available, { timeout: 60_000 }).toBe(false)
+    await expect.poll(() => liveState, { timeout: 60_000 }).toEqual({ available: false, unavailable: true })
+    const inventory = await page.request.get(`${base('postgres')}/api/units/inactive?renew=false`)
+    expect(inventory.ok()).toBe(true)
+    expect(await inventory.json()).toHaveProperty([key], expect.any(Number))
+    await expect(point).toBeVisible({ timeout: 60_000 })
     await expect(point.locator(`[data-edit-label="${key}"]`)).toBeVisible({ timeout: 60_000 })
     await expect(point.getByText(String(id), { exact: true })).toBeVisible()
     await expect(point.getByRole('link')).toHaveCount(0)
   } finally {
     await fake('status', 'POST', { unit, id })
   }
-  await expect.poll(() => available, { timeout: 60_000 }).toBe(true)
+  await expect.poll(() => liveState, { timeout: 60_000 }).toEqual({ available: true, unavailable: false })
   await expect(point).toHaveCount(0, { timeout: 60_000 })
 })
 

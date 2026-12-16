@@ -1,9 +1,9 @@
-//! Readings and history invalidation from the recorder, for the current signed-in session.
+//! Readings, availability and history invalidation from the recorder, for the current signed-in session.
 
 use catalogue::{Reading, Unit, graphs::Series};
 use leptos::prelude::*;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use ui_kit::live::Connection;
 
 const PROTOCOL: &str = "smartguard-live";
@@ -13,6 +13,8 @@ const MINIMUM_ROUND_TIMEOUT_SECONDS: f64 = 30.0;
 struct Update {
     at: i64,
     readings: BTreeMap<String, Reading>,
+    #[serde(default)]
+    unavailable: BTreeSet<String>,
 }
 
 thread_local! {
@@ -43,7 +45,9 @@ pub(crate) fn readings() -> Option<(i64, BTreeMap<String, Reading>)> {
 
 pub(crate) fn supplies(unit: Unit, id: u32) -> bool {
     let key = Series::new(unit, id).key();
-    LATEST.with(|latest| latest.with(|update| update.as_ref().is_some_and(|update| update.readings.contains_key(&key))))
+    LATEST.with(|latest| latest.with(|update| update.as_ref().is_some_and(|update| {
+        update.readings.contains_key(&key) || update.unavailable.contains(&key)
+    })))
 }
 
 pub(crate) fn reading(unit: Unit, id: u32) -> Option<Reading> {
@@ -66,7 +70,7 @@ pub(crate) fn connect(token: String) {
         if !crate::state::is_current(generation) { return; }
         LATEST.with(|latest| {
             if latest.with_untracked(|previous| previous.as_ref().is_some_and(|previous| previous.at >= update.at)) { return; }
-            crate::state::remember_round(update.at, &update.readings);
+            crate::state::remember_round(update.at, &update.readings, &update.unavailable);
             latest.set(Some(update));
         });
     }));
