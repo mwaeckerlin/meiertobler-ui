@@ -1,3 +1,6 @@
+- 2026-12-16 **1.0.44**
+    - Compile the accessible confirmation dialog in both device interfaces.
+
 - 2026-12-16 **1.0.43**
     - Share the startup screen, navigation, device panels and editing controls with VistaPool.
 

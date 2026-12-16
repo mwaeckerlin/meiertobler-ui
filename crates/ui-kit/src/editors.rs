@@ -67,13 +67,16 @@ pub fn WriteEditor(
                 {move || t("edit.save")}
             </button>
             <Popover anchor=save_button open=open on_dismiss=dismiss label=label closable=closable explicit_dismiss=explicit_dismiss>
-                {move || question.get().map(|text| view! {
-                    <div class="confirm" role="alertdialog" aria-label=text.clone() aria-live="assertive">
-                        <p>{text}</p>
-                        <button type="button" class="primary" data-popover-focus="true" on:click=move |_| on_confirm.run(())
-                            disabled=move || blocked.get()>{move || t("edit.confirm")}</button>
-                        <button type="button" on:click=move |_| on_cancel.run(())>{move || t("edit.cancel")}</button>
-                    </div>
+                {move || question.get().map(|text| {
+                    let label = text.clone();
+                    view! {
+                        <div class="confirm" role="alertdialog" aria-label=label aria-live="assertive">
+                            <p>{text}</p>
+                            <button type="button" class="primary" data-popover-focus="true" on:click=move |_| on_confirm.run(())
+                                disabled=move || blocked.get()>{move || t("edit.confirm")}</button>
+                            <button type="button" on:click=move |_| on_cancel.run(())>{move || t("edit.cancel")}</button>
+                        </div>
+                    }
                 })}
                 {move || busy.get().then(|| view! { <p class="message info" role="status">{t("edit.writing")}</p> })}
                 {feedback.run()}
