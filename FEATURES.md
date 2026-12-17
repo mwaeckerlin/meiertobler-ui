@@ -318,6 +318,8 @@ The user sees on the overview what each circuit is doing right now.
 
 The household enters the price components and fixed fees of its tariff in «Einstellungen». The calculation uses the recorded power readings and the projections described in F24. Electricity meter readings and a supplier's bill remain separate sources.
 
+When no tariff is configured, a short note below the totals links directly to the energy settings. A configured tariff can have a price of zero.
+
 **Energy.** The documented catalogue provides electrical power in whole kilowatts, with no energy counter. Each series uses the recorder interval and keepalive saved for its recording time. A recorded value holds until the next one if that arrives within their sum. While no following value has arrived, it can provisionally hold within that same allowance. If the allowance is exceeded, only the original recording interval counts and the rest is a gap. A missing value contributes no recorded energy; F24 projects the energy of that time separately. Coverage describes usable power data within the elapsed part of the selected period. Calculated quarter-hour energy is retained without a time limit after its raw readings expire. Limited power precision and changes between readings affect the estimate.
 
 **Heating circuits (F24).** The report lists each circuit under its installation name. Select the name to open its operating history for the report period.

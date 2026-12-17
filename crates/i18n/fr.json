@@ -400,6 +400,7 @@
  "energy.month": "Mois",
  "energy.next": "Plus tard",
  "energy.no_data": "Aucun relevé de puissance pour cette période.",
+ "energy.no_tariffs": "Aucun tarif d’électricité n’est configuré.",
  "energy.no_distribution_shares": "Aucune part pour cette période.",
  "energy.no_pool": "Pas de piscine",
  "energy.setup_tariff": "Configurer le tarif",

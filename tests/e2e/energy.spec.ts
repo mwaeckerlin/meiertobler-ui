@@ -736,6 +736,33 @@ test('F23 costs without a price the AIL dynamic tariff leaves for the user are m
   await expect(page.locator('table.energy-costs tfoot [data-partial]')).toHaveCount(0)
 })
 
+test('F23 energy costs link to the tariff settings when no tariff is configured', async ({ page }) => {
+  await loggedIn(page, 'postgres')
+  const original = (await (await page.request.get(`${base('postgres')}/api/energy/settings`)).json()).settings
+  const hint = page.locator('[data-energy="tariff_setup"]')
+  try {
+    await store(page, { ...original, periods: [] })
+    await energyPage(page)
+    await expect(page.locator('table.energy-costs')).toBeVisible()
+    await expect(hint).toContainText('Es sind keine Stromtarife konfiguriert.')
+    await hint.getByRole('link', { name: 'Energieeinstellungen öffnen' }).click()
+    await expect(page).toHaveURL(/\/settings#energy$/)
+    await expect(page.getByRole('heading', { level: 2, name: 'Energiekosten' })).toBeFocused()
+    await expect(page.locator('header.top')).toBeInViewport()
+    expect(await page.evaluate(() => window.scrollY)).toBe(0)
+
+    const zero = tariff()
+    zero.periods[0].components.forEach(component => { component.price = 0; component.price_low = 0 })
+    zero.periods[0].fees.forEach(fee => { fee.amount = 0 })
+    await store(page, zero)
+    await energyPage(page)
+    await expect(page.locator('table.energy-costs')).toBeVisible()
+    await expect(hint).toHaveCount(0)
+  } finally {
+    await store(page, original)
+  }
+})
+
 test('F23 without recording the energy view names the reason', async ({ page }) => {
   await loggedIn(page, 'live')
   await energyPage(page)
@@ -2374,7 +2401,7 @@ test('F23 F24 time before the first tariff period costs its prices and says so; 
     await page.reload()
     await expect(page.locator('table.energy-costs')).toBeVisible({ timeout: 5000 })
   }).toPass({ timeout: 90_000 })
-  await expect(tariffLink(page)).toHaveCount(0)
+  await expect(tariffLink(page)).toBeVisible()
   await expect(page.locator('[data-energy="untariffed"],[data-energy="untariffed_projected"],[data-energy="gaps"],[data-energy="tariff_assumed"]')).toHaveCount(0)
   await expect(tariffDetails(page)).toHaveCount(0)
   expect((await shownReport(page)).tariffs).toBe(false)

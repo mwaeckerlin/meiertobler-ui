@@ -1,3 +1,7 @@
+- 2026-12-17 **1.0.48**
+    - Fit notices to their text using the shared message layout.
+    - Link to the energy settings when the report has no configured tariff.
+
 - 2026-12-16 **1.0.47**
     - Keep energy chart controls active while the report updates.
 

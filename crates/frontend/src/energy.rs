@@ -635,6 +635,7 @@ fn PoolSimulation(
 #[component]
 fn ReportView(report: Report, recalculating: bool) -> impl IntoView {
     let summary = crate::energy_summary::summary(&report);
+    let no_tariffs = !report.tariffs;
     let empty = report.total.covered <= 0 && report.total.projected_seconds <= 0 && report.total.forecast_seconds <= 0;
     let labels: Vec<String> = report.rows.iter().map(|r| row_label(r, report.step)).collect();
     let (money, energy) = report_stacks(&report);
@@ -646,6 +647,12 @@ fn ReportView(report: Report, recalculating: bool) -> impl IntoView {
     }));
     view! {
         {summary}
+        {no_tariffs.then(|| view! {
+            <p class="facts" data-energy="tariff_setup">
+                {t("energy.no_tariffs")} " "
+                <a href=crate::state::url("settings#energy")>{t("energy.open_settings")}</a>
+            </p>
+        })}
         {empty.then(|| view! { <p data-energy="empty">{t("energy.no_data")}</p> })}
         {recalculating.then(|| view! { <p role="status" data-energy="recalculating">{t("energy.recalculating")}</p> })}
         <div class="grid">

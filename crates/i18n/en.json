@@ -400,6 +400,7 @@
  "energy.month": "Month",
  "energy.next": "Later",
  "energy.no_data": "No power readings for this period.",
+ "energy.no_tariffs": "No electricity tariffs are configured.",
  "energy.no_distribution_shares": "No shares for this period.",
  "energy.no_pool": "No pool",
  "energy.setup_tariff": "Set up tariff",

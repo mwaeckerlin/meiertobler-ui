@@ -13,6 +13,21 @@ async function settingsDialog (page: Page): Promise<void> {
 
 const field = settingField
 
+test('F20 scrolling through all settings keeps the main menu visible', async ({ page }) => {
+  await page.setViewportSize({ width: 1720, height: 1300 })
+  await loggedIn(page, 'postgres')
+  await page.goto(`${base('postgres')}/settings?all`)
+  const area = page.locator('main.app-main')
+  await expect(area.locator('#energy')).toBeAttached()
+  await expect.poll(() => area.evaluate(main => main.scrollHeight - main.clientHeight)).toBeGreaterThan(0)
+
+  await area.hover()
+  await page.mouse.wheel(0, 1800)
+  await expect.poll(() => area.evaluate(main => main.scrollTop)).toBeGreaterThan(0)
+  await expect(page.locator('header.top')).toBeInViewport({ ratio: 1 })
+  expect(await page.evaluate(() => window.scrollY)).toBe(0)
+})
+
 test('F20 the navigation opens Settings on the first click while device and recorder details arrive on System', async ({ page }) => {
   await loggedIn(page, 'postgres')
   await chooseLevel(page, 'expert')

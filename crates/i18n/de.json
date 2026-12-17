@@ -400,6 +400,7 @@
  "energy.month": "Monat",
  "energy.next": "Später",
  "energy.no_data": "Keine Leistungswerte für diesen Zeitraum.",
+ "energy.no_tariffs": "Es sind keine Stromtarife konfiguriert.",
  "energy.no_distribution_shares": "Keine Anteile in diesem Zeitraum.",
  "energy.no_pool": "Kein Schwimmbad",
  "energy.setup_tariff": "Tarif einrichten",

@@ -400,6 +400,7 @@
  "energy.month": "Mese",
  "energy.next": "Dopo",
  "energy.no_data": "Nessuna misura di potenza per questo periodo.",
+ "energy.no_tariffs": "Non è configurata alcuna tariffa elettrica.",
  "energy.no_distribution_shares": "Nessuna quota per questo periodo.",
  "energy.no_pool": "Nessuna piscina",
  "energy.setup_tariff": "Configura tariffa",
