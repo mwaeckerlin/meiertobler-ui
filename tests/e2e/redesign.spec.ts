@@ -1385,6 +1385,7 @@ test('F27 a lock that started more than two days ago names the time of its start
 
 test('F27 a lock that started in the newest quarter hour names its start once the recorder stored it, and is looked up until then', async ({ page }) => {
   let recordedStart: number | null = null
+  let inactiveSamples = 0
   let missingSamples = 0
   const activity: Array<{ time: string, event: string, details: unknown }> = []
   const note = (event: string, details: unknown): void => {
@@ -1423,6 +1424,7 @@ test('F27 a lock that started in the newest quarter hour names its start once th
       const frame = JSON.parse(payload)
       const reading = frame.readings?.['controller/2053']
       if (reading) note('live reading', { clock: frame.at, value: reading })
+      if (reading?.state === 'value' && reading.value === false) inactiveSamples += 1
       if (reading?.state === 'missing') missingSamples += 1
     })
   })
@@ -1433,10 +1435,16 @@ test('F27 a lock that started in the newest quarter hour names its start once th
   // dashboard's history reads and live refreshes are outside this observation.
   await page.goto(`${base('postgres')}/changes`)
   await expect(page.getByRole('heading', { level: 1, name: 'Änderungen' })).toBeVisible()
+  // A new browser can receive the last recorder round from the preceding test.
+  // Wait until the recorder and the status have both seen this test's inactive lock.
+  const beforeInactive = inactiveSamples
+  await expect.poll(() => inactiveSamples, { timeout: 60_000 }).toBeGreaterThan(beforeInactive)
+  await expect(lockButton(page)).toHaveCount(0)
+  const beforeActivation = requests.length
   await fake('values', 'POST', { unit: 'controller', id: 2053, value: true })
   // the first lookup finds no change: the button names the first reading, and the next round looks again
   await expect(lockButton(page)).toHaveText(/^EVU-Sperre bereits gemeldet: /, { timeout: 60_000 })
-  await expect.poll(() => requests.length, { timeout: 30_000 }).toBeGreaterThanOrEqual(4)
+  await expect.poll(() => requests.length - beforeActivation, { timeout: 30_000 }).toBeGreaterThanOrEqual(4)
   const start = Math.floor(Date.now() / 60_000) * 60
   recordedStart = start
   const time = await localClock(page)

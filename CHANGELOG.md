@@ -1,3 +1,6 @@
+- 2026-12-18 **1.0.53**
+    - Start the utility-lock browser test from an observed inactive recorder sample.
+
 - 2026-12-17 **1.0.52**
     - Include the sequence of readings and requests when the utility-lock browser test fails.
 
