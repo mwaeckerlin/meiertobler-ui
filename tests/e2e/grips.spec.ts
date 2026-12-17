@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page, type Route } from '@playwright/test'
 import { base, card, loggedIn, reset, resetView } from './stack'
 
 async function centre (element: Locator) {
@@ -20,17 +20,39 @@ async function holdRecordedHistory (page: Page) {
   await expect(card(page, 'chart:outdoor').locator('path.series[d*="L"]').first()).toBeAttached({ timeout: 60_000 })
   // Stop the previous overview's polling before holding any request for the new page.
   await page.goto('about:blank')
-  let release!: () => void
+  let openGate!: () => void
   let received!: () => void
-  const gate = new Promise<void>(ready => { release = ready })
+  let released = false
+  const pending = new Set<Promise<void>>()
+  const gate = new Promise<void>(ready => { openGate = ready })
   const waiting = new Promise<void>(ready => { received = ready })
-  await page.route('**/api/history?**', async route => {
+  const release = () => {
+    released = true
+    openGate()
+  }
+  const deliver = async (route: Route) => {
     const answer = await route.fetch()
     received()
     await gate
     await route.fulfill({ response: answer })
+  }
+  await page.route('**/api/history?**', async route => {
+    if (released) {
+      await route.continue()
+      return
+    }
+    const delivery = deliver(route)
+    pending.add(delivery)
+    try { await delivery }
+    finally { pending.delete(delivery) }
   })
-  return { waiting, release }
+  const finish = async () => {
+    release()
+    // Leave the route registered until the page fixture closes. Removing it
+    // can continue a request while its held response is being delivered.
+    await Promise.all(pending)
+  }
+  return { waiting, release, finish }
 }
 
 test.beforeEach(async ({ page }) => { await reset(); await loggedIn(page, 'postgres'); await resetView(page, 'postgres'); await page.reload() })
@@ -173,7 +195,7 @@ test('F28 F30 selected readings use the same grip inside the chart dialog and sa
 
 test('F28 arriving chart histories preserve the hovered last row until a long drag ends', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 850 })
-  const { waiting, release } = await holdRecordedHistory(page)
+  const { waiting, release, finish } = await holdRecordedHistory(page)
   try {
     await page.goto(base('postgres'))
     await waiting
@@ -230,12 +252,12 @@ test('F28 arriving chart histories preserve the hovered last row until a long dr
       await expect(last).toHaveAttribute('data-drop-target','after')
     } finally { await page.mouse.up() }
     await expect.poll(() => lastSavedChart(page)).toBe('chart:outdoor')
-  } finally { release(); await page.unrouteAll({ behavior: 'wait' }) }
+  } finally { await finish() }
 })
 
 test('F28 a grip under the pointer remains pressable as the first chart history arrives', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
-  const { waiting, release } = await holdRecordedHistory(page)
+  const { waiting, release, finish } = await holdRecordedHistory(page)
   try {
     await page.goto(base('postgres'))
     await waiting
@@ -252,5 +274,5 @@ test('F28 a grip under the pointer remains pressable as the first chart history 
     await page.mouse.down()
     try { await expect(tile).toHaveAttribute('data-dragging', '') }
     finally { await page.mouse.up() }
-  } finally { release(); await page.unrouteAll({ behavior: 'wait' }) }
+  } finally { await finish() }
 })

@@ -1,3 +1,7 @@
+- 2026-12-17 **1.0.51**
+    - Keep the recorded start of a utility lock through a missing reading.
+    - Finish held history responses before the drag tests close the page.
+
 - 2026-12-17 **1.0.50**
     - Keep navigation visible when opening tariff settings or scrolling.
     - Install the utility-lock history fixture before the status component starts.

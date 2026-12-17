@@ -1384,14 +1384,18 @@ test('F27 a lock that started more than two days ago names the time of its start
 })
 
 test('F27 a lock that started in the newest quarter hour names its start once the recorder stored it, and is looked up until then', async ({ page }) => {
-  // the clock of the page stands five minutes into a quarter hour that has passed, and the lock started a minute before that:
-  // the newest average of the history holds values without and with the lock
-  const now = Math.floor((Date.now() / 1000 - 600) / 900) * 900 + 300
-  await page.clock.setFixedTime(new Date(now * 1000))
-  const start = now - 60
-  let stored = false
+  let recordedStart: number | null = null
+  let missingSamples = 0
+  page.on('websocket', socket => {
+    if (!socket.url().endsWith('/api/live')) return
+    socket.on('framereceived', ({ payload }) => {
+      if (typeof payload !== 'string') return
+      const reading = JSON.parse(payload).readings?.['controller/2053']
+      if (reading?.state === 'missing') missingSamples += 1
+    })
+  })
   // Install the fixture before the status component can start its first lookup.
-  const requests = await mockLockHistory(page, (from, to) => lockHistory(from, to, stored ? start : null))
+  const requests = await mockLockHistory(page, (from, to) => lockHistory(from, to, recordedStart))
   await loggedIn(page, 'postgres')
   // The status button is global. Leave the overview before enabling the lock so the
   // dashboard's history reads and live refreshes are outside this observation.
@@ -1401,7 +1405,8 @@ test('F27 a lock that started in the newest quarter hour names its start once th
   // the first lookup finds no change: the button names the first reading, and the next round looks again
   await expect(lockButton(page)).toHaveText(/^EVU-Sperre bereits gemeldet: /, { timeout: 60_000 })
   await expect.poll(() => requests.length, { timeout: 30_000 }).toBeGreaterThanOrEqual(4)
-  stored = true
+  const start = Math.floor(Date.now() / 60_000) * 60
+  recordedStart = start
   const time = await localClock(page)
   await expect(lockButton(page)).toHaveText(`EVU-Sperre aufgezeichnet: ${time(start)}`, { timeout: 60_000 })
   const count = requests.length
@@ -1413,7 +1418,18 @@ test('F27 a lock that started in the newest quarter hour names its start once th
   // three later rounds had time to look up the start again, whatever their cadence.
   await expect.poll(() => recorderPolls, { timeout: 30_000 }).toBeGreaterThanOrEqual(4)
   expect(requests.slice(count), 'no history requests after the start was found').toEqual([])
+
+  const beforeMissing = missingSamples
+  await fake('values', 'POST', { unit: 'controller', id: 2053, value: null })
+  await expect.poll(() => missingSamples, { timeout: 30_000 }).toBeGreaterThan(beforeMissing)
+  await expect(lockButton(page)).toHaveCount(0)
+  const pollsAfterMissing = recorderPolls
+  await expect.poll(() => recorderPolls, { timeout: 30_000 }).toBeGreaterThanOrEqual(pollsAfterMissing + 2)
+  await fake('values', 'POST', { unit: 'controller', id: 2053, value: true })
   await expect(lockButton(page)).toHaveText(`EVU-Sperre aufgezeichnet: ${time(start)}`)
+  const pollsAfterRecovery = recorderPolls
+  await expect.poll(() => recorderPolls, { timeout: 30_000 }).toBeGreaterThanOrEqual(pollsAfterRecovery + 2)
+  expect(requests.slice(count), 'the same lock keeps its recorded start across a missing sample').toEqual([])
 })
 
 test('F27 averages alone name no exact start of a lock: the button keeps the first reading and nothing is looked up again', async ({ page }) => {

@@ -204,8 +204,10 @@ pub fn start() {
             if !live() {
                 return;
             }
-            let active = last_known(Unit::Controller, LOCK).and_then(|(a, _)| a.reading.number()).is_some_and(|v| v >= 0.5);
-            if active && (!lock_was_active || lookup_again) {
+            let active = last_known(Unit::Controller, LOCK)
+                .and_then(|(answer, _)| answer.reading.number())
+                .map(|value| value >= 0.5);
+            if active == Some(true) && (!lock_was_active || lookup_again) {
                 let recorded = RECORDER.with(|r| r.with_untracked(|r| matches!(r, Some(Ok(info)) if info.active)));
                 let lookup = if recorded { lock_start().await } else { Lookup::Unknown };
                 if !live() {
@@ -221,11 +223,12 @@ pub fn start() {
                 let first_seen = LOCK_SINCE.with(|l| l.get_untracked()).filter(|_| lock_was_active);
                 let since = found.or(first_seen).or(Some(Since::FirstSeen(last_known(Unit::Controller, LOCK).map_or(now_seconds(), |(_, at)| at))));
                 LOCK_SINCE.with(|l| l.set(since));
-            } else if !active {
+            } else if active == Some(false) {
                 lookup_again = false;
                 LOCK_SINCE.with(|l| l.set(None));
             }
-            lock_was_active = active;
+            // A missing reading leaves the last observed lock state in effect.
+            lock_was_active = active.unwrap_or(lock_was_active);
             TICK.with(|t| t.update(|n| *n += 1));
             gloo_timers::future::TimeoutFuture::new((interval() * 1000.0) as u32).await;
         }
