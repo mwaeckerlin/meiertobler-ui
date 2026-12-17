@@ -1386,11 +1386,43 @@ test('F27 a lock that started more than two days ago names the time of its start
 test('F27 a lock that started in the newest quarter hour names its start once the recorder stored it, and is looked up until then', async ({ page }) => {
   let recordedStart: number | null = null
   let missingSamples = 0
+  const activity: Array<{ time: string, event: string, details: unknown }> = []
+  const note = (event: string, details: unknown): void => {
+    activity.push({ time: new Date().toISOString(), event, details })
+    if (activity.length > 200) activity.shift()
+  }
+  const relevant = (requestUrl: string): string | undefined => {
+    const url = new URL(requestUrl)
+    if (url.pathname.endsWith('/datapoints/2053') || url.pathname === '/api/session') return url.pathname
+    if (url.pathname === '/api/history' && url.searchParams.get('series') === 'controller/2053') return url.pathname + url.search
+    return undefined
+  }
+  page.on('requestfailed', request => {
+    const route = relevant(request.url())
+    if (route) note('failed request', { route, reason: request.failure()?.errorText })
+  })
+  page.on('response', async response => {
+    const route = relevant(response.url())
+    if (!route) return
+    const status = response.status()
+    if (!route.endsWith('/datapoints/2053') || !response.ok()) {
+      note('response', { route, status })
+      return
+    }
+    const clock = response.headers()['x-smartguard-observed-at']
+    const body = await response.json().catch(() => null)
+    note('direct reading', { clock, value: body?.reading })
+  })
+  page.on('framenavigated', frame => {
+    if (frame === page.mainFrame()) note('main frame', new URL(frame.url()).pathname)
+  })
   page.on('websocket', socket => {
     if (!socket.url().endsWith('/api/live')) return
     socket.on('framereceived', ({ payload }) => {
       if (typeof payload !== 'string') return
-      const reading = JSON.parse(payload).readings?.['controller/2053']
+      const frame = JSON.parse(payload)
+      const reading = frame.readings?.['controller/2053']
+      if (reading) note('live reading', { clock: frame.at, value: reading })
       if (reading?.state === 'missing') missingSamples += 1
     })
   })
@@ -1410,6 +1442,7 @@ test('F27 a lock that started in the newest quarter hour names its start once th
   const time = await localClock(page)
   await expect(lockButton(page)).toHaveText(`EVU-Sperre aufgezeichnet: ${time(start)}`, { timeout: 60_000 })
   const count = requests.length
+  note('start displayed', { start, count })
   let recorderPolls = 0
   page.on('response', response => {
     if (response.ok() && new URL(response.url()).pathname === '/api/recorder') recorderPolls += 1
@@ -1417,7 +1450,7 @@ test('F27 a lock that started in the newest quarter hour names its start once th
   // Each round starts with the recorder response. The fourth response confirms that
   // three later rounds had time to look up the start again, whatever their cadence.
   await expect.poll(() => recorderPolls, { timeout: 30_000 }).toBeGreaterThanOrEqual(4)
-  expect(requests.slice(count), 'no history requests after the start was found').toEqual([])
+  expect(requests.slice(count), `no history requests after the start was found\n${JSON.stringify(activity)}`).toEqual([])
 
   const beforeMissing = missingSamples
   await fake('values', 'POST', { unit: 'controller', id: 2053, value: null })
@@ -1429,7 +1462,7 @@ test('F27 a lock that started in the newest quarter hour names its start once th
   await expect(lockButton(page)).toHaveText(`EVU-Sperre aufgezeichnet: ${time(start)}`)
   const pollsAfterRecovery = recorderPolls
   await expect.poll(() => recorderPolls, { timeout: 30_000 }).toBeGreaterThanOrEqual(pollsAfterRecovery + 2)
-  expect(requests.slice(count), 'the same lock keeps its recorded start across a missing sample').toEqual([])
+  expect(requests.slice(count), 'the same lock keeps its recorded start across a missing sample\n' + JSON.stringify(activity)).toEqual([])
 })
 
 test('F27 averages alone name no exact start of a lock: the button keeps the first reading and nothing is looked up again', async ({ page }) => {

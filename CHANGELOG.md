@@ -1,3 +1,6 @@
+- 2026-12-17 **1.0.52**
+    - Include the sequence of readings and requests when the utility-lock browser test fails.
+
 - 2026-12-17 **1.0.51**
     - Keep the recorded start of a utility lock through a missing reading.
     - Finish held history responses before the drag tests close the page.
