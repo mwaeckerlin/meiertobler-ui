@@ -747,8 +747,10 @@ test('F23 energy costs link to the tariff settings when no tariff is configured'
     await expect(hint).toContainText('Es sind keine Stromtarife konfiguriert.')
     await hint.getByRole('link', { name: 'Energieeinstellungen öffnen' }).click()
     await expect(page).toHaveURL(/\/settings#energy$/)
-    await expect(page.getByRole('heading', { level: 2, name: 'Energiekosten' })).toBeFocused()
-    await expect(page.locator('header.top')).toBeInViewport()
+    const heading = page.getByRole('heading', { level: 2, name: 'Energiekosten' })
+    await expect(heading).toBeFocused()
+    await expect(heading).toBeInViewport()
+    await expect(page.locator('header.top')).toBeInViewport({ ratio: 1 })
     expect(await page.evaluate(() => window.scrollY)).toBe(0)
 
     const zero = tariff()

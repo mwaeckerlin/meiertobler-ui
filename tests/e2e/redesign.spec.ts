@@ -1389,13 +1389,14 @@ test('F27 a lock that started in the newest quarter hour names its start once th
   const now = Math.floor((Date.now() / 1000 - 600) / 900) * 900 + 300
   await page.clock.setFixedTime(new Date(now * 1000))
   const start = now - 60
+  let stored = false
+  // Install the fixture before the status component can start its first lookup.
+  const requests = await mockLockHistory(page, (from, to) => lockHistory(from, to, stored ? start : null))
   await loggedIn(page, 'postgres')
   // The status button is global. Leave the overview before enabling the lock so the
   // dashboard's history reads and live refreshes are outside this observation.
   await page.goto(`${base('postgres')}/changes`)
   await expect(page.getByRole('heading', { level: 1, name: 'Änderungen' })).toBeVisible()
-  let stored = false
-  const requests = await mockLockHistory(page, (from, to) => lockHistory(from, to, stored ? start : null))
   await fake('values', 'POST', { unit: 'controller', id: 2053, value: true })
   // the first lookup finds no change: the button names the first reading, and the next round looks again
   await expect(lockButton(page)).toHaveText(/^EVU-Sperre bereits gemeldet: /, { timeout: 60_000 })

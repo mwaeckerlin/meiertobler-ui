@@ -2,6 +2,7 @@
 export async function withExpandedApp (page, capture) {
   const rules = [
     ['.app-layout', 'block-size', 'auto'],
+    ['.app-layout', 'position', 'static'],
     ['.app-main', 'overflow', 'visible'],
     [':is(.overview, .energy-page) > .page-head', 'position', 'static']
   ]

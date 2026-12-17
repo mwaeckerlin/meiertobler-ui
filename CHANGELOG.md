@@ -1,3 +1,7 @@
+- 2026-12-17 **1.0.50**
+    - Keep navigation visible when opening tariff settings or scrolling.
+    - Install the utility-lock history fixture before the status component starts.
+
 - 2026-12-17 **1.0.49**
     - Give the container build user a writable cache for Git dependencies.
 
