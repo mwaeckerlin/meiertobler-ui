@@ -1,3 +1,6 @@
+- 2026-12-17 **1.0.49**
+    - Give the container build user a writable cache for Git dependencies.
+
 - 2026-12-17 **1.0.48**
     - Fit notices to their text using the shared message layout.
     - Link to the energy settings when the report has no configured tariff.
