@@ -1,3 +1,6 @@
+- 2026-12-18 **1.0.55**
+    - Measure the visible legend label itself in the phone-size browser test.
+
 - 2026-12-18 **1.0.54**
     - Start all utility-lock history fixtures from an inactive recorder sample and check subsequent status rounds.
 

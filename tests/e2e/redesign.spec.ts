@@ -1807,13 +1807,14 @@ for (const width of [1280, 320]) {
         await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
         await inSeries(chart, async list => { await list.locator('[data-series="1/1/5222"] input').check() })
         await page.keyboard.press('Escape')
-        const name = chart.locator('.chart-ends li[data-series="1/1/5222"] > span:not(.series-value)')
+        const name = chart.locator('.chart-ends [data-edit-label="1/1/5222"]')
+        await expect(name).toContainText(/Auslegungs\u00ad?temperatur/)
         await expect(name).toBeVisible()
+        await name.scrollIntoViewIfNeeded()
         await expect.poll(() => name.evaluate(el => {
-          const range = document.createRange()
-          range.selectNodeContents(el)
-          return new Set(Array.from(range.getClientRects(), rect => Math.round(rect.top))).size
-        })).toBeGreaterThan(1)
+          const lines = Array.from(el.getClientRects()).filter(rect => rect.width > 0 && rect.height > 0)
+          return new Set(lines.map(rect => Math.round(rect.top))).size
+        }), 'the visible series name wraps at twice the phone text size').toBeGreaterThan(1)
       }
       await openChartMenu(chart)
       const table = chart.locator('.chart-options .table')
