@@ -1,3 +1,6 @@
+- 2026-12-18 **1.0.56**
+    - Measure card title styles while the titles are connected and report the browser requests when startup fails.
+
 - 2026-12-18 **1.0.55**
     - Measure the visible legend label itself in the phone-size browser test.
 

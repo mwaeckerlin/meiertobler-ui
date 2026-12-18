@@ -28,14 +28,22 @@ test('F22 a building shows its effective heating target and an external pool sho
 
 test('F28 dashboard readings, charts and System cards share title typography', async ({ page }) => {
   await loggedIn(page, 'postgres')
-  const titleStyle = (heading: Locator) => heading.evaluate(el => {
-    const box = getComputedStyle(el)
-    const text = getComputedStyle(el.querySelector('button') ?? el)
-    return {
-      typography: [text.fontFamily, text.fontSize, text.fontWeight, text.lineHeight, text.color],
-      insets: [box.paddingBlockStart, box.paddingBlockEnd, box.paddingInlineStart, box.paddingInlineEnd]
-    }
-  })
+  const titleStyle = async (heading: Locator) => {
+    let style: { typography: string[], insets: string[] } | undefined
+    await expect.poll(async () => {
+      style = await heading.evaluate(el => {
+        if (!el.isConnected) return undefined
+        const box = getComputedStyle(el)
+        const text = getComputedStyle(el.querySelector('button') ?? el)
+        return {
+          typography: [text.fontFamily, text.fontSize, text.fontWeight, text.lineHeight, text.color],
+          insets: [box.paddingBlockStart, box.paddingBlockEnd, box.paddingInlineStart, box.paddingInlineEnd]
+        }
+      })
+      return style
+    }, 'the title stays connected while its computed style is measured').toBeDefined()
+    return style!
+  }
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 900 })
     await page.goto(base('postgres'))

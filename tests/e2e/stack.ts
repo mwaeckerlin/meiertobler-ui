@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { expect, type BrowserContext, type Locator, type Page } from '@playwright/test'
+import { expect, type BrowserContext, type Locator, type Page, type Request, type Response } from '@playwright/test'
 // @ts-expect-error the stack module is plain JavaScript
 import { compose, stackState } from '../stack.mjs'
 
@@ -127,14 +127,40 @@ export const deviceValue = async (unit: string, id: number): Promise<unknown> =>
 
 export async function login (page: Page, variant: Variant, secret = password()): Promise<void> {
   const url = base(variant)
-  const document = await page.goto(url).catch((error: unknown) => {
-    if (!(error instanceof Error) || !error.message.includes('net::ERR_NETWORK_CHANGED')) throw error
-    return page.goto(url)
-  })
-  expect(document?.status(), `SmartGuard document for ${variant}`).toBe(200)
   const name = page.getByLabel('Benutzername')
   const startupAlert = page.locator('#startup[data-state="failed"]').getByRole('alert')
-  await expect(name.or(startupAlert), `SmartGuard login form or startup result for ${variant}`).toBeVisible()
+  const paths = new Set(['/', '/boot.js', '/pkg/frontend.js', '/pkg/frontend_bg.wasm', '/api/auth', '/api/session'])
+  const activity: string[] = []
+  const started = performance.now()
+  const record = (request: Request, event: string) => {
+    const target = new URL(request.url())
+    if (request.method() !== 'GET' || target.origin !== url || !paths.has(target.pathname)) return
+    activity.push(`${Math.round(performance.now() - started)}ms ${target.pathname} ${event}`)
+    if (activity.length > 30) activity.shift()
+  }
+  const requested = (request: Request) => record(request, 'requested')
+  const responded = (response: Response) => record(response.request(), String(response.status()))
+  const finished = (request: Request) => record(request, 'finished')
+  const failed = (request: Request) => record(request, request.failure()?.errorText.match(/^net::[A-Z_]+$/)?.[0] ?? 'network failure')
+  page.on('request', requested)
+  page.on('response', responded)
+  page.on('requestfinished', finished)
+  page.on('requestfailed', failed)
+  try {
+    const document = await page.goto(url).catch((error: unknown) => {
+      if (!(error instanceof Error) || !error.message.includes('net::ERR_NETWORK_CHANGED')) throw error
+      return page.goto(url)
+    })
+    expect(document?.status(), `SmartGuard document for ${variant}`).toBe(200)
+    await expect(name.or(startupAlert), `SmartGuard login form or startup result for ${variant}`).toBeVisible()
+  } catch (cause) {
+    throw new Error(`SmartGuard startup for ${variant}: ${JSON.stringify(activity)}`, { cause })
+  } finally {
+    page.off('request', requested)
+    page.off('response', responded)
+    page.off('requestfinished', finished)
+    page.off('requestfailed', failed)
+  }
   if (await startupAlert.isVisible()) {
     throw new Error(`SmartGuard startup for ${variant}: ${await startupAlert.innerText()}`)
   }
