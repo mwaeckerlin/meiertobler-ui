@@ -1,3 +1,6 @@
+- 2026-12-18 **1.0.54**
+    - Start all utility-lock history fixtures from an inactive recorder sample and check subsequent status rounds.
+
 - 2026-12-18 **1.0.53**
     - Start the utility-lock browser test from an observed inactive recorder sample.
 

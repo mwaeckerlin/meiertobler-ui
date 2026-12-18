@@ -1363,6 +1363,45 @@ async function mockLockHistory (page: Page, answer: (from: number, to: number) =
 }
 
 const lockButton = (page: Page): Locator => page.locator('header.top .status-area button.command')
+
+type LockReading = { state: string, value?: unknown }
+
+/** Start from a recorder round after opening Changes, away from dashboard history requests. */
+async function activateObservedLock (page: Page, requests: readonly unknown[], observe?: (clock: number, reading: LockReading) => void): Promise<number> {
+  let inactiveSamples = 0
+  page.on('websocket', socket => {
+    if (!socket.url().endsWith('/api/live')) return
+    socket.on('framereceived', ({ payload }) => {
+      if (typeof payload !== 'string') return
+      const frame = JSON.parse(payload)
+      const reading: LockReading | undefined = frame.readings?.['controller/2053']
+      if (!reading) return
+      if (reading.state === 'value' && reading.value === false) inactiveSamples += 1
+      observe?.(frame.at, reading)
+    })
+  })
+  await loggedIn(page, 'postgres')
+  await page.goto(`${base('postgres')}/changes`)
+  await expect(page.getByRole('heading', { level: 1, name: 'Änderungen' })).toBeVisible()
+  // The first frame can carry the last recorder round from the preceding test.
+  const beforeInactive = inactiveSamples
+  await expect.poll(() => inactiveSamples, { timeout: 60_000 }).toBeGreaterThan(beforeInactive)
+  await expect(lockButton(page)).toHaveCount(0)
+  const beforeActivation = requests.length
+  await activateGrid()
+  return beforeActivation
+}
+
+/** Each later status round starts by fetching recorder metadata. */
+function observeStatusRounds (page: Page): () => number {
+  let rounds = 0
+  page.on('response', response => {
+    const url = new URL(response.url())
+    if (response.ok() && url.pathname === '/api/recorder' && url.searchParams.get('renew') === 'false') rounds += 1
+  })
+  return () => rounds
+}
+
 async function localClock (page: Page): Promise<(seconds: number) => string> {
   const timeZone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)
   const formatter = new Intl.DateTimeFormat('de-CH', { timeZone, hour: '2-digit', minute: '2-digit' })
@@ -1373,19 +1412,18 @@ test('F27 a lock that started more than two days ago names the time of its start
   // Three days and two hours ago, so the clock time differs from a live reading today.
   const start = Math.floor((Date.now() / 1000 - 3 * 86400 - 2 * 3600) / 60) * 60
   const requests = await mockLockHistory(page, (from, to) => lockHistory(from, to, start))
-  await loggedIn(page, 'postgres')
-  await fake('values', 'POST', { unit: 'controller', id: 2053, value: true })
+  const beforeActivation = await activateObservedLock(page, requests)
   const time = await localClock(page)
   await expect(lockButton(page)).toHaveText(`EVU-Sperre aufgezeichnet: ${time(start)}`, { timeout: 60_000 })
   // the first request spans seven days, the second at most two around the start
-  expect(requests[0].to - requests[0].from, 'seven days of averages').toBe(7 * 86400)
-  expect(requests[1].to - requests[1].from, 'single readings of at most two days').toBeLessThanOrEqual(2 * 86400)
-  expect(requests[1].from <= start && start < requests[1].to, 'around the start').toBe(true)
+  const [coarse, fine] = requests.slice(beforeActivation)
+  expect(coarse.to - coarse.from, 'seven days of averages').toBe(7 * 86400)
+  expect(fine.to - fine.from, 'single readings of at most two days').toBeLessThanOrEqual(2 * 86400)
+  expect(fine.from <= start && start < fine.to, 'around the start').toBe(true)
 })
 
 test('F27 a lock that started in the newest quarter hour names its start once the recorder stored it, and is looked up until then', async ({ page }) => {
   let recordedStart: number | null = null
-  let inactiveSamples = 0
   let missingSamples = 0
   const activity: Array<{ time: string, event: string, details: unknown }> = []
   const note = (event: string, details: unknown): void => {
@@ -1417,31 +1455,12 @@ test('F27 a lock that started in the newest quarter hour names its start once th
   page.on('framenavigated', frame => {
     if (frame === page.mainFrame()) note('main frame', new URL(frame.url()).pathname)
   })
-  page.on('websocket', socket => {
-    if (!socket.url().endsWith('/api/live')) return
-    socket.on('framereceived', ({ payload }) => {
-      if (typeof payload !== 'string') return
-      const frame = JSON.parse(payload)
-      const reading = frame.readings?.['controller/2053']
-      if (reading) note('live reading', { clock: frame.at, value: reading })
-      if (reading?.state === 'value' && reading.value === false) inactiveSamples += 1
-      if (reading?.state === 'missing') missingSamples += 1
-    })
-  })
   // Install the fixture before the status component can start its first lookup.
   const requests = await mockLockHistory(page, (from, to) => lockHistory(from, to, recordedStart))
-  await loggedIn(page, 'postgres')
-  // The status button is global. Leave the overview before enabling the lock so the
-  // dashboard's history reads and live refreshes are outside this observation.
-  await page.goto(`${base('postgres')}/changes`)
-  await expect(page.getByRole('heading', { level: 1, name: 'Änderungen' })).toBeVisible()
-  // A new browser can receive the last recorder round from the preceding test.
-  // Wait until the recorder and the status have both seen this test's inactive lock.
-  const beforeInactive = inactiveSamples
-  await expect.poll(() => inactiveSamples, { timeout: 60_000 }).toBeGreaterThan(beforeInactive)
-  await expect(lockButton(page)).toHaveCount(0)
-  const beforeActivation = requests.length
-  await fake('values', 'POST', { unit: 'controller', id: 2053, value: true })
+  const beforeActivation = await activateObservedLock(page, requests, (clock, reading) => {
+    note('live reading', { clock, value: reading })
+    if (reading.state === 'missing') missingSamples += 1
+  })
   // the first lookup finds no change: the button names the first reading, and the next round looks again
   await expect(lockButton(page)).toHaveText(/^EVU-Sperre bereits gemeldet: /, { timeout: 60_000 })
   await expect.poll(() => requests.length - beforeActivation, { timeout: 30_000 }).toBeGreaterThanOrEqual(4)
@@ -1451,25 +1470,22 @@ test('F27 a lock that started in the newest quarter hour names its start once th
   await expect(lockButton(page)).toHaveText(`EVU-Sperre aufgezeichnet: ${time(start)}`, { timeout: 60_000 })
   const count = requests.length
   note('start displayed', { start, count })
-  let recorderPolls = 0
-  page.on('response', response => {
-    if (response.ok() && new URL(response.url()).pathname === '/api/recorder') recorderPolls += 1
-  })
+  const recorderPolls = observeStatusRounds(page)
   // Each round starts with the recorder response. The fourth response confirms that
   // three later rounds had time to look up the start again, whatever their cadence.
-  await expect.poll(() => recorderPolls, { timeout: 30_000 }).toBeGreaterThanOrEqual(4)
+  await expect.poll(recorderPolls, { timeout: 30_000 }).toBeGreaterThanOrEqual(4)
   expect(requests.slice(count), `no history requests after the start was found\n${JSON.stringify(activity)}`).toEqual([])
 
   const beforeMissing = missingSamples
   await fake('values', 'POST', { unit: 'controller', id: 2053, value: null })
   await expect.poll(() => missingSamples, { timeout: 30_000 }).toBeGreaterThan(beforeMissing)
   await expect(lockButton(page)).toHaveCount(0)
-  const pollsAfterMissing = recorderPolls
-  await expect.poll(() => recorderPolls, { timeout: 30_000 }).toBeGreaterThanOrEqual(pollsAfterMissing + 2)
-  await fake('values', 'POST', { unit: 'controller', id: 2053, value: true })
+  const pollsAfterMissing = recorderPolls()
+  await expect.poll(recorderPolls, { timeout: 30_000 }).toBeGreaterThanOrEqual(pollsAfterMissing + 2)
+  await activateGrid()
   await expect(lockButton(page)).toHaveText(`EVU-Sperre aufgezeichnet: ${time(start)}`)
-  const pollsAfterRecovery = recorderPolls
-  await expect.poll(() => recorderPolls, { timeout: 30_000 }).toBeGreaterThanOrEqual(pollsAfterRecovery + 2)
+  const pollsAfterRecovery = recorderPolls()
+  await expect.poll(recorderPolls, { timeout: 30_000 }).toBeGreaterThanOrEqual(pollsAfterRecovery + 2)
   expect(requests.slice(count), 'the same lock keeps its recorded start across a missing sample\n' + JSON.stringify(activity)).toEqual([])
 })
 
@@ -1477,12 +1493,11 @@ test('F27 averages alone name no exact start of a lock: the button keeps the fir
   const start = Math.floor((Date.now() / 1000 - 3 * 86400) / 60) * 60
   // the service answers averages also for the span of the single readings, as where the raw retention lies before it
   const requests = await mockLockHistory(page, (from, to) => lockHistory(from, to, start, false))
-  await loggedIn(page, 'postgres')
-  await fake('values', 'POST', { unit: 'controller', id: 2053, value: true })
+  const beforeActivation = await activateObservedLock(page, requests)
   await expect(lockButton(page)).toHaveText(/^EVU-Sperre bereits gemeldet: /, { timeout: 60_000 })
-  await expect.poll(() => requests.length, { timeout: 30_000 }).toBe(2)
-  await page.waitForTimeout(10_000)
-  expect(requests.length, 'no lookup again without single readings').toBe(2)
+  await expect.poll(() => requests.length - beforeActivation, { timeout: 30_000 }).toBe(2)
+  await expect.poll(observeStatusRounds(page), { timeout: 30_000 }).toBeGreaterThanOrEqual(4)
+  expect(requests.length - beforeActivation, 'no lookup again without single readings').toBe(2)
   await expect(lockButton(page)).not.toHaveText(/aufgezeichnet/)
 })
 
@@ -1491,11 +1506,10 @@ test('F27 a lock recorded only in the running quarter hour, whose average lies a
   // the running bucket alone, every value with the lock, its middle five minutes after now; no span has single readings
   const middle = begin + 300
   const requests = await mockLockHistory(page, () => ({ active: true, resolution: 'aggregate', series: { 'controller/2053': [{ t: middle, v: 1, min: 1, max: 1 }] } }))
-  await loggedIn(page, 'postgres')
-  await fake('values', 'POST', { unit: 'controller', id: 2053, value: true })
+  const beforeActivation = await activateObservedLock(page, requests)
   const button = lockButton(page)
   await expect(button).toHaveText(/^EVU-Sperre bereits gemeldet: \d{2}\.\d{2}\.\d{4},\s\d{2}:\d{2}$/, { timeout: 60_000 })
-  await expect.poll(() => requests.length, { timeout: 30_000 }).toBeGreaterThanOrEqual(2)
+  await expect.poll(() => requests.length - beforeActivation, { timeout: 30_000 }).toBeGreaterThanOrEqual(2)
   // the time is that of a reading of this page, between the start of the case and now: never the middle of the average
   const end = Math.floor(Date.now() / 1000)
   const minutes = new Set<string>()
