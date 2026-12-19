@@ -1599,22 +1599,7 @@ async fn dialog_in_effect(state: &AppState, snapshot: &mut Snapshot) -> Result<(
 /// The operating settings as the settings dialog shows them: the value in effect and its source per
 /// field. The fields are the safe operating settings; no address, secret or credential is among them.
 fn effective_operating(state: &AppState, dialog: &BTreeMap<String, String>) -> Value {
-    let fields: Vec<Value> = crate::operating::FIELDS
-        .iter()
-        .map(|field| {
-            let (value, source) = crate::operating::effective(field, &state.settings.variables, dialog);
-            json!({
-                "name": field.name,
-                "kind": field.kind,
-                "default": field.default,
-                "variable": state.settings.variables.get(field.name),
-                "dialog": dialog.get(field.name),
-                "value": value,
-                "source": source,
-            })
-        })
-        .collect();
-    json!(fields)
+    live_server::operating::field_values(&crate::operating::FIELDS, &state.settings.variables, dialog)
 }
 
 /// The catalogue context of a series key, with the stored context of an unknown one.

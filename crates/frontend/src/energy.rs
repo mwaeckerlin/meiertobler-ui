@@ -3,9 +3,13 @@
 
 use crate::format::{date_text, day_label, failure_text, now_seconds, number_plain, unit_name};
 use ui_kit::charts::{ChartInteraction, Stack, StackedBarChart};
+use ui_kit::conflicts::{ConflictChoice, ConflictDetails, ConflictDifference, ConflictExplanation, ConflictPanel};
 use crate::state::{Failure, get, lang, t, tf};
 use crate::widgets::{ErrorBox, Help};
-use ui_kit::editors::FormRow;
+use ui_kit::editors::{FieldGroup, FieldGroupKind, FormRow, InlineNumberField, check_control, date_control, decimal_control, form_panel, select_control, text_control, time_control};
+use ui_kit::editors::{CheckLabel, CheckLabelKind, FormLayout, FormLayoutKind, optional_check_control};
+use ui_kit::pages::{LoadingMessage, Notice, NoticeKind, TextButton, TextButtonKind};
+use ui_kit::report::{AnnotationKind, ConditionList, DetailItem, DetailList, DetailNote, InlineNote, ReportInformation, SourceCitation, TemplateDetails};
 use catalogue::energy::{
     self, Component, Consumer, ConsumerCost, EnergySettings, Fee, FeeAllocation, Interval, MergeConflict, Report, ReportRow, Step, TariffPeriod, Window, zurich,
 };
@@ -419,9 +423,7 @@ fn CircuitSimulation(
             let _ = writes.try_update(|state| state.sending = false);
         });
     };
-    view! {
-        <fieldset class="energy-simulation" data-consumer=consumer.code() disabled=sending>
-            <legend>{unit_name(unit)}</legend>
+    let fields = view! {
             {[(baseline.heat_target, Some(5201), "short.room_heating"), (baseline.cool_target, Some(5202), "short.room_cooling"),
                 (Some(baseline.heat_limit), None, "energy.heat_limit"), (Some(baseline.cool_limit), None, "energy.cool_limit"),
                 (baseline.heat_shift, Some(5203), ""), (baseline.cool_shift, Some(5204), "")]
@@ -431,16 +433,13 @@ fn CircuitSimulation(
                 let name = move || dp.map(|point| crate::format::datapoint_label(unit, point)).unwrap_or_else(|| t(label));
                 let (min, max) = match i { 0 | 1 => (5., 30.), 2 | 3 => (-50., 60.), _ => (-5., 5.) };
                 let unit = if i < 4 { "°C" } else { "K" };
-                Some(view! { <label class="field"><span>{name} " (" {unit} ")"</span><input type="number" required min=min max=max step="0.1"
-                    prop:value=move || draft.with(|draft| draft.text[i].clone())
-                    aria-invalid=move || draft.with(|draft| {
+                Some(view! { <InlineNumberField label=Signal::derive(name) unit=unit required=true min=Some(min) max=Some(max) step="0.1"
+                    value=Signal::derive(move || draft.with(|draft| draft.text[i].clone()))
+                    invalid=Signal::derive(move || draft.with(|draft| {
                         let fields = draft.values;
-                        (fields[i].is_none() || matches!(i, 2 | 3) && fields[2].zip(fields[3]).is_some_and(|(heat, cool)| heat >= cool)).then_some("true")
-                    })
-                    on:input=move |ev| {
-                        let input = event_target::<web_sys::HtmlInputElement>(&ev);
-                        let raw = input.value();
-                        let value = raw.parse::<f64>().ok().filter(|_| input.check_validity());
+                        fields[i].is_none() || matches!(i, 2 | 3) && fields[2].zip(fields[3]).is_some_and(|(heat, cool)| heat >= cool)
+                    }))
+                    on_input=Callback::new(move |(raw, value)| {
                         draft.update(|draft| {
                             draft.text[i] = raw;
                             draft.values[i] = value;
@@ -454,13 +453,16 @@ fn CircuitSimulation(
                         } else {
                             pending.update_value(|drafts| { drafts.insert(consumer.code().to_owned(), draft.get_untracked()); });
                         }
-                    }/></label> })
+                    })/> })
             }).collect_view()}
-            <button type="button" disabled=move || draft.with(|draft| draft.text == text(baseline)) on:click=reset>{t("energy.sim_reset")}</button>
-            <button type="button" disabled=move || !valid() || sending() || targets().is_empty() || crate::state::offline_target().is_some() on:click=send>{t("energy.sim_send")}</button>
+            <TextButton label=Signal::derive(|| t("energy.sim_reset")) disabled=Signal::derive(move || draft.with(|draft| draft.text == text(baseline))) on_click=Callback::new(reset) />
+            <TextButton label=Signal::derive(|| t("energy.sim_send")) disabled=Signal::derive(move || !valid() || sending() || targets().is_empty() || crate::state::offline_target().is_some()) on_click=Callback::new(send) />
             {move || writes.with(|state| state.results.iter().filter(|(device, dp, _)| *device == unit && dp.id != 5801).cloned().collect::<Vec<_>>())
                 .into_iter().map(|(_, dp, result)| view! { <crate::widgets::WriteResult dp=dp result=result /> }).collect_view()}
-        </fieldset>
+    }.into_any();
+    view! {
+        <FieldGroup kind=FieldGroupKind::Inline attr:data-consumer=consumer.code()
+            legend=Signal::stored(unit_name(unit)) contents=fields disabled=Signal::derive(sending) />
     }
 }
 
@@ -517,20 +519,16 @@ fn HotWaterSimulation(
             }
         });
     };
-    view! {
-        <fieldset class="energy-simulation" data-consumer=key disabled=sending>
-            <legend>{consumer_label(key)}</legend>
-            <label class="field"><span>{target_name} " (°C)"</span>
-                <input type="number" required min=minimum max=maximum step="any" prop:value=move || target.get()
-                    on:input=move |ev| { target.set(event_target_value(&ev)); update(true); }/>
-            </label>
-            <label class="field"><span>{t("energy.cold_water")} " (°C)"</span>
-                <input type="number" min="0" step="any" prop:value=move || cold.get()
-                    aria-invalid=move || { (!cold.get().is_empty() && valid().is_none()).then_some("true") }
-                    on:input=move |ev| { cold.set(event_target_value(&ev)); update(true); }/>
-            </label>
-            <button type="button" disabled=move || target.get() == baseline.to_string() && cold.get().is_empty()
-                on:click=move |_| { target.set(baseline.to_string()); cold.set(String::new()); update(false); }>{t("energy.sim_reset")}</button>
+    let fields = view! {
+            <InlineNumberField label=Signal::derive(target_name) unit="°C" required=true min=Some(minimum) max=Some(maximum) step="any"
+                value=Signal::derive(move || target.get())
+                on_input=Callback::new(move |(text, _)| { target.set(text); update(true); })/>
+            <InlineNumberField label=Signal::derive(|| t("energy.cold_water")) unit="°C" min=Some(0.) max=None step="any"
+                value=Signal::derive(move || cold.get())
+                invalid=Signal::derive(move || !cold.get().is_empty() && valid().is_none())
+                on_input=Callback::new(move |(text, _)| { cold.set(text); update(true); })/>
+            <TextButton label=Signal::derive(|| t("energy.sim_reset")) disabled=Signal::derive(move || target.get() == baseline.to_string() && cold.get().is_empty())
+                on_click=Callback::new(move |()| { target.set(baseline.to_string()); cold.set(String::new()); update(false); }) />
             {command.map(|(unit, dp)| {
                 let writable = move || target_value().is_some_and(|next| {
                     let reported = command_value.get();
@@ -553,13 +551,16 @@ fn HotWaterSimulation(
                 };
                 view! {
                     <Show when=move || command_value.get().is_some()>
-                        <button type="button" disabled=move || !writable() on:click=send>{t("energy.sim_send")}</button>
+                        <TextButton label=Signal::derive(|| t("energy.sim_send")) disabled=Signal::derive(move || !writable()) on_click=Callback::new(send) />
                     </Show>
                     {move || writes.with(|state| state.result(unit, dp.id))
                         .map(|result| view! { <crate::widgets::WriteResult dp=dp result=result /> })}
                 }
             })}
-        </fieldset>
+    }.into_any();
+    view! {
+        <FieldGroup kind=FieldGroupKind::Inline attr:data-consumer=key
+            legend=Signal::stored(consumer_label(key)) contents=fields disabled=Signal::derive(sending) />
     }
 }
 
@@ -599,36 +600,34 @@ fn PoolSimulation(
             });
         });
     };
-    view! {
-        <fieldset class="energy-simulation" data-consumer=consumer.code() disabled=sending>
-            <legend>{unit_name(unit)}</legend>
-            <label class="field"><span>{move || crate::format::datapoint_label(unit, dp)} " (°C)"</span>
-                <input type="number" min="3" max="40" step="0.1" required prop:value=move || draft.get()
-                    aria-invalid=move || (base.is_some() && value.get().is_none()).then_some("true")
-                    on:input=move |ev| {
-                        let input = event_target::<web_sys::HtmlInputElement>(&ev);
-                        let raw = input.value();
-                        let target = raw.parse::<f64>().ok().filter(|_| input.check_validity());
-                        draft.set(raw.clone());
-                        value.set(target);
-                        if let Some(target) = target {
-                            pending.update_value(|drafts| { drafts.remove(consumer.code()); });
-                            scenario.update(|values| values.entry(consumer.code().to_owned()).or_default().pool_target = Some(target));
-                        } else {
-                            pending.update_value(|drafts| { drafts.insert(consumer.code().to_owned(), raw); });
-                        }
-                    }/>
-            </label>
-            <button type="button" disabled=move || draft.get() == base.map(|v| v.to_string()).unwrap_or_default() on:click=move |_| {
-                draft.set(base.map(|v| v.to_string()).unwrap_or_default());
-                value.set(base);
-                pending.update_value(|drafts| { drafts.remove(consumer.code()); });
-                scenario.update(|values| { values.remove(consumer.code()); });
-            }>{t("energy.sim_reset")}</button>
-            {internal.then(|| view! { <button type="button" disabled=move || !writable() on:click=send>{t("energy.sim_send")}</button> })}
+    let fields = view! {
+            <InlineNumberField label=Signal::derive(move || crate::format::datapoint_label(unit, dp)) unit="°C"
+                min=Some(3.) max=Some(40.) step="0.1" required=true value=Signal::derive(move || draft.get())
+                invalid=Signal::derive(move || base.is_some() && value.get().is_none())
+                on_input=Callback::new(move |(raw, target): (String, Option<f64>)| {
+                    draft.set(raw.clone());
+                    value.set(target);
+                    if let Some(target) = target {
+                        pending.update_value(|drafts| { drafts.remove(consumer.code()); });
+                        scenario.update(|values| values.entry(consumer.code().to_owned()).or_default().pool_target = Some(target));
+                    } else {
+                        pending.update_value(|drafts| { drafts.insert(consumer.code().to_owned(), raw); });
+                    }
+                })/>
+            <TextButton label=Signal::derive(|| t("energy.sim_reset")) disabled=Signal::derive(move || draft.get() == base.map(|v| v.to_string()).unwrap_or_default())
+                on_click=Callback::new(move |()| {
+                    draft.set(base.map(|v| v.to_string()).unwrap_or_default());
+                    value.set(base);
+                    pending.update_value(|drafts| { drafts.remove(consumer.code()); });
+                    scenario.update(|values| { values.remove(consumer.code()); });
+                }) />
+            {internal.then(|| view! { <TextButton label=Signal::derive(|| t("energy.sim_send")) disabled=Signal::derive(move || !writable()) on_click=Callback::new(send) /> })}
             {move || internal.then(|| writes.with(|state| state.result(unit, dp.id))).flatten()
                 .map(|result| view! { <crate::widgets::WriteResult dp=dp result=result /> })}
-        </fieldset>
+    }.into_any();
+    view! {
+        <FieldGroup kind=FieldGroupKind::Inline attr:data-consumer=consumer.code()
+            legend=Signal::stored(unit_name(unit)) contents=fields disabled=Signal::derive(sending) />
     }
 }
 
@@ -648,17 +647,15 @@ fn ReportView(report: Report, recalculating: bool) -> impl IntoView {
     view! {
         {summary}
         {no_tariffs.then(|| view! {
-            <p class="facts" data-energy="tariff_setup">
-                {t("energy.no_tariffs")} " "
-                <a href=crate::state::url("settings#energy")>{t("energy.open_settings")}</a>
-            </p>
+            <ui_kit::report::ReportAction text=t("energy.no_tariffs") href=crate::state::url("settings#energy")
+                label=t("energy.open_settings") attr:data-energy="tariff_setup" />
         })}
-        {empty.then(|| view! { <p data-energy="empty">{t("energy.no_data")}</p> })}
-        {recalculating.then(|| view! { <p role="status" data-energy="recalculating">{t("energy.recalculating")}</p> })}
-        <div class="grid">
+        {empty.then(|| view! { <Notice text=t("energy.no_data") attr:data-energy="empty" /> })}
+        {recalculating.then(|| view! { <Notice text=t("energy.recalculating") kind=NoticeKind::Status attr:data-energy="recalculating" /> })}
+        <ui_kit::report::ReportGrid>
             <StackedBarChart title=report_chart_title(true, &per) unit=t("energy.unit_chf") labels=labels.clone() stacks=money decimals=2 empty=report_chart_empty(&report) total=t("energy.total") />
             <StackedBarChart title=report_chart_title(false, &per) unit=t("energy.unit_kwh") labels=labels stacks=energy decimals=1 empty=report_chart_empty(&report) total=t("energy.total") />
-        </div>
+        </ui_kit::report::ReportGrid>
     }
 }
 
@@ -820,41 +817,28 @@ pub fn EnergyPage() -> impl IntoView {
     // The simulator always uses the newest answer. Keep the chart's text input mounted
     // while its name is being edited, then render the newest report and personal labels together.
     let labels = Memo::new(move |_| ui_kit::view::layout().labels);
-    let pending_draw = StoredValue::new(false);
-    let finish_edit = Trigger::new();
-    let editing_name = || document().active_element()
-        .is_some_and(|el| el.matches(".energy-page [data-label-input]").unwrap_or(false));
-    let resume_report = move || {
-        if pending_draw.try_get_value() == Some(true) {
-            request_animation_frame(move || {
-                if !editing_name() && pending_draw.try_update_value(std::mem::take) == Some(true) { finish_edit.notify(); }
-            });
-        }
-    };
+    let label_interaction = ui_kit::labels::LabelInteraction::watch();
     let displayed = Memo::new_owning(move |previous| {
         answer.track();
         labels.track();
-        finish_edit.track();
         let pressing = chart_interaction.defer_redraw();
-        let editing = editing_name();
+        let editing = label_interaction.defer_redraw();
         if (editing || pressing) && let Some(previous) = previous {
-            if editing { pending_draw.set_value(true); }
             return (previous, false);
         }
-        pending_draw.set_value(false);
         (answer.get_untracked(), true)
     });
 
     let body = move || match displayed.get() {
-        None => view! { <p class="message info" role="status">{t("energy.loading")}</p> }.into_any(),
+        None => view! { <LoadingMessage text=Signal::stored(t("energy.loading")) /> }.into_any(),
         Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
         Some(Ok(a)) if !a.active => {
             let reason = a.reason.clone().unwrap_or_default();
-            view! { <p class="message info" data-energy="inactive" data-reason=reason.clone()>{inactive_text(&reason)}</p> }.into_any()
+            view! { <Notice kind=NoticeKind::Info text=inactive_text(&reason) attr:data-energy="inactive" attr:data-reason=reason.clone() /> }.into_any()
         }
         Some(Ok(a)) => match a.report {
             Some(report) => view! { <ReportView report=report recalculating=a.recalculating /> }.into_any(),
-            None => view! { <p class="message info" data-energy="inactive">{t("energy.inactive")}</p> }.into_any(),
+            None => view! { <Notice kind=NoticeKind::Info text=t("energy.inactive") attr:data-energy="inactive" /> }.into_any(),
         },
     };
 
@@ -890,15 +874,12 @@ pub fn EnergyPage() -> impl IntoView {
         (*consumer, circuit_temperatures(*baseline).map(|value| value.map(f64::to_bits)))
     };
     view! {
-        <section class="energy-page" on:focusout=move |_| resume_report() on:focusin=move |_| resume_report()
-            on:pointerdown=move |event| chart_interaction.pointer_down(event)
-            on:keydown=move |event| chart_interaction.key_down(event)>
-            <div class="page-head">
-                <h1 id="energy-title">{move || t("energy.title")}</h1>
-                {crate::period::period_control(span, select, end_day, step, reset, choose_end, || false, range, move |from, to| range.set((from, to)))}
-            </div>
+        <ui_kit::report::ReportFrame title=Signal::derive(|| t("energy.title")) heading="energy-title"
+            period=crate::period::period_control(span, select, end_day, step, reset, choose_end, || false, range, move |from, to| range.set((from, to))).into_any()
+            on_pointer_down=Callback::new(move |event| chart_interaction.pointer_down(event))
+            on_key_down=Callback::new(move |event| chart_interaction.key_down(event))>
             {body}
-            {move || (hot_water.get().is_some() || !pools.get().is_empty() || !baselines.get().is_empty()).then(|| view! { <h2>{t("energy.simulation")}</h2> })}
+            {move || (hot_water.get().is_some() || !pools.get().is_empty() || !baselines.get().is_empty()).then(|| view! { <ui_kit::report::ReportSectionTitle title=t("energy.simulation") /> })}
             <For each=pool_forms key=pool_key
                 children={move |(consumer, pool)| view! {
                     <PoolSimulation consumer=consumer pool=pool scenario=scenario pending=pending_pools writes={writes.with_value(|writes| writes[&consumer])} />
@@ -911,7 +892,7 @@ pub fn EnergyPage() -> impl IntoView {
                 <HotWaterSimulation baseline=baseline minimum=minimum maximum=maximum pump=pump scenario=scenario
                     draft=hot_water_draft writes=hot_water_writes />
             })}
-        </section>
+        </ui_kit::report::ReportFrame>
     }
 }
 
@@ -952,20 +933,14 @@ fn field(path: &str, label: &'static str, control: impl FnOnce(String) -> AnyVie
     .into_any()
 }
 
-fn text_control(id: String, value: String, editable: bool, set: impl Fn(String) + 'static) -> AnyView {
-    view! { <input id=id type="text" prop:value=value disabled=!editable on:input=move |ev| set(event_target_value(&ev)) /> }.into_any()
-}
-
 /// A number typed as the language writes it; a text that is no number is kept as not a number,
 /// which the check refuses.
 fn number_control(id: String, value: f64, editable: bool, set: impl Fn(f64) + 'static) -> AnyView {
     // a text that is no number stays as typed when the form is drawn anew
     let shown = if value.is_finite() { number_text(value) } else { typed_text(value) };
-    let input = move |ev: leptos::ev::Event| {
-        let text = event_target_value(&ev);
-        set(finite_number(&text).unwrap_or_else(|| not_a_number(&text)))
-    };
-    view! { <input id=id type="text" class="amount" inputmode="decimal" autocomplete="off" prop:value=shown disabled=!editable on:input=input /> }.into_any()
+    decimal_control(id, shown, editable, None, move |text| {
+        set(finite_number(&text).unwrap_or_else(|| not_a_number(&text)));
+    })
 }
 
 /// A number that may stay empty.
@@ -975,70 +950,13 @@ fn optional_number_control(id: String, value: Option<f64>, editable: bool, set: 
         Some(v) if !v.is_finite() => typed_text(v),
         other => other.map(number_text).unwrap_or_default(),
     };
-    let input = move |ev: leptos::ev::Event| {
-        let text = event_target_value(&ev);
+    decimal_control(id, shown, editable, Some(t("energy.not_set")), move |text| {
         if text.trim().is_empty() {
             set(None);
         } else {
-            set(Some(finite_number(&text).unwrap_or_else(|| not_a_number(&text))))
+            set(Some(finite_number(&text).unwrap_or_else(|| not_a_number(&text))));
         }
-    };
-    view! {
-        <input
-            id=id
-            type="text"
-            class="amount"
-            inputmode="decimal"
-            autocomplete="off"
-            placeholder=t("energy.not_set")
-            prop:value=shown
-            disabled=!editable
-            on:input=input
-        />
-    }
-    .into_any()
-}
-
-/// A date picker.
-fn date_control(id: String, value: String, editable: bool, set: impl Fn(String) + 'static) -> AnyView {
-    view! { <input id=id type="date" prop:value=value disabled=!editable on:change=move |ev| set(event_target_value(&ev)) /> }.into_any()
-}
-
-/// A time of day as `HH:MM`; a text field, because the time picker of a browser has no 24:00.
-fn time_control(id: String, value: String, editable: bool, set: impl Fn(String) + 'static) -> AnyView {
-    view! {
-        <input
-            id=id
-            type="text"
-            class="time"
-            inputmode="numeric"
-            autocomplete="off"
-            placeholder="07:00"
-            prop:value=value
-            disabled=!editable
-            on:input=move |ev| set(event_target_value(&ev).trim().to_owned())
-        />
-    }
-    .into_any()
-}
-
-fn check_control(id: String, value: bool, editable: bool, set: impl Fn(bool) + 'static) -> AnyView {
-    view! { <input id=id type="checkbox" prop:checked=value disabled=!editable on:change=move |ev| set(event_target_checked(&ev)) /> }.into_any()
-}
-
-fn select_control(id: String, value: String, options: Vec<(String, String)>, editable: bool, set: impl Fn(String) + 'static) -> AnyView {
-    view! {
-        <select id=id disabled=!editable on:change=move |ev| set(event_target_value(&ev))>
-            {options
-                .into_iter()
-                .map(|(key, label)| {
-                    let selected = key == value;
-                    view! { <option value=key selected=selected>{label}</option> }
-                })
-                .collect_view()}
-        </select>
-    }
-    .into_any()
+    })
 }
 
 /// The text of a bound condition in the language of the interface.
@@ -1052,18 +970,6 @@ fn name_caption(name: &str) -> Option<String> {
     tariffs::component_caption(name)
         .map(|c| t(&format!("energy.component_{c}")))
         .or_else(|| tariffs::product_caption(name).map(|c| t(&format!("energy.product_{c}"))))
-}
-
-/// A text of several paragraphs (`i18n::blocks`) as one element per paragraph or list; the text
-/// stays text, never markup, with its abbreviations written out on hover.
-fn text_blocks(text: &str) -> impl IntoView + use<> {
-    i18n::blocks(text)
-        .into_iter()
-        .map(|block| match block {
-            i18n::Block::Paragraph(text) => view! { <p>{ui_kit::text::abbreviated(&text)}</p> }.into_any(),
-            i18n::Block::List(items) => view! { <ul>{items.into_iter().map(|item| view! { <li>{ui_kit::text::abbreviated(&item)}</li> }).collect_view()}</ul> }.into_any(),
-        })
-        .collect_view()
 }
 
 /// The settings as the form edits them: in a period stored before option lines carried their option,
@@ -1082,7 +988,7 @@ fn tariff_value(sheet: &tariffs::Sheet, product: &str) -> String {
 
 /// The way a period is entered: by hand, or a city and one of its published tariffs, which fills
 /// the prices per kWh, the high tariff hours and whether VAT is included, and leaves the fees.
-fn template_form(key: &str, period: &TariffPeriod, editable: bool, reshape: impl Fn(Box<dyn Fn(&mut TariffPeriod)>) + Clone + 'static) -> AnyView {
+fn template_form(key: &str, period: &TariffPeriod, editable: bool, reshape: impl Fn(Box<dyn Fn(&mut TariffPeriod)>) + Clone + Send + Sync + 'static) -> AnyView {
     let choice = period.template.clone();
     let city = choice.as_ref().map(|c| c.city.clone()).unwrap_or_default();
     // a city whose tariffs are not in the data yet is named as in preparation
@@ -1099,7 +1005,7 @@ fn template_form(key: &str, period: &TariffPeriod, editable: bool, reshape: impl
         })
     });
     let Some(choice) = choice.filter(|c| !c.city.is_empty()) else {
-        return view! { <div class="energy-row energy-template">{city_field}</div> }.into_any();
+        return view! { <FormLayout kind=FormLayoutKind::Template contents=view! {{city_field}}.into_any() /> }.into_any();
     };
     let sheets: Vec<&'static tariffs::Sheet> = tariffs::sheets().iter().filter(|s| s.city == choice.city).collect();
     let mut tariff_options = vec![(String::new(), t("energy.template_choose"))];
@@ -1131,7 +1037,7 @@ fn template_form(key: &str, period: &TariffPeriod, editable: bool, reshape: impl
             }
         }
     }
-    let utility_notes = utility_notes.into_iter().map(|n| view! { <p class="explanation" data-energy="utility_note" data-note=n>{t(&format!("energy.note_{n}"))}</p> }).collect_view();
+    let utility_notes = utility_notes.into_iter().map(|n| view! { <DetailNote text=t(&format!("energy.note_{n}")) kind=AnnotationKind::Explanation attr:data-energy="utility_note" attr:data-note=n /> }).collect_view();
     let current = if choice.product.is_empty() { String::new() } else { format!("{}\u{1f}{}", choice.tariff, choice.product) };
     let set_tariff = reshape.clone();
     let city_name = choice.city.clone();
@@ -1162,11 +1068,10 @@ fn template_form(key: &str, period: &TariffPeriod, editable: bool, reshape: impl
                 // it, and leaves every other value as it stands
                 let control = check_control(id.clone(), on, editable, move |checked| toggle(Box::new(move |p| tariffs::set_option(p, option, checked))));
                 view! {
-                    <label class="option" for=id.clone()>
+                    <CheckLabel id=id text=name_caption(&option.name).unwrap_or_else(|| option.name.clone()) kind=CheckLabelKind::Option>
                         {control}
-                        {name_caption(&option.name).unwrap_or_else(|| option.name.clone())}
-                    </label>
-                    <p class="condition">{condition}</p>
+                    </CheckLabel>
+                    <DetailNote text=condition kind=AnnotationKind::Condition />
                 }
             })
             .collect_view();
@@ -1179,25 +1084,26 @@ fn template_form(key: &str, period: &TariffPeriod, editable: bool, reshape: impl
                 let present = period.components.iter().any(|c| c.by_hand.as_deref() == Some(item.name.as_str()));
                 let add = reshape.clone();
                 let action = if present {
-                    view! { <span data-energy="by_hand_present">{t("energy.by_hand_present")}</span> }.into_any()
+                    view! { <InlineNote text=t("energy.by_hand_present") attr:data-energy="by_hand_present" /> }.into_any()
                 } else {
                     view! {
-                        <button type="button" class="add" disabled=!editable on:click=move |_| add(Box::new(move |p| {
-                            if !p.components.iter().any(|c| c.by_hand.as_deref() == Some(item.name.as_str())) {
-                                p.components.push(tariffs::by_hand_line(item));
-                            }
-                        }))>
-                            {t("energy.by_hand_add")}
-                        </button>
+                        <TextButton kind=TextButtonKind::Add disabled=Signal::stored(!editable) label=Signal::derive(|| t("energy.by_hand_add"))
+                            on_click=Callback::new(move |()| add(Box::new(move |p| {
+                                if !p.components.iter().any(|c| c.by_hand.as_deref() == Some(item.name.as_str())) {
+                                    p.components.push(tariffs::by_hand_line(item));
+                                }
+                            }))) />
                     }
                     .into_any()
                 };
-                view! { <li data-unpublished=item.name.clone() data-by-hand="">{name_caption(&item.name).unwrap_or_else(|| item.name.clone())}": "{t("energy.template_unpublished")}" "{action}</li> }
+                view! { <DetailItem title=name_caption(&item.name).unwrap_or_else(|| item.name.clone())
+                    detail=t("energy.template_unpublished") action=action attr:data-unpublished=item.name.clone() attr:data-by-hand="" /> }
             })
             .collect_view();
         let unpublished = tariffs::unpublished(sheet)
             .filter(|c| !by_hand.iter().any(|(_, item)| item.name == c.name))
-            .map(|c| view! { <li data-unpublished=c.name.clone()>{name_caption(&c.name).unwrap_or_else(|| c.name.clone())}": "{t("energy.template_unpublished")}</li> })
+            .map(|c| view! { <DetailItem title=name_caption(&c.name).unwrap_or_else(|| c.name.clone())
+                detail=t("energy.template_unpublished") attr:data-unpublished=c.name.clone() /> })
             .collect_view();
         let windows_missing = !sheet.single() && tariffs::high_windows(&sheet.ht_window).is_none();
         let source = tariffs::source_link(&product.source).unwrap_or_default().to_owned();
@@ -1207,30 +1113,29 @@ fn template_form(key: &str, period: &TariffPeriod, editable: bool, reshape: impl
             sheet
                 .conditions(product, scope)
                 .into_iter()
-                .map(|c| view! { <p class="condition" data-condition=c data-energy=kind>{condition_text(c)}</p> })
+                .map(|c| view! { <DetailNote text=condition_text(c) kind=AnnotationKind::Condition attr:data-condition=c attr:data-energy=kind /> })
                 .collect_view()
         };
         let conditions = part(tariffs::Scope::Condition, "condition");
         let area = part(tariffs::Scope::Area, "supplier_area");
         let scope = part(tariffs::Scope::Note, "scope");
-        let dynamic = product.dynamic().then(|| view! { <div class="message info" data-energy="dynamic">{text_blocks(&t("energy.template_dynamic_note"))}</div> });
+        let dynamic = product.dynamic().then(|| view! { <ReportInformation text=t("energy.template_dynamic_note") attr:data-energy="dynamic" /> });
         view! {
-            <div class="energy-template-details">
-                <div class="energy-conditions">{conditions}</div>
+            <TemplateDetails conditions=conditions.into_any() contents=view! {
                 {area}
                 {scope}
                 {dynamic}
-                {(sheet.options().next().is_some()).then(|| view! { <fieldset class="energy-options"><legend>{t("energy.template_options")}</legend>{options}</fieldset> })}
-                <ul class="energy-unpublished">{required}{unpublished}</ul>
-                {windows_missing.then(|| view! { <p class="message info" data-energy="windows_missing">{t("energy.template_windows_missing")}</p> })}
-                <p class="energy-source">
-                    <a href=source target="_blank" rel="noopener">{t("energy.template_source")}</a>
-                    " · "{choice.utility.clone()}" · "{tf("energy.template_data", &[("version", choice.data.clone())])}
-                </p>
-            </div>
+                {(sheet.options().next().is_some()).then(|| view! {
+                    <FieldGroup kind=FieldGroupKind::Options legend=Signal::stored(t("energy.template_options")) contents=options.into_any() />
+                })}
+                <DetailList items=view! { {required}{unpublished} }.into_any() />
+                {windows_missing.then(|| view! { <Notice kind=NoticeKind::Info text=t("energy.template_windows_missing") attr:data-energy="windows_missing" /> })}
+                <SourceCitation href=source label=t("energy.template_source") publisher=choice.utility.clone()
+                    edition=tf("energy.template_data", &[("version", choice.data.clone())]) />
+            }.into_any() />
         }
     });
-    let pending = sheets.is_empty().then(|| view! { <p class="message info" data-energy="template_pending">{tf("energy.template_pending", &[("city", choice.city.clone())])}</p> });
+    let pending = sheets.is_empty().then(|| view! { <Notice kind=NoticeKind::Info text=tf("energy.template_pending", &[("city", choice.city.clone())]) attr:data-energy="template_pending" /> });
     let mut areas: Vec<(String, String)> = Vec::new();
     for sheet in &sheets {
         if let Some(first) = sheet.products().next() {
@@ -1242,11 +1147,10 @@ fn template_form(key: &str, period: &TariffPeriod, editable: bool, reshape: impl
         }
     }
     let areas = (choice.product.is_empty() && !areas.is_empty()).then(|| {
-        let items = areas.into_iter().map(|(utility, area)| view! { <li><strong>{utility}</strong>": "{area}</li> }).collect_view();
-        view! { <ul class="energy-conditions" data-energy="supplier_areas">{items}</ul> }
+        view! { <ConditionList values=areas attr:data-energy="supplier_areas" /> }
     });
     view! {
-        <div class="energy-row energy-template">{city_field}{tariff_field}</div>
+        <FormLayout kind=FormLayoutKind::Template contents=view! {{city_field}{tariff_field}}.into_any() />
         {utility_notes}
         {pending}
         {areas}
@@ -1310,15 +1214,15 @@ fn period_form(index: usize, period: &TariffPeriod, editable: bool, draft: RwSig
             let name = RwSignal::new(c.name.clone());
             let explained = move || {
                 let name = name.get();
-                let caption = name_caption(&name).map(|caption| view! { <span class="explanation" data-energy="component_caption">{caption}</span> });
+                let caption = name_caption(&name).map(|caption| view! { <InlineNote text=caption kind=AnnotationKind::Explanation attr:data-energy="component_caption" /> });
                 let notes = tariffs::name_notes(&name)
                     .into_iter()
-                    .map(|n| view! { <span class="explanation" data-energy="name_note" data-note=n>{t(&format!("energy.note_{n}"))}</span> })
+                    .map(|n| view! { <InlineNote text=t(&format!("energy.note_{n}")) kind=AnnotationKind::Explanation attr:data-energy="name_note" attr:data-note=n /> })
                     .collect_view();
                 view! { {caption}{notes} }
             };
             view! {
-                <div class="energy-row" data-component=(i + 1).to_string()>
+                <FormLayout kind=FormLayoutKind::Row attr:data-divider="" attr:data-component=(i + 1).to_string() contents=view! {
                     {field(&format!("{at}/name"), "component_name", |id| {
                         text_control(id, c.name.clone(), editable, move |v| {
                             name.set(v.clone());
@@ -1332,19 +1236,18 @@ fn period_form(index: usize, period: &TariffPeriod, editable: bool, draft: RwSig
                     {field(&format!("{at}/vat"), "vat", |id| {
                         let unknown = c.vat.is_none();
                         view! {
-                            <input id=id type="checkbox" prop:checked={c.vat == Some(true)} prop:indeterminate=unknown disabled=!editable
-                                on:change=move |ev| { let on = event_target_checked(&ev); edit(Box::new(move |p| if let Some(c) = p.components.get_mut(i) { c.vat = Some(on) })) } />
-                            {unknown.then(|| view! { <span class="condition" data-energy="vat_unknown">{t("energy.vat_unknown")}</span> })}
+                            {optional_check_control(id, c.vat, editable, move |on| edit(Box::new(move |p| {
+                                if let Some(c) = p.components.get_mut(i) { c.vat = Some(on); }
+                            })))}
+                            {unknown.then(|| view! { <InlineNote text=t("energy.vat_unknown") kind=AnnotationKind::Condition attr:data-energy="vat_unknown" /> })}
                         }
                         .into_any()
                     })}
                     {editable.then(|| view! {
-                        <button type="button" class="remove" on:click=move |_| reshape(Box::new(move |p| { if i < p.components.len() { p.components.remove(i); } }))>
-                            {t("energy.remove_component")}
-                        </button>
+                        <TextButton kind=TextButtonKind::Remove label=Signal::derive(|| t("energy.remove_component")) on_click=Callback::new(move |()| reshape(Box::new(move |p| { if i < p.components.len() { p.components.remove(i); } }))) />
                     })}
                     {explained}
-                </div>
+                }.into_any() />
             }
         })
         .collect_view();
@@ -1371,45 +1274,35 @@ fn period_form(index: usize, period: &TariffPeriod, editable: bool, draft: RwSig
                             }))
                         });
                         view! {
-                            <label class="weekday" for=id>
-                                {control}
-                                {t(&format!("energy.weekday_{day}"))}
-                            </label>
+                            <CheckLabel id=id text=t(&format!("energy.weekday_{day}")) kind=CheckLabelKind::Weekday>{control}</CheckLabel>
                         }
                     })
                     .collect_view();
                 let days_name = Signal::derive(|| t("energy.field_days"));
                 view! {
-                    <div class="energy-row" data-window=(i + 1).to_string()>
+                    <FormLayout kind=FormLayoutKind::Row attr:data-divider="" attr:data-window=(i + 1).to_string() contents=view! {
                         <FormRow label=days_name field=format!("{at}/days")>
                             {days}
                         </FormRow>
                         {field(&format!("{at}/from"), "from", |id| time_control(id, w.from.clone(), editable, move |v| edit(Box::new(move |p| if let Some(w) = p.high_windows.get_mut(i) { w.from = v.clone() }))))}
                         {field(&format!("{at}/to"), "to", |id| time_control(id, w.to.clone(), editable, move |v| edit(Box::new(move |p| if let Some(w) = p.high_windows.get_mut(i) { w.to = v.clone() }))))}
                         {editable.then(|| view! {
-                            <button type="button" class="remove" on:click=move |_| reshape(Box::new(move |p| { if i < p.high_windows.len() { p.high_windows.remove(i); } }))>
-                                {t("energy.remove_window")}
-                            </button>
+                            <TextButton kind=TextButtonKind::Remove label=Signal::derive(|| t("energy.remove_window")) on_click=Callback::new(move |()| reshape(Box::new(move |p| { if i < p.high_windows.len() { p.high_windows.remove(i); } }))) />
                         })}
-                    </div>
+                    }.into_any() />
                 }
             })
             .collect_view();
         let low_dates = period.low_dates.join(", ");
-        view! {
-            <fieldset class="energy-group">
-                <legend>{t("energy.windows")}</legend>
+        form_panel(t("energy.windows"), view! {
                 {rows}
                 {editable.then(|| view! {
-                    <button type="button" class="add" on:click=move |_| reshape(Box::new(|p| p.high_windows.push(Window { days: vec![1, 2, 3, 4, 5], from: "07:00".into(), to: "20:00".into() })))>
-                        {t("energy.add_window")}
-                    </button>
+                    <TextButton kind=TextButtonKind::Add label=Signal::derive(|| t("energy.add_window")) on_click=Callback::new(move |()| reshape(Box::new(|p| p.high_windows.push(Window { days: vec![1, 2, 3, 4, 5], from: "07:00".into(), to: "20:00".into() })))) />
                 })}
                 {field(&format!("{key}/low_dates"), "low_dates", |id| text_control(id, low_dates.clone(), editable, move |v| edit(Box::new(move |p| {
                     p.low_dates = v.split([',', ' ', ';']).map(str::trim).filter(|d| !d.is_empty()).map(str::to_owned).collect();
                 }))))}
-            </fieldset>
-        }
+        })
     });
     let fees = period
         .fees
@@ -1420,18 +1313,16 @@ fn period_form(index: usize, period: &TariffPeriod, editable: bool, draft: RwSig
             let intervals = vec![("month".to_owned(), t("energy.option_month")), ("year".to_owned(), t("energy.option_year"))];
             let current = if f.interval == Interval::Year { "year" } else { "month" }.to_owned();
             view! {
-                <div class="energy-row" data-fee=(i + 1).to_string()>
+                <FormLayout kind=FormLayoutKind::Row attr:data-divider="" attr:data-fee=(i + 1).to_string() contents=view! {
                     {field(&format!("{at}/name"), "fee_name", |id| text_control(id, f.name.clone(), editable, move |v| edit(Box::new(move |p| if let Some(f) = p.fees.get_mut(i) { f.name = v.clone() }))))}
                     {field(&format!("{at}/amount"), "amount", |id| number_control(id, f.amount, editable, move |v| edit(Box::new(move |p| if let Some(f) = p.fees.get_mut(i) { f.amount = v }))))}
                     {field(&format!("{at}/interval"), "interval", |id| select_control(id, current.clone(), intervals.clone(), editable, move |v| edit(Box::new(move |p| if let Some(f) = p.fees.get_mut(i) {
                         f.interval = if v == "year" { Interval::Year } else { Interval::Month };
                     }))))}
                     {editable.then(|| view! {
-                        <button type="button" class="remove" on:click=move |_| reshape(Box::new(move |p| { if i < p.fees.len() { p.fees.remove(i); } }))>
-                            {t("energy.remove_fee")}
-                        </button>
+                        <TextButton kind=TextButtonKind::Remove label=Signal::derive(|| t("energy.remove_fee")) on_click=Callback::new(move |()| reshape(Box::new(move |p| { if i < p.fees.len() { p.fees.remove(i); } }))) />
                     })}
-                </div>
+                }.into_any() />
             }
         })
         .collect_view();
@@ -1439,14 +1330,11 @@ fn period_form(index: usize, period: &TariffPeriod, editable: bool, draft: RwSig
         Some(day) => tf("energy.period_title", &[("date", date_text(day))]),
         None => t("energy.period_new"),
     };
-    view! {
-        <fieldset class="energy-period" data-period=period.valid_from.clone()>
-            <legend>{legend}</legend>
-            <div class="tariff-groups">
-            <fieldset class="energy-group">
-            <legend>{t("energy.field_template_tariff")}</legend>
+    let fields = view! {
+        <FormLayout kind=FormLayoutKind::Columns contents=view! {
+            {form_panel(t("energy.field_template_tariff"), view! {
             {template_form(&key, period, editable, from_template)}
-            <div class="energy-row">
+            <FormLayout kind=FormLayoutKind::Row contents=view! {
                 // the start date names the period and every field of it, so the form is drawn anew;
                 // the focused field keeps the focus, a field of this period under the new date
                 {field(&format!("{key}/valid_from"), "valid_from", |id| {
@@ -1474,8 +1362,8 @@ fn period_form(index: usize, period: &TariffPeriod, editable: bool, draft: RwSig
                     })
                 })}
                 {field(&format!("{key}/name"), "name", |id| text_control(id, period.name.clone(), editable, move |v| edit(Box::new(move |p| p.name = v.clone()))))}
-            </div>
-            <div class="energy-row">
+            }.into_any() />
+            <FormLayout kind=FormLayoutKind::Row contents=view! {
                 {field(&format!("{key}/time_of_use"), "time_of_use", |id| check_control(id, period.time_of_use, editable, move |on| {
                     let stored = baseline.get_untracked();
                     reshape(Box::new(move |p| {
@@ -1493,37 +1381,31 @@ fn period_form(index: usize, period: &TariffPeriod, editable: bool, draft: RwSig
                 }))}
                 {field(&format!("{key}/vat_included"), "vat_included", |id| check_control(id, period.vat_included, editable, move |on| edit(Box::new(move |p| p.vat_included = on))))}
                 {field(&format!("{key}/vat_percent"), "vat_percent", |id| number_control(id, period.vat_percent, editable, move |v| edit(Box::new(move |p| p.vat_percent = v))))}
-            </div>
-            </fieldset>
-            <fieldset class="energy-group">
-                <legend>{t("energy.components")}</legend>
+            }.into_any() />
+            })}
+            {form_panel(t("energy.components"), view! {
                 {components}
                 {editable.then(|| view! {
-                    <button type="button" class="add" on:click=move |_| reshape(Box::new(|p| p.components.push(Component { name: String::new(), price: 0.0, price_low: 0.0, vat: Some(true), ..Component::default() })))>
-                        {t("energy.add_component")}
-                    </button>
+                    <TextButton kind=TextButtonKind::Add label=Signal::derive(|| t("energy.add_component")) on_click=Callback::new(move |()| reshape(Box::new(|p| p.components.push(Component { name: String::new(), price: 0.0, price_low: 0.0, vat: Some(true), ..Component::default() })))) />
                 })}
-            </fieldset>
+            })}
             {windows}
-            <fieldset class="energy-group">
-                <legend>{t("energy.fees")}</legend>
+            {form_panel(t("energy.fees"), view! {
                 {fees}
                 {editable.then(|| view! {
-                    <button type="button" class="add" on:click=move |_| reshape(Box::new(|p| p.fees.push(Fee { name: String::new(), amount: 0.0, interval: Interval::Month })))>
-                        {t("energy.add_fee")}
-                    </button>
+                    <TextButton kind=TextButtonKind::Add label=Signal::derive(|| t("energy.add_fee")) on_click=Callback::new(move |()| reshape(Box::new(|p| p.fees.push(Fee { name: String::new(), amount: 0.0, interval: Interval::Month })))) />
                 })}
-            </fieldset>
-            </div>
-            {editable.then(|| view! {
-                <button type="button" class="remove" on:click=move |_| {
-                    draft.update_untracked(|d| { if index < d.periods.len() { d.periods.remove(index); } });
-                    redraw.run(());
-                }>
-                    {t("energy.remove_period")}
-                </button>
             })}
-        </fieldset>
+        }.into_any() />
+        {editable.then(|| view! {
+            <TextButton kind=TextButtonKind::Remove label=Signal::derive(|| t("energy.remove_period")) on_click=Callback::new(move |()| {
+                draft.update_untracked(|d| { if index < d.periods.len() { d.periods.remove(index); } });
+                redraw.run(());
+            }) />
+        })}
+    }.into_any();
+    view! {
+        <FieldGroup kind=FieldGroupKind::Schedule legend=Signal::stored(legend) contents=fields attr:data-period=period.valid_from.clone() />
     }
     .into_any()
 }
@@ -1567,15 +1449,13 @@ fn options_form(
                     }
                 })
                 .collect_view();
-            Some(view! { <div class="energy-row shares">{rows}</div> })
+            Some(view! { <FormLayout kind=FormLayoutKind::Shares contents=view! {{rows}}.into_any() /> })
         }
         _ => None,
     };
     let a = &settings.assignment;
     let first = consumers.iter().find(|c| Consumer::parse(c).is_some_and(electricity_consumer)).cloned();
-    view! {
-        <fieldset class="energy-period" data-section="fees">
-            <legend>{t("energy.allocation")}</legend>
+    let fee_fields = view! {
             {field("fee_allocation", "fee_allocation", |id| select_control(id, mode.to_owned(), modes, editable, move |v| {
                 draft.update_untracked(|d| d.fee_allocation = match v.as_str() {
                     "none" => FeeAllocation::None,
@@ -1586,9 +1466,8 @@ fn options_form(
                 redraw.run(());
             }))}
             {shares}
-        </fieldset>
-        <fieldset class="energy-period" data-section="assignment">
-            <legend>{t("energy.assignment")}</legend>
+    }.into_any();
+    let assignment_fields = view! {
             {field("assignment/climate_station", "climate_station", |id| {
                 let station = a.climate_station.as_deref().unwrap_or(catalogue::climate::LEGACY_STATION);
                 let stations = catalogue::climate::STATIONS.iter().map(|(name, _)| (name.to_string(), name.to_string())).collect();
@@ -1596,28 +1475,31 @@ fn options_form(
                     draft.update_untracked(|d| d.assignment.climate_station = Some(name));
                 })
             })}
-            <div class="energy-row">
+            <FormLayout kind=FormLayoutKind::Row contents=view! {
                 {field("assignment/heat_limit", "heat_limit", |id| number_control(id, a.heat_limit, editable, move |v| {
                     draft.update_untracked(|d| d.assignment.heat_limit = v);
                 }))}
                 {field("assignment/cool_limit", "cool_limit", |id| number_control(id, a.cool_limit, editable, move |v| {
                     draft.update_untracked(|d| d.assignment.cool_limit = v);
                 }))}
-            </div>
-            <div class="energy-row">
+            }.into_any() />
+            <FormLayout kind=FormLayoutKind::Row contents=view! {
                 {field("assignment/hot_water_rise", "hot_water_rise", |id| number_control(id, a.hot_water_rise, editable, move |v| {
                     draft.update_untracked(|d| d.assignment.hot_water_rise = v);
                 }))}
-            </div>
-            <div class="energy-row" id=HEATER_SETTINGS_ID role="group" aria-label=t("energy.heater_settings") tabindex="-1">
+            }.into_any() />
+            <FormLayout kind=FormLayoutKind::Row attr:id=HEATER_SETTINGS_ID attr:role="group" attr:aria-label=t("energy.heater_settings") attr:tabindex="-1" contents=view! {
                 {field("assignment/heater_buffer_kw", "heater_buffer_kw", |id| optional_number_control(id, a.heater_buffer_kw, editable, move |v| {
                     draft.update_untracked(|d| d.assignment.heater_buffer_kw = v);
                 }))}
                 {field("assignment/heater_hot_water_kw", "heater_hot_water_kw", |id| optional_number_control(id, a.heater_hot_water_kw, editable, move |v| {
                     draft.update_untracked(|d| d.assignment.heater_hot_water_kw = v);
                 }))}
-            </div>
-        </fieldset>
+            }.into_any() />
+    }.into_any();
+    view! {
+        <FieldGroup kind=FieldGroupKind::Schedule legend=Signal::stored(t("energy.allocation")) contents=fee_fields attr:data-section="fees" />
+        <FieldGroup kind=FieldGroupKind::Schedule legend=Signal::stored(t("energy.assignment")) contents=assignment_fields attr:data-section="assignment" />
     }
     .into_any()
 }
@@ -1974,8 +1856,7 @@ fn compared_place(conflict: &str, place: &str) -> bool {
 
 /// The values both the draft and a save made meanwhile changed, each with both values to choose
 /// from, and «Übernehmen», which carries the draft over once every value is decided.
-#[component]
-fn ConflictPanel(form: EnergyForm) -> impl IntoView {
+fn energy_conflicts(form: EnergyForm) -> impl IntoView {
     let EnergyForm { newer, conflicts, choices, merge_failed, draft, .. } = form;
     move || {
         newer.with(Option::is_some).then(|| {
@@ -1995,20 +1876,12 @@ fn ConflictPanel(form: EnergyForm) -> impl IntoView {
                 .map(|(i, conflict)| {
                     let field = conflict.field.clone();
                     let name = format!("energy-conflict-{i}");
-                    let choose = {
-                        let field = field.clone();
-                        move |mine: bool| {
-                            let field = field.clone();
-                            move |_| choices.update(|c| {
-                                c.insert(field.clone(), mine);
-                            })
-                        }
-                    };
+                    let selected_field = field.clone();
+                    let choose = Callback::new(move |mine| choices.update(|current| {
+                        current.insert(selected_field.clone(), mine);
+                    }));
                     // a choice kept from before a further refused save shows as chosen
-                    let chosen = move |mine: bool| {
-                        let field = field.clone();
-                        move || choices.with(|c| c.get(&field) == Some(&mine))
-                    };
+                    let choice = Signal::derive(move || choices.with(|current| current.get(&field).copied()));
                     // a list or a period both changed is one choice: the chosen side replaces the
                     // other with all its lines, also lines this list does not show
                     let whole = [&conflict.mine, &conflict.theirs].iter().any(|v| v.is_array() || v.is_object());
@@ -2031,47 +1904,36 @@ fn ConflictPanel(form: EnergyForm) -> impl IntoView {
                                     None => side(&d.new, mine_fixed),
                                 };
                                 view! {
-                                    <li data-field=d.field.clone()>
-                                        <span class="name">{field_label(&d.field)}</span>
-                                        <span data-side="mine">{tf("energy.conflict_mine", &[("value", own)])}</span>
-                                        <span data-side="theirs">{tf("energy.conflict_theirs", &[("value", side(&d.old, stored_fixed))])}</span>
-                                    </li>
+                                    <ConflictDifference field=d.field.clone() name=field_label(&d.field)
+                                        mine=tf("energy.conflict_mine", &[("value", own)])
+                                        theirs=tf("energy.conflict_theirs", &[("value", side(&d.old, stored_fixed))]) />
                                 }
                             })
                             .collect_view();
                         view! {
-                            <details data-energy="conflict_details">
-                                <summary>{t("energy.conflict_details")}</summary>
-                                <ul>{lines}</ul>
-                            </details>
+                            <ConflictDetails label=t("energy.conflict_details") attr:data-energy="conflict_details">
+                                {lines}
+                            </ConflictDetails>
                         }
                     });
                     view! {
-                        <li data-field=conflict.field.clone()>
-                            <span class="name">{field_label(&conflict.field)}</span>
-                            <label>
-                                <input type="radio" name=name.clone() value="mine" prop:checked=chosen(true) on:change=choose(true) />
-                                {tf("energy.conflict_mine", &[("value", conflict_value(&conflict.field, &conflict.mine))])}
-                            </label>
-                            <label>
-                                <input type="radio" name=name value="theirs" prop:checked=chosen(false) on:change=choose(false) />
-                                {tf("energy.conflict_theirs", &[("value", conflict_value(&conflict.field, &conflict.theirs))])}
-                            </label>
-                            {whole.then(|| view! { <span class="explanation" data-energy="conflict_whole">{t("energy.conflict_whole")}</span> })}
+                        <ConflictChoice field=conflict.field.clone() name=name label=field_label(&conflict.field)
+                            mine=tf("energy.conflict_mine", &[("value", conflict_value(&conflict.field, &conflict.mine))])
+                            theirs=tf("energy.conflict_theirs", &[("value", conflict_value(&conflict.field, &conflict.theirs))])
+                            choice=choice on_choose=choose>
+                            {whole.then(|| view! { <ConflictExplanation text=t("energy.conflict_whole") attr:data-energy="conflict_whole" /> })}
                             {compared}
-                        </li>
-                    }
+                        </ConflictChoice>
+                    }.into_any()
                 })
-                .collect_view();
+                .collect::<Vec<_>>();
             // the other save changed only values this user left as they were
             let intro = if conflicts.with(Vec::is_empty) { t("energy.conflicts_none") } else { t("energy.conflicts") };
             view! {
-                <div class="message warning" role="alert" data-energy="conflicts">
-                    <p>{intro}</p>
-                    {(!conflicts.with(Vec::is_empty)).then(|| view! { <ul>{rows}</ul> })}
-                    {move || merge_failed.get().then(|| view! { <p>{t("energy.merge_failed")}</p> })}
-                    <button type="button" disabled=move || !form.decided() on:click=move |_| form.take_over()>{t("energy.conflict_apply")}</button>
-                </div>
+                <ConflictPanel attr:data-energy="conflicts" description=intro choices=rows
+                    failure=Signal::derive(move || merge_failed.get().then(|| t("energy.merge_failed")))
+                    apply_label=t("energy.conflict_apply") may_apply=Signal::derive(move || form.decided())
+                    on_apply=Callback::new(move |()| form.take_over()) />
             }
         })
     }
@@ -2115,50 +1977,48 @@ pub fn EnergyEditor(form: EnergyForm) -> impl IntoView {
     let presentation = Memo::new(move |_| answer.with(|a| a.as_ref().map(|result| result.as_ref()
         .map(|a| (a.enabled, a.reason.clone(), a.may_configure, a.consumers.clone())).map_err(Clone::clone))));
     let body = move || match presentation.get() {
-        None => view! { <p class="message info" role="status">{t("value.loading")}</p> }.into_any(),
+        None => view! { <LoadingMessage text=Signal::derive(|| t("value.loading")) /> }.into_any(),
         Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
         Some(Ok((false, reason, _, _))) => {
             let reason = reason.unwrap_or_default();
-            view! { <p class="message info" data-energy="inactive" data-reason=reason.clone()>{inactive_text(&reason)}</p> }.into_any()
+            view! { <Notice kind=NoticeKind::Info text=inactive_text(&reason) attr:data-energy="inactive" attr:data-reason=reason.clone() /> }.into_any()
         }
         Some(Ok((true, _, editable, consumers))) => {
-            let read_only = (!editable).then(|| view! { <p class="message info" data-energy="read_only">{t("operating.forbidden")}</p> });
+            let read_only = (!editable).then(|| view! { <Notice kind=NoticeKind::Info text=t("operating.forbidden") attr:data-energy="read_only" /> });
             let recalculating = move || answer.with(|a| matches!(a, Some(Ok(a)) if a.recalculating))
-                .then(|| view! { <p class="message info" data-energy="recalculating">{t("energy.recalculating")}</p> });
+                .then(|| view! { <Notice kind=NoticeKind::Info text=t("energy.recalculating") attr:data-energy="recalculating" /> });
             let fields = move || {
                 shape.track();
                 let settings = draft.get_untracked();
                 let periods = settings.periods.iter().enumerate().map(|(i, p)| period_form(i, p, editable, draft, baseline, redraw)).collect_view();
                 view! {
-                    <div class="energy-periods">{periods}</div>
-                    {editable.then(|| view! { <button type="button" class="add" on:click=add_period>{t("energy.add_period")}</button> })}
-                    <div class="tariff-options">{options_form(&settings, &consumers, editable, draft, redraw)}</div>
+                    <FormLayout kind=FormLayoutKind::Panels contents=view! {{periods}}.into_any() />
+                    {editable.then(|| view! { <TextButton kind=TextButtonKind::Add label=Signal::derive(|| t("energy.add_period")) on_click=Callback::new(add_period) /> })}
+                    <FormLayout kind=FormLayoutKind::WideFields contents=view! {{options_form(&settings, &consumers, editable, draft, redraw)}}.into_any() />
                 }
             };
             view! {
                 {read_only}
                 {recalculating}
-                <div class="energy-settings">
+                <FormLayout kind=FormLayoutKind::Stack contents=view! {
                     // the values a save made meanwhile changed as well; the draft stays until the user decides
-                    <ConflictPanel form=form />
+                    {energy_conflicts(form)}
                     {fields}
                     {move || refused.get().into_iter().map(|failure| {
                         let detail = failure.detail();
                         view! {
-                            <div class="message error" role="alert">
-                                <p>{failure_with_field(&failure)}</p>
-                                {(!detail.is_empty()).then(|| view! { <details><summary>{t("error.details")}</summary><p class="detail">{detail}</p></details> })}
-                            </div>
+                            <ui_kit::pages::ErrorMessage text=Signal::stored(failure_with_field(&failure))
+                                detail_label=Signal::derive(|| t("error.details")) detail=detail />
                         }
                     }).collect_view()}
-                </div>
+                }.into_any() />
             }
             .into_any()
         }
     };
 
     view! {
-        <p>{move || t("energy.settings_intro")}</p>
+        <ui_kit::pages::TextParagraph text=Signal::derive(|| t("energy.settings_intro")) />
         {body}
     }
 }

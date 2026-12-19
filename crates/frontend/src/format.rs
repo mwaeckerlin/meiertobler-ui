@@ -182,41 +182,19 @@ pub fn is_refused(failure: &Failure) -> bool {
 
 /// The sentence for the user about a failed call.
 pub fn failure_text(failure: &Failure) -> String {
-    let params = failure.params();
-    let param = |name: &str| {
-        params
-            .get(name)
-            .map(|v| match (v.as_str(), v.as_f64()) {
-                // a date the service names, such as the last day a report may reach, as the language writes it
-                (Some(text), _) if name == "max" => catalogue::energy::zurich::parse_date(text).map_or_else(|| text.to_owned(), date_text),
-                (Some(text), _) => text.to_owned(),
-                (None, Some(n)) => number(n, if n.fract() == 0.0 { 0 } else { 1 }),
-                (None, None) => v.to_string(),
-            })
-            .unwrap_or_default()
-    };
-    let code = failure.code();
-    let key = format!("error.{code}");
-    let known = i18n::table(lang()).contains_key(&key);
-    if !known {
-        return tf("error.unknown", &[("code", code)]);
-    }
-    let setting = param("setting");
-    let mut args = vec![
-        ("status", param("status")),
-        ("seconds", param("seconds")),
-        ("detail", param("detail")),
-        ("min", param("min")),
-        ("max", param("max")),
-        ("value", param("value")),
-        // an operating setting is named by its label in the settings dialog
-        ("setting", if setting.is_empty() { setting } else { t(&format!("operating.{setting}")) }),
-    ];
-    if code == "validation" {
-        let reason = param("reason");
-        args.push(("reason", t(&format!("refusal.{reason}"))));
-    }
-    tf(&key, &args)
+    ui_kit::request::failure_text(
+        failure,
+        |key| i18n::table(lang()).contains_key(key),
+        |name, text| {
+            if name == "max" {
+                catalogue::energy::zurich::parse_date(text).map_or_else(|| text.to_owned(), date_text)
+            } else {
+                text.to_owned()
+            }
+        },
+        |_| Vec::new(),
+        |param| t(&format!("refusal.{}", param("reason"))),
+    )
 }
 
 pub fn heat_pump_model(subsystem: u32) -> String {

@@ -11,27 +11,16 @@ use catalogue::graphs::{CoveredRun, Series, Timing, Timings, buckets, held_point
 use catalogue::{Catalogue, Unit, interpret};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::any::AnyPoolOptions;
 use sqlx::{AnyConnection, AnyPool, AssertSqlSafe, Row};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-/// Length of one aggregate bucket in seconds; written literally into the SQL below.
-pub const BUCKET: i64 = 900;
-
-/// Longest range served from raw samples; longer ranges come from the aggregates.
-pub const RAW_RANGE: i64 = 2 * 86400;
+use std::time::Duration;
 
 /// Limit the work done in one exact-state request before reducing it to the response point budget.
 const CIRCUIT_PAGE_SECONDS: i64 = catalogue::energy::zurich::DAY;
 
 /// Version 2 added the settings history and change log; version 3 preserves aggregate coverage.
 pub const SCHEMA_VERSION: i64 = 3;
-
-/// Entries of the change log per page.
-pub const CHANGES_PAGE: i64 = 50;
 
 /// State codes are categorical. Keep the start of each observed state and every uncovered interval.
 fn circuit_state_changes(samples: &[(i64, Option<f64>)], timings: &Timings, from: i64, to: i64, now: i64) -> Vec<Point> {
@@ -56,79 +45,12 @@ fn circuit_state_changes(samples: &[(i64, Option<f64>)], timings: &Timings, from
     points
 }
 
-/// How often the aggregation and the retentions run.
-const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(3600);
+pub use mrw_time::utc::now_seconds as unix_now;
+use mrw_time::duration_seconds as seconds;
 
-/// The aggregation reads and writes one day of samples at a time.
-const AGGREGATE_CHUNK: i64 = 86400;
-
-pub fn unix_now() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or_default()
-}
-
-fn seconds(duration: Duration) -> i64 {
-    i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
-}
-
-fn raw_history(from: i64, to: i64, now: i64, retention: Option<Duration>) -> bool {
-    to.saturating_sub(from) <= RAW_RANGE && retention.is_none_or(|duration| from >= now.saturating_sub(seconds(duration)))
-}
-
-/// A failure of the history database, with the statement's purpose and the driver's message.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct StoreError {
-    pub message: String,
-}
-
-impl std::fmt::Display for StoreError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "history database: {}", self.message)
-    }
-}
-
-impl From<sqlx::Error> for StoreError {
-    fn from(e: sqlx::Error) -> StoreError {
-        StoreError { message: e.to_string() }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Dialect {
-    Postgres,
-    MySql,
-}
-
-impl Dialect {
-    pub fn of(url: &str) -> Result<Dialect, String> {
-        let scheme = url.split_once("://").map(|(s, _)| s).unwrap_or_default();
-        match scheme {
-            "postgres" | "postgresql" => Ok(Dialect::Postgres),
-            "mysql" | "mariadb" => Ok(Dialect::MySql),
-            _ => Err("the database address must start with postgres://, postgresql://, mysql:// or mariadb://".into()),
-        }
-    }
-
-    /// Turns the `?` placeholders of a statement into `$1`, `$2`, … for PostgreSQL.
-    pub fn sql(&self, statement: &str) -> String {
-        match self {
-            Dialect::MySql => statement.to_owned(),
-            Dialect::Postgres => {
-                let mut out = String::with_capacity(statement.len() + 8);
-                let mut n = 0;
-                for c in statement.chars() {
-                    if c == '?' {
-                        n += 1;
-                        out.push('$');
-                        out.push_str(&n.to_string());
-                    } else {
-                        out.push(c);
-                    }
-                }
-                out
-            }
-        }
-    }
-}
+pub use live_server::recorder::{BUCKET, CHANGES_PAGE, Point, RAW_RANGE, Resolution, StoreError};
+use live_server::recorder::{self as shared_recorder, AggregateSchema, HistoryRetention, MAINTENANCE_INTERVAL, PointReduction, RawRetention, SampleCache, raw_history};
+pub use live_server::database::Dialect;
 
 const SCHEMA: [&str; 8] = [
     "CREATE TABLE IF NOT EXISTS history_raw (series VARCHAR(64) NOT NULL, t BIGINT NOT NULL, v DOUBLE PRECISION, PRIMARY KEY (series, t))",
@@ -503,12 +425,7 @@ pub fn same_reading(a: &Value, b: &Value) -> bool {
     }
 }
 
-/// The key of a change log entry: the microseconds of its insertion, zero-padded so the text
-/// sorts like the number, then random digits; two entries of one second keep their order.
-fn change_key() -> String {
-    let micros = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_micros()).unwrap_or_default();
-    format!("{micros:020}-{}", &crate::session::random_token()[..16])
-}
+use shared_recorder::change_key;
 
 /// The value of `change_log.username_encoding` of a row whose user is stored as JSON text. A
 /// row without it (every row written before the column existed) holds the name exactly as stored.
@@ -536,9 +453,6 @@ fn reading_value(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()))
 }
 
-/// The newest stored sample of a series: time and value.
-type Stored = (i64, Option<f64>);
-
 pub struct Store {
     pool: AnyPool,
     dialect: Dialect,
@@ -549,15 +463,7 @@ pub struct Store {
     /// new ones are stored, apart from `settings_lock`, so no save waits for the SmartGuard.
     pub local_lock: tokio::sync::Mutex<()>,
     pub energy: EnergyState,
-    /// The newest stored sample of every series, read from the database at the start, so the
-    /// recorder compares each reading without a query.
-    last: std::sync::Mutex<HashMap<String, Stored>>,
-    /// The time of the last round of `insert_changed`, for the spacing of the rounds.
-    last_round: std::sync::Mutex<Option<i64>>,
-    /// The rows of `recorder_timing`, read at the start.
-    timings: std::sync::Mutex<Vec<(i64, Timing)>>,
-    /// A new timing is recorded and the next round stores every series, so each has a sample of it.
-    store_all: std::sync::atomic::AtomicBool,
+    samples: SampleCache,
 }
 
 /// A statement of this module with the placeholders of the store's dialect.
@@ -572,24 +478,6 @@ pub use energy_store::{ENERGY_CALCULATION, ENERGY_UNIT, EnergyState, RawDeletion
 mod view_store;
 pub use view_store::{UserView, user_key};
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Resolution {
-    Raw,
-    Aggregate,
-}
-
-/// One point: time in seconds; `v` the value or average; `min` and `max` for aggregates.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Point {
-    pub t: i64,
-    pub v: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub min: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max: Option<f64>,
-}
-
 #[derive(Debug, PartialEq, Serialize)]
 pub struct History {
     pub resolution: Resolution,
@@ -601,46 +489,9 @@ pub struct History {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum QuarterData { Energy, Chart, WholeIntervals, CircuitStateIntervals }
 
-fn average(group: &[Point]) -> Point {
-    let n = group.len() as f64;
-    Point {
-        t: (group.iter().map(|p| i128::from(p.t)).sum::<i128>() / group.len() as i128) as i64,
-        v: Some(group.iter().filter_map(|p| p.v).sum::<f64>() / n),
-        min: group.iter().filter_map(|p| p.min.or(p.v)).reduce(f64::min),
-        max: group.iter().filter_map(|p| p.max.or(p.v)).reduce(f64::max),
-    }
-}
-
-/// Reduces only contiguous numeric runs. Even a budget smaller than the number of runs
-/// cannot connect across an outage: select whole runs and keep real separators between them.
+/// Keeps gaps when reducing a history response to its point limit.
 pub fn thin(points: Vec<Point>, max: usize) -> Vec<Point> {
-    if points.len() <= max || max == 0 {
-        return points;
-    }
-    let runs: Vec<_> = points.chunk_by(|a, b| a.v.is_some() == b.v.is_some()).collect();
-    let mut out = Vec::with_capacity(max);
-    if runs.len() > max {
-        let values: Vec<_> = runs.iter().enumerate().filter(|(_, r)| r[0].v.is_some()).collect();
-        let keep = usize::min(values.len(), max.div_ceil(2));
-        for i in 0..keep {
-            let index = if keep == 1 { values.len() - 1 } else { i * (values.len() - 1) / (keep - 1) };
-            let (run, values) = values[index];
-            if i > 0 { out.push(runs[run - 1][0].clone()); }
-            out.push(average(values));
-        }
-        return out;
-    }
-    let mut lo = 1;
-    let mut hi = points.len();
-    while lo < hi {
-        let width = lo + (hi - lo) / 2;
-        let needed: usize = runs.iter().map(|r| if r[0].v.is_some() { r.len().div_ceil(width) } else { 1 }).sum();
-        if needed > max { lo = width + 1; } else { hi = width; }
-    }
-    for run in runs {
-        if run[0].v.is_none() { out.push(run[0].clone()); } else { out.extend(run.chunks(lo).map(average)); }
-    }
-    out
+    shared_recorder::thin(points, max, PointReduction::ConsecutiveValues)
 }
 
 impl Store {
@@ -655,35 +506,25 @@ impl Store {
 
     /// Connects and creates or upgrades the schema.
     pub async fn connect(url: &str) -> Result<Store, StoreError> {
-        let dialect = Dialect::of(url).map_err(|message| StoreError { message })?;
-        sqlx::any::install_default_drivers();
-        let pool = AnyPoolOptions::new()
-            .max_connections(4)
-            .acquire_timeout(Duration::from_secs(30))
-            .connect(url)
-            .await
-            .map_err(|e| StoreError { message: format!("cannot be reached: {e}") })?;
+        let (pool, dialect) = shared_recorder::connect(url).await?;
         let store = Store {
             pool,
             dialect,
             settings_lock: tokio::sync::Mutex::new(()),
             local_lock: tokio::sync::Mutex::new(()),
             energy: EnergyState::default(),
-            last: Default::default(),
-            last_round: Default::default(),
-            timings: Default::default(),
-            store_all: Default::default(),
+            samples: SampleCache::default(),
         };
         store.migrate().await?;
         store.open_energy().await?;
         store.open_views().await?;
-        store.load_last().await?;
+        store.samples.load_history(&store.pool).await?;
         Ok(store)
     }
 
     /// The timings the raw samples were stored with; `fallback` where none is recorded.
     pub fn timings(&self, fallback: Timing) -> Timings {
-        Timings::new(self.timings.lock().expect("timings lock").clone(), fallback)
+        self.samples.timings(fallback)
     }
 
     /// Records the timing in effect from `t` on, where it differs from the last one; the next round
@@ -691,15 +532,12 @@ impl Store {
     /// were stored every round. The recorder calls it at its start, before the maintenance reads a
     /// sample, and with every round.
     pub async fn record_timing(&self, t: i64, timing: &Timing) -> Result<(), StoreError> {
-        let (latest, empty) = {
-            let timings = self.timings.lock().expect("timings lock");
-            (timings.last().map(|p| p.1), timings.is_empty())
-        };
+        let latest = self.samples.latest_timing();
         if latest == Some(*timing) {
             return Ok(());
         }
         let mut rows = Vec::new();
-        if empty {
+        if latest.is_none() {
             if let Some(first) = self.first_sample().await?.filter(|first| *first < t) {
                 rows.push((first, Timing { interval: timing.interval, keepalive: timing.interval }));
             }
@@ -715,29 +553,7 @@ impl Store {
                 .await?;
         }
         tx.commit().await?;
-        self.timings.lock().expect("timings lock").extend(rows);
-        self.store_all.store(true, std::sync::atomic::Ordering::SeqCst);
-        Ok(())
-    }
-
-    /// Reads the newest stored sample of every series and the recorded timings into memory.
-    async fn load_last(&self) -> Result<(), StoreError> {
-        let rows = sqlx::query("SELECT since, interval_seconds, keepalive_seconds FROM recorder_timing ORDER BY since").fetch_all(&self.pool).await?;
-        let timings = rows
-            .iter()
-            .map(|r| Ok((r.try_get(0)?, Timing { interval: r.try_get(1)?, keepalive: r.try_get(2)? })))
-            .collect::<Result<Vec<_>, sqlx::Error>>()?;
-        *self.timings.lock().expect("timings lock") = timings;
-        let rows = sqlx::query(
-            "SELECT r.series, r.t, r.v FROM history_raw r JOIN (SELECT series, MAX(t) AS t FROM history_raw GROUP BY series) m ON r.series = m.series AND r.t = m.t",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        let mut last = HashMap::with_capacity(rows.len());
-        for r in &rows {
-            last.insert(r.try_get::<String, _>(0)?, (r.try_get(1)?, r.try_get(2)?));
-        }
-        *self.last.lock().expect("last values lock") = last;
+        self.samples.remember_timings(rows);
         Ok(())
     }
 
@@ -821,42 +637,16 @@ impl Store {
     }
 
     async fn meta(&self, connection: &mut AnyConnection, name: &str) -> Result<Option<i64>, StoreError> {
-        let row = statement!(self,"SELECT amount FROM history_meta WHERE name = ?").bind(name.to_owned()).fetch_optional(connection).await?;
-        Ok(row.map(|r| r.try_get::<i64, _>(0)).transpose()?)
+        shared_recorder::meta(self.dialect, connection, name).await
     }
 
     async fn set_meta(&self, connection: &mut AnyConnection, name: &str, amount: i64, exists: bool) -> Result<(), StoreError> {
-        let statement = if exists {
-            "UPDATE history_meta SET amount = ? WHERE name = ?"
-        } else {
-            "INSERT INTO history_meta (amount, name) VALUES (?, ?)"
-        };
-        statement!(self,statement).bind(amount).bind(name.to_owned()).execute(connection).await?;
-        Ok(())
+        shared_recorder::set_meta(self.dialect, connection, name, amount, exists).await
     }
 
     /// Stores the samples of one round at `t`, all of them.
     pub async fn insert(&self, t: i64, samples: &[(String, Option<f64>)]) -> Result<(), StoreError> {
-        if samples.is_empty() {
-            return Ok(());
-        }
-        let mut tx = self.pool.begin().await?;
-        for (series, value) in samples {
-            statement!(self,"INSERT INTO history_raw (series, t, v) VALUES (?, ?, ?)")
-                .bind(series.clone())
-                .bind(t)
-                .bind(*value)
-                .execute(&mut *tx)
-                .await?;
-        }
-        tx.commit().await?;
-        let mut last = self.last.lock().expect("last values lock");
-        for (series, value) in samples {
-            if last.get(series).is_none_or(|(at, _)| *at <= t) {
-                last.insert(series.clone(), (t, *value));
-            }
-        }
-        Ok(())
+        self.samples.insert(&self.pool, self.dialect, t, samples).await
     }
 
     /// Stores the readings of one round at `t` that `Timing::stores` keeps: a changed value, a new
@@ -866,19 +656,7 @@ impl Store {
     /// round stores every reading. Returns how many are stored.
     pub async fn insert_changed(&self, t: i64, readings: &[(String, Option<f64>)], timing: &Timing) -> Result<usize, StoreError> {
         self.record_timing(t, timing).await?;
-        let spacing = self.last_round.lock().expect("last round lock").replace(t).map_or(timing.interval, |before| t - before);
-        let all = self.store_all.load(std::sync::atomic::Ordering::SeqCst);
-        let kept: Vec<(String, Option<f64>)> = if all {
-            readings.to_vec()
-        } else {
-            let last = self.last.lock().expect("last values lock");
-            readings.iter().filter(|(series, value)| timing.stores(last.get(series).copied(), t, *value, spacing)).cloned().collect()
-        };
-        self.insert(t, &kept).await?;
-        if all {
-            self.store_all.store(false, std::sync::atomic::Ordering::SeqCst);
-        }
-        Ok(kept.len())
+        self.samples.insert_changed(&self.pool, self.dialect, t, readings, timing).await
     }
 
     /// The hourly maintenance: stores the energy of the samples the raw retention deletes, then
@@ -909,91 +687,22 @@ impl Store {
             Ok(deletion) => (deletion, None),
             Err(error) => (None, Some(error)),
         };
-        let timings = self.timings(timing);
-        let open = timings.open_from(now);
-        let current = open - open.rem_euclid(BUCKET);
-        let mut connection = self.pool.acquire().await?;
-        if self.dialect == Dialect::MySql {
-            // the readings are stored meanwhile: without gap locks the deletion does not hold them up
-            sqlx::raw_sql("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").execute(&mut *connection).await?;
-        }
-        let mut tx = sqlx::Connection::begin(&mut *connection).await?;
-        let done = self.meta(&mut *tx,"aggregated_until").await?.unwrap_or(0);
-        if current > done {
-            self.aggregate(&mut *tx, done, current, now, &timings).await?;
-            self.set_meta(&mut *tx,"aggregated_until", current, true).await?;
-        }
-        if let Some(deletion) = &deletion {
-            statement!(self,"DELETE FROM history_raw WHERE t < ?").bind(deletion.before).execute(&mut *tx).await?;
-        }
-        if let Some(retention) = aggregate_retention {
-            statement!(self,"DELETE FROM history_aggregate WHERE bucket < ?")
-                .bind(now.saturating_sub(seconds(retention)))
-                .execute(&mut *tx)
-                .await?;
-        }
-        tx.commit().await?;
+        let raw = deletion.as_ref().map_or(RawRetention::Keep, |deletion| RawRetention::Before(deletion.before));
+        shared_recorder::maintain_history(
+            &self.pool,
+            self.dialect,
+            now,
+            &self.timings(timing),
+            HistoryRetention { raw, aggregate: aggregate_retention },
+            AggregateSchema::Coverage,
+        ).await?;
         drop(deletion);
         energy_error.map_or(Ok(()), Err)
     }
 
-    /// Writes the 15-minute buckets of `[from, to)` of every series, one day at a time, with the
-    /// values held into them; a stretch without samples is skipped up to the next sample.
-    async fn aggregate(&self, connection: &mut AnyConnection, from: i64, to: i64, now: i64, timings: &Timings) -> Result<(), StoreError> {
-        let hold = timings.longest_hold();
-        let mut start = from;
-        while start < to {
-            let end = (start + AGGREGATE_CHUNK).min(to);
-            let rows = statement!(self, "SELECT series, t, v FROM history_raw WHERE t >= ? AND t < ? ORDER BY series, t")
-                .bind(start - hold)
-                .bind(end + hold)
-                .fetch_all(&mut *connection)
-                .await?;
-            if rows.is_empty() {
-                let next = statement!(self, "SELECT MIN(t) FROM history_raw WHERE t >= ?").bind(end + hold).fetch_one(&mut *connection).await?;
-                match next.try_get::<Option<i64>, _>(0)? {
-                    Some(next) => start = end.max(next - next.rem_euclid(BUCKET)),
-                    None => break,
-                }
-                continue;
-            }
-            let mut samples: BTreeMap<String, Vec<(i64, Option<f64>)>> = BTreeMap::new();
-            for r in &rows {
-                samples.entry(r.try_get(0)?).or_default().push((r.try_get(1)?, r.try_get(2)?));
-            }
-            for (series, list) in &samples {
-                for b in buckets(list, timings, BUCKET, start, end, now) {
-                    let coverage = if b.runs.len() == 1 && b.runs[0].start == b.bucket && b.runs[0].end == b.bucket + BUCKET {
-                        "[]".to_owned()
-                    } else {
-                        serde_json::to_string(&b.runs).map_err(|e| StoreError { message: format!("cannot encode aggregate coverage: {e}") })?
-                    };
-                    statement!(self, "INSERT INTO history_aggregate (series, bucket, vmin, vavg, vmax, n, coverage_runs) VALUES (?, ?, ?, ?, ?, ?, ?)")
-                        .bind(series.clone())
-                        .bind(b.bucket)
-                        .bind(b.min)
-                        .bind(b.avg)
-                        .bind(b.max)
-                        .bind(b.n)
-                        .bind(coverage)
-                        .execute(&mut *connection)
-                        .await?;
-                }
-            }
-            start = end;
-        }
-        Ok(())
-    }
-
     /// The stored samples of one series within `[from, to)`.
     async fn series_samples(&self, connection: &mut AnyConnection, key: &str, from: i64, to: i64) -> Result<Vec<(i64, Option<f64>)>, StoreError> {
-        let rows = statement!(self, "SELECT t, v FROM history_raw WHERE series = ? AND t >= ? AND t < ? ORDER BY t")
-            .bind(key.to_owned())
-            .bind(from)
-            .bind(to)
-            .fetch_all(connection)
-            .await?;
-        Ok(rows.iter().map(|r| Ok((r.try_get(0)?, r.try_get(1)?))).collect::<Result<Vec<_>, sqlx::Error>>()?)
+        shared_recorder::series_samples(self.dialect, connection, key, from, to).await
     }
 
     async fn circuit_samples(&self, key: &str, from: i64, to: i64, limit: usize) -> Result<(Vec<(i64, Option<f64>)>, i64), StoreError> {
@@ -1432,8 +1141,7 @@ impl Store {
 
     /// The values of the settings dialog, by the name of their variable.
     pub async fn dialog_values(&self) -> Result<BTreeMap<String, String>, StoreError> {
-        let rows = sqlx::query("SELECT name, setting_value FROM operating_settings").fetch_all(&self.pool).await?;
-        Ok(rows.iter().map(|r| Ok((r.try_get(0)?, r.try_get(1)?))).collect::<Result<BTreeMap<_, _>, sqlx::Error>>()?)
+        shared_recorder::dialog_values(&self.pool).await
     }
 
     /// Stores one save of the settings page in one transaction: the values of the settings dialog
@@ -1443,16 +1151,7 @@ impl Store {
     pub async fn save_settings(&self, t: i64, save: &LocalSave<'_>, actor: &Actor) -> Result<Option<Change>, StoreError> {
         let mut tx = self.pool.begin().await?;
         for (name, value) in &save.operating {
-            statement!(self, "DELETE FROM operating_settings WHERE name = ?").bind(name.clone()).execute(&mut *tx).await?;
-            if let Some(value) = value {
-                statement!(self, "INSERT INTO operating_settings (name, setting_value, changed_at, username) VALUES (?, ?, ?, ?)")
-                    .bind(name.clone())
-                    .bind(value.clone())
-                    .bind(t)
-                    .bind(actor.name.clone())
-                    .execute(&mut *tx)
-                    .await?;
-            }
+            shared_recorder::replace_dialog_value(self.dialect, &mut tx, name, value.as_deref(), t, Some(actor.name.as_str())).await?;
         }
         if let Some(settings) = save.energy {
             self.write_energy_rows(&mut *tx, settings).await?;
@@ -1526,9 +1225,7 @@ impl Store {
 
     /// Number of raw samples and aggregates, for tests and the system page.
     pub async fn counts(&self) -> Result<(i64, i64), StoreError> {
-        let raw = sqlx::query("SELECT COUNT(*) FROM history_raw").fetch_one(&self.pool).await?;
-        let aggregate = sqlx::query("SELECT COUNT(*) FROM history_aggregate").fetch_one(&self.pool).await?;
-        Ok((raw.try_get(0)?, aggregate.try_get(0)?))
+        shared_recorder::counts(&self.pool).await
     }
 
     /// Removes every row; only the tests call it, on a database of their own.
@@ -1545,10 +1242,7 @@ impl Store {
         ] {
             sqlx::query(statement).execute(&self.pool).await?;
         }
-        self.last.lock().expect("last values lock").clear();
-        *self.last_round.lock().expect("last round lock") = None;
-        self.timings.lock().expect("timings lock").clear();
-        self.store_all.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.samples.clear_history();
         self.clear_views().await?;
         self.clear_energy().await
     }
@@ -1573,14 +1267,7 @@ pub struct RecorderStatus {
     pub series: Vec<String>,
 }
 
-pub fn read_secret(path: &Path) -> Result<String, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("the secret {} cannot be read: {e}", path.display()))?;
-    let value = text.trim_end_matches(['\r', '\n']).to_owned();
-    if value.is_empty() {
-        return Err(format!("the secret {} is empty", path.display()));
-    }
-    Ok(value)
-}
+pub use live_server::secrets::read_secret;
 
 /// One sampling round: every series of every enabled unit, one value each, stored where it
 /// changed or its keepalive is reached. The readings and failures go to the snapshot of the
@@ -1725,14 +1412,13 @@ fn unresolved_energy_topology(state: &Arc<AppState>, last_enabled: &[Unit]) {
 }
 
 fn start_maintenance(state: &Arc<AppState>, maintained: &mut Option<tokio::time::Instant>, maintenance: &mut Option<tokio::task::JoinHandle<()>>) {
-    if maintained.is_none_or(|at| at.elapsed() > MAINTENANCE_INTERVAL) && maintenance.as_ref().is_none_or(|job| job.is_finished()) {
+    shared_recorder::start_maintenance(maintained, maintenance, || {
         let worker = state.clone();
-        *maintenance = Some(tokio::spawn(async move {
+        async move {
             maintain(&worker).await;
             advance_energy(&worker);
-        }));
-        *maintained = Some(tokio::time::Instant::now());
-    }
+        }
+    });
 }
 
 /// Runs forever: maintains every hour, discovers the enabled units every hour, samples every

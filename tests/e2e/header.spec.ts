@@ -99,7 +99,7 @@ test('F30 overview title, recording source and period controls stay readable wit
   expect(findings).toEqual([])
 })
 
-/** The layouts of the header from the widest to the narrowest, as `LAYOUTS` of crates/ui-kit/src/header.rs names them. */
+/** The layouts of the header from the widest to the narrowest, as `LAYOUTS` in the header module of mrw-ui names them. */
 const LAYOUTS = ['wide', 'compact', 'tight']
 
 /**
@@ -526,3 +526,17 @@ for (const state of ['ok', 'error']) {
     }
   })
 }
+
+test('the main navigation shows the overview icon at desktop and phone widths', async ({ page }) => {
+  await loggedIn(page, 'live')
+  const header = page.locator('header.top')
+  for (const width of [1280, 390]) {
+    await widthOf(page, width)
+    const toggle = header.locator('button.menu-button')
+    if (await toggle.isVisible()) await toggle.click()
+    const overview = header.getByRole('link', { name: 'Übersicht', exact: true })
+    await expect(overview.locator('svg.icon')).toBeVisible()
+    await page.keyboard.press('Escape')
+  }
+  await expect(page.locator('link[rel="stylesheet"]')).toHaveAttribute('href', 'ui-kit.css')
+})

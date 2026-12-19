@@ -638,7 +638,7 @@ The session cookie carries the `Secure` flag, so browsers send it only over HTTP
 
 ## Development
 
-The application is written in Rust: the Axum backend (`crates/server`), the Leptos frontend compiled to WebAssembly and embedded in the binary (`crates/frontend` and its static assets), the browser interface crate (`crates/ui-kit`), the catalogue (`crates/catalogue`) and translations (`crates/i18n`). `crates/fake` provides the test SmartGuard. [DESIGN.md](DESIGN.md) records the visual system.
+The application is written in Rust: the Axum backend (`crates/server`), the Leptos frontend compiled to WebAssembly and embedded in the binary (`crates/frontend` and its static assets), the browser components from [`lib-rust`](https://github.com/mwaeckerlin/lib-rust), the catalogue (`crates/catalogue`) and translations (`crates/i18n`). `crates/fake` provides the test SmartGuard. [DESIGN.md](DESIGN.md) records the visual system.
 
 The normal build and test flow compiles Rust in Docker. The host needs Docker, Node.js/npm, Python 3.11 or later and the Playwright browsers:
 
@@ -686,16 +686,9 @@ Each architecture runs on its native runner. The compiler preparation, applicati
 
 The pipeline prepares compiler layers once and builds the application, fake SmartGuard, database-test and Authentik images once per architecture. Test jobs import their archive and check its SHA-256 checksum, source identity, architecture and image IDs before use. They also record the IDs of running application and fixture containers. The final check requires every test of `npm test` to pass on both architectures, with no missing or duplicate result. It then uploads the exact tested application images and joins their immutable registry digests into the public tags. Publication performs no rebuild. Build and test jobs receive no registry credentials.
 
-### ui-kit
+### Shared interface
 
-The crate `ui-kit` (library `ui_kit`) provides reusable browser components: styles and tokens, header with language choice and account menu, display levels, configurable overview, charts, help popovers and value fields (F27 to F32 of [FEATURES.md](FEATURES.md)). meiertobler-ui is its only consumer; it uses the crate through the workspace path and serves `crates/ui-kit/ui-kit.css` from its container image. Another application can use the same implementation through this repository:
-
-```toml
-[dependencies]
-ui-kit = { git = "https://github.com/mwaeckerlin/meiertobler-ui", package = "ui-kit" }
-```
-
-The [crate README](crates/ui-kit/README.md) describes the stylesheet, the setup, the text keys and the public items.
+The `mrw-ui` crate from `lib-rust` provides the header, account menu, display levels, overview, charts, help popovers and value fields. The backend serves the shared CSS from the same library. The frontend imports the crate as `ui_kit`. [Library setup and API](https://github.com/mwaeckerlin/lib-rust)
 
 ## Internals
 
@@ -706,4 +699,4 @@ The [crate README](crates/ui-kit/README.md) describes the stylesheet, the setup,
 
 ## Licence
 
-The [GPL-3.0-or-later licence](LICENSE) covers this repository. The vendored crate `vendor/paste` keeps its own licences, [MIT](vendor/paste/LICENSE-MIT) and [Apache-2.0](vendor/paste/LICENSE-APACHE). The interface uses Lucide SVG icons. Their ISC licence and the MIT licence for icons derived from Feather are included in [crates/ui-kit/LICENSE-lucide](crates/ui-kit/LICENSE-lucide).
+The [GPL-3.0-or-later licence](LICENSE) covers this repository. The `paste` replacement in `lib-rust` keeps its [MIT](https://github.com/mwaeckerlin/lib-rust/blob/v0.1.9/vendor/paste/LICENSE-MIT) and [Apache-2.0](https://github.com/mwaeckerlin/lib-rust/blob/v0.1.9/vendor/paste/LICENSE-APACHE) licences. The shared library includes the ISC and MIT notices for its Lucide and Feather icons. [Icon licences](https://github.com/mwaeckerlin/lib-rust/blob/master/crates/mrw-ui/LICENSE-lucide)

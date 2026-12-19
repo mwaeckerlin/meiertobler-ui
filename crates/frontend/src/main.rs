@@ -22,50 +22,27 @@ mod userview;
 mod widgets;
 
 use crate::format::{unit_href, unit_name};
-use crate::state::{Failure, SessionInfo, auth_mode, base, get, load_units, post, session, set_auth_mode, set_login_reason, set_session, t, units, url};
+use crate::state::{Failure, SessionInfo, base, get, load_units, post, session, set_auth_mode, set_login_reason, set_session, t, units, url};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::{Route, Router, Routes};
 use leptos_router::hooks::use_location;
 use leptos_router::path;
-use serde::Deserialize;
 use serde_json::json;
 use ui_kit::header::{Header, NavEntry, NavLink, device_account_links, navigation_route};
 use ui_kit::icons::Icon;
 use ui_kit::view::{Level, level};
 
-#[derive(Deserialize)]
-struct AuthAnswer {
-    mode: String,
-}
-
 #[component]
 fn Navigation() -> impl IntoView {
-    let logout_failure = RwSignal::new(None::<Failure>);
-    let logout = move |_: ()| {
-        let Some(pending) = ui_kit::oidc::PendingLogout::begin() else { return };
-        let oidc = auth_mode().as_deref() == Some("oidc");
-        let generation = state::generation();
-        logout_failure.set(None);
-        spawn_local(async move {
-            let _pending = pending;
-            let answer = post::<serde_json::Value>("/api/logout", &json!({})).await;
-            if !state::is_current(generation) { return; }
-            if let Err(failure) = answer && oidc {
-                let ended = matches!(&failure, Failure::Api { status: 401, body }
-                    if matches!(body.code.as_str(), "no_session" | "session_expired"));
-                if !ended {
-                    let _ = logout_failure.try_set(Some(failure));
-                    return;
-                }
-            }
-            set_login_reason(None);
-            set_session(None);
-            if oidc && !auth::browser().after_logout() {
-                set_login_reason(Some("oidc_session".into()));
-            }
-        });
-    };
+    let (logout, logout_failure) = ui_kit::oidc::logout_action(
+        ui_kit::oidc::LogoutFailure::ReportWithIdentityProvider,
+        state::generation,
+        state::is_current,
+        || async { post::<serde_json::Value>("/api/logout", &json!({})).await.map(drop) },
+        || set_session(None),
+        auth::browser,
+    );
     let location = use_location();
     let is_current = navigation_route(base(), location.pathname.into(), location.hash.into());
     let page = |key: &str, path: &str, icon| NavLink { label: t(key), href: url(path), icon };
@@ -110,7 +87,7 @@ fn Navigation() -> impl IntoView {
             account_notice=ViewFn::from(move || {
                 (move || logout_failure.get().map(|failure| view! { <widgets::ErrorBox failure=failure write_failure=true /> })).into_any()
             })
-            on_logout=Callback::new(logout)
+            on_logout=logout
         />
     }
 }
@@ -124,7 +101,7 @@ fn App() -> impl IntoView {
     let offline = window_event_listener(leptos::ev::offline, |_| state::check_connection());
     on_cleanup(move || { online.remove(); offline.remove(); });
     spawn_local(async move {
-        let mode = get::<AuthAnswer>("/api/auth").await;
+        let mode = get::<ui_kit::session::AuthMode>("/api/auth").await;
         let oidc = mode.as_ref().is_ok_and(|auth| auth.mode == "oidc");
         if let Ok(auth) = &mode { set_auth_mode(auth.mode.clone()); }
         let browser = auth::browser();
@@ -141,13 +118,7 @@ fn App() -> impl IntoView {
                 if let Err(failure) = mode {
                     startup_failure.set(Some(failure));
                 } else if oidc {
-                    if let Some(failure) = landing.failure {
-                        set_login_reason(Some(failure));
-                    } else if landing.completed || !browser.start() {
-                        set_login_reason(Some("oidc_session".into()));
-                    } else {
-                        return;
-                    }
+                    if browser.continue_sign_in(landing) { return; }
                 } else if body.code == "session_expired" {
                     set_login_reason(Some(body.code));
                 }
@@ -161,15 +132,10 @@ fn App() -> impl IntoView {
     let units_arrived = RwSignal::new(false);
     // with each session: the view of the user and the reads of the status of the header; the tasks
     // of an earlier session stop on their own (`state::is_current`)
-    Effect::new(move |was: Option<u64>| {
-        let signed_in = session().is_some();
-        let now = state::generation();
-        if signed_in && was != Some(now) {
-            userview::load();
-            status::start();
-        }
-        now
-    });
+    ui_kit::session::watch_session(
+        || session().is_some(), state::generation,
+        || { userview::load(); status::start(); }, || (),
+    );
     Effect::new(move |_| {
         if session().is_none() {
             units_arrived.set(false);
@@ -178,64 +144,37 @@ fn App() -> impl IntoView {
         }
     });
     let view_ready = Memo::new(move |_| ui_kit::view::stored().is_some());
-    let opening = Memo::new(move |_| !checked.get() || startup_failure.get().is_some()
-        || (session().is_some() && (!units_arrived.get() || !view_ready.get())));
-    ui_kit::startup::show(opening.into(), Signal::derive(move || {
-        startup_failure.get().as_ref().map(format::failure_text)
-    }));
+    let opening = ui_kit::startup::while_opening(checked, startup_failure, || session().is_some(),
+        move || units_arrived.get() && view_ready.get(), format::failure_text);
     let router_base = base().trim_end_matches('/').to_owned();
     view! {
         <Router base=router_base>
-            {move || {
-                if opening.get() {
-                    return ().into_any();
-                }
-                if session().is_none() {
-                    if auth_mode().as_deref() == Some("oidc") {
-                        return view! { <pages::OidcStatus /> }.into_any();
-                    }
-                    return view! { <pages::Login /> }.into_any();
-                }
-                view! {
-                    <div class="app-layout">
-                    <Navigation />
-                    <main id="main" class="app-main">
-                        <Routes fallback=|| view! { <pages::NotFound /> }>
-                            <Route path=path!("/") view=overview::Overview />
-                            <Route path=path!("/temperature") view=shift::ShiftPage />
-                            <Route path=path!("/controller") view=pages::ControllerPage />
-                            <Route path=path!("/unit/:subsystem/:instance") view=pages::UnitPage />
-                            <Route path=path!("/energy") view=energy::EnergyPage />
-                            <Route path=path!("/energy/settings") view=energy::EnergySettingsPage />
-                            <Route path=path!("/changes") view=changes::ChangesPage />
-                            <Route path=path!("/errors") view=errors::ErrorsPage />
-                            <Route path=path!("/system") view=pages::SystemPage />
-                            <Route path=path!("/settings") view=operating::OperatingPage />
-                        </Routes>
-                    </main>
-                    </div>
-                }
-                .into_any()
-            }}
+            <ui_kit::pages::ApplicationShell opening=opening.into() signed_in=Signal::derive(|| session().is_some())
+                use_identity_provider=Signal::derive(ui_kit::session::oidc)
+                identity_provider=ViewFn::from(|| view! { <pages::OidcStatus /> })
+                login=ViewFn::from(|| view! { <pages::Login /> })
+                header=ViewFn::from(|| view! { <Navigation /> })
+                routes=ViewFn::from(|| view! {
+                    <Routes fallback=|| view! { <ui_kit::pages::NotFound home=url("") /> }>
+                        <Route path=path!("/") view=overview::Overview />
+                        <Route path=path!("/temperature") view=shift::ShiftPage />
+                        <Route path=path!("/controller") view=pages::ControllerPage />
+                        <Route path=path!("/unit/:subsystem/:instance") view=pages::UnitPage />
+                        <Route path=path!("/energy") view=energy::EnergyPage />
+                        <Route path=path!("/energy/settings") view=energy::EnergySettingsPage />
+                        <Route path=path!("/changes") view=changes::ChangesPage />
+                        <Route path=path!("/errors") view=errors::ErrorsPage />
+                        <Route path=path!("/system") view=pages::SystemPage />
+                        <Route path=path!("/settings") view=operating::OperatingPage />
+                    </Routes>
+                }) />
         </Router>
     }
 }
 
 fn main() {
-    console_error_panic_hook();
-    ui_kit::text::install(state::languages(), state::translate, state::LANGUAGE_KEY);
+    ui_kit::startup::install_console_panic_hook();
+    ui_kit::text::install(ui_kit::text::LANGUAGES_CH.to_vec(), state::translate, state::LANGUAGE_KEY);
     ui_kit::text::install_glossary(i18n::abbreviations());
     leptos::mount::mount_to_body(App);
-}
-
-fn console_error_panic_hook() {
-    std::panic::set_hook(Box::new(|info| {
-        web_sys_log(&info.to_string());
-    }));
-}
-
-#[wasm_bindgen::prelude::wasm_bindgen]
-extern "C" {
-    #[wasm_bindgen(js_namespace = console, js_name = error)]
-    fn web_sys_log(message: &str);
 }

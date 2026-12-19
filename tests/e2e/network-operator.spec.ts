@@ -101,7 +101,7 @@ test('F35 the selected current tariff supplies sourced guidance in four language
     // Hold the real old responses of both the status loop and the settings login panel.
     await page.goto(`${root}/settings#energy`)
     await expect.poll(() => heldResponses).toBeGreaterThanOrEqual(2)
-    const period = page.locator('fieldset.energy-period[data-period="1970-01-01"]')
+    const period = page.locator('fieldset.schedule-panel[data-period="1970-01-01"]')
     await period.locator('[data-field$="/template/city"] select').selectOption(other!.city)
     await period.locator('[data-field$="/template/tariff"] select').selectOption({ index: 1 })
     const refreshed = page.waitForRequest((request) => saving && request.url() === `${root}/api/recorder` && request.method() === 'GET').then(async (request) => await request.response())

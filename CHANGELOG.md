@@ -1,3 +1,7 @@
+- 2026-12-19 **1.0.57**
+    - Share the interface, device settings and recorder with VistaPool and ToDo through lib-rust.
+    - Preserve the recorder format for stored readings and change-log authors.
+
 - 2026-12-18 **1.0.56**
     - Measure card title styles while the titles are connected and report the browser requests when startup fails.
 

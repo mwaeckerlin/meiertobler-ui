@@ -1,17 +1,17 @@
 [workspace]
 resolver = "2"
-members = ["crates/catalogue", "crates/i18n", "crates/server", "crates/fake", "crates/frontend", "crates/ui-kit", "crates/live-server"]
+members = ["crates/catalogue", "crates/i18n", "crates/server", "crates/fake", "crates/frontend"]
 default-members = ["crates/catalogue", "crates/i18n", "crates/server", "crates/fake"]
 
 [workspace.package]
-version = "1.0.56"
+version = "1.0.57"
 edition = "2024"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 catalogue = { path = "crates/catalogue" }
 i18n = { path = "crates/i18n" }
-ui-kit = { path = "crates/ui-kit" }
+ui-kit = { package = "mrw-ui", git = "https://github.com/mwaeckerlin/lib-rust.git", tag = "v0.1.9" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 axum = "0.8"
@@ -22,7 +22,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 
 # SECURITY-WORKAROUND: RUSTSEC-2024-0436, see SECURITY-WORKAROUNDS.md
 [patch.crates-io]
-paste = { path = "vendor/paste" }
+paste = { git = "https://github.com/mwaeckerlin/lib-rust.git", tag = "v0.1.9" }
 
 [profile.release]
 opt-level = "s"

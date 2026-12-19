@@ -3,6 +3,7 @@
 
 use crate::device::{Credentials, Device, DeviceError, Observed};
 use crate::error::ApiError;
+use live_server::{error::api_not_found, response::{continue_to, health}};
 use crate::oidc::Oidc;
 use crate::operating::Operating;
 use crate::recorder::{Actor, RecorderStatus, Store, WriteOutcome, unix_now};
@@ -18,6 +19,8 @@ use axum::routing::get;
 use axum::{Json, Router};
 use catalogue::graphs::Series;
 use catalogue::{Catalogue, FIXED_UNITS, HEAT_PUMP_IDENTIFICATION, HEAT_PUMP_INSTANCES, Reading, Unit, interpret, validate};
+use live_server::cookies::{http_only, read_all as cookie_value};
+use live_server::response::{ExistingHeaders, SecurityHeaders, live_content_security_policy, revalidating_asset};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::Digest;
@@ -288,10 +291,7 @@ impl AppState {
     }
 
     fn cookie(&self, name: &str, value: &str, same_site: &str, max_age: Option<u64>) -> HeaderValue {
-        let secure = if self.settings.cookie_secure { "; Secure" } else { "" };
-        let age = max_age.map(|a| format!("; Max-Age={a}")).unwrap_or_default();
-        HeaderValue::from_str(&format!("{name}={value}; Path={}; HttpOnly{secure}; SameSite={same_site}{age}", self.settings.base_path))
-            .expect("cookie is ASCII")
+        http_only(name, value, &self.settings.base_path, self.settings.cookie_secure, same_site, max_age.map(i128::from))
     }
 }
 
@@ -385,7 +385,7 @@ async fn unit_state(state: &AppState, credentials: &Credentials, serial: u64, un
     let (config, error) = match read_config(state, credentials, serial, unit, false, capture_label).await {
         Ok(observation) => (Some(parse_config(observation.value)), None),
         Err(e) if usage.aborts(&e) => return Err(e),
-        Err(e) => (None, Some(ErrorBody::from(ApiError::device(e)))),
+        Err(e) => (None, Some(ErrorBody::from(crate::error::device(e)))),
     };
     Ok(UnitState { key: unit.key(), kind: unit.kind(), config, error })
 }
@@ -421,7 +421,7 @@ async fn discover_with(state: &AppState, credentials: &Credentials, serial: u64,
                 (subsystem, Some(reading), None)
             }
             Err(e) if usage.aborts(&e) => return Err(e),
-            Err(e) => (None, None, Some(ErrorBody::from(ApiError::device(e)))),
+            Err(e) => (None, None, Some(ErrorBody::from(crate::error::device(e)))),
         };
     if let Some(subsystem) = heat_pump {
         for instance in HEAT_PUMP_INSTANCES {
@@ -463,13 +463,6 @@ impl FromRequestParts<Shared> for ClientAddress {
     }
 }
 
-fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).find_map(|pair| {
-        let (key, value) = pair.trim().split_once('=')?;
-        (key == name).then(|| value.to_owned())
-    })
-}
-
 pub(crate) fn session(state: &AppState, headers: &HeaderMap) -> Result<Active, ApiError> {
     session_activity(state, headers, |_| true)
 }
@@ -479,7 +472,7 @@ pub(crate) fn session_activity(state: &AppState, headers: &HeaderMap, activity: 
     let active = state.sessions.lookup(&id, activity(&id)).map_err(|lookup| match lookup {
         Lookup::Unknown => ApiError::no_session(),
         Lookup::Expired => ApiError::session_expired(),
-        Lookup::Refused => ApiError::device(DeviceError::Unauthorized),
+        Lookup::Revoked(()) => crate::error::device(DeviceError::Unauthorized),
     })?;
     check_installation(state, &active)?;
     Ok(active)
@@ -520,7 +513,7 @@ pub(crate) fn in_session(state: &AppState, active: &Active, error: DeviceError) 
     if error == DeviceError::Unauthorized {
         state.sessions.refuse(&active.id);
     }
-    ApiError::device(error)
+    crate::error::device(error)
 }
 
 #[derive(Deserialize)]
@@ -555,8 +548,8 @@ async fn login(State(state): State<Shared>, client: ClientAddress, Json(login): 
         return Err(ApiError::bad_request("username and password are required, at most 256 characters each"));
     }
     let credentials = Credentials { username: login.username, password: login.password };
-    let identity = state.device.get(&credentials, IDENTITY_PATH).await.map_err(ApiError::login)?;
-    let serial = serial_of(&identity).map_err(ApiError::device)?;
+    let identity = state.device.get(&credentials, IDENTITY_PATH).await.map_err(crate::error::login)?;
+    let serial = serial_of(&identity).map_err(crate::error::device)?;
     let user = credentials.username.clone();
     state.adopt_recorder_login(&credentials).await;
     let active = state.sessions.create(credentials, serial, user, None, true);
@@ -590,22 +583,11 @@ fn cache_scope(active: &Active) -> String {
     crate::trust::hex(&hash.finalize())
 }
 
-/// A page that sends the browser on to `target`; a new navigation from the own site carries the
-/// `SameSite=Strict` session cookie, which the redirect chain from the provider would not.
-fn continue_to(target: &str, cookies: Vec<HeaderValue>) -> Response {
-    let body = format!(
-        "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"0;url={target}\"><title>SmartGuard</title><a href=\"{target}\">SmartGuard</a>"
-    );
-    let mut response = ([(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"))], body).into_response();
-    for cookie in cookies {
-        response.headers_mut().append(header::SET_COOKIE, cookie);
-    }
-    response
-}
+const APP_TITLE: &str = "SmartGuard";
 
 fn login_error(state: &AppState, code: &str) -> Response {
     let target = format!("{}?login_error={code}", state.settings.base_path);
-    continue_to(&target, vec![state.cookie(FLOW_COOKIE, "", "Lax", Some(0))])
+    continue_to(&target, APP_TITLE, vec![state.cookie(FLOW_COOKIE, "", "Lax", Some(0))])
 }
 
 async fn oidc_start(State(state): State<Shared>) -> Response {
@@ -640,13 +622,14 @@ async fn oidc_callback(
     let credentials = state.device_login.clone().expect("OpenID Connect requires the SmartGuard login of the service");
     let serial = match state.device.get(&credentials, IDENTITY_PATH).await.and_then(|identity| serial_of(&identity)) {
         Ok(serial) => serial,
-        Err(error) => return login_error(&state, ApiError::device(error).code),
+        Err(error) => return login_error(&state, crate::error::device(error).code),
     };
     let active = state.sessions.create_for(credentials, serial, identity.name.clone(), Some(identity.subject.clone()), Some(identity.id_token), identity.may_configure);
     tracing::info!(user = %identity.name, "OpenID Connect sign-in");
     let target = format!("{}?oidc_complete=1", state.settings.base_path);
     continue_to(
         &target,
+        APP_TITLE,
         vec![state.cookie(SESSION_COOKIE, &active.id, "Strict", None), state.cookie(FLOW_COOKIE, "", "Lax", Some(0))],
     )
 }
@@ -712,7 +695,7 @@ fn known_unit(unit: Unit) -> Result<Unit, ApiError> {
     if unit == Unit::Controller || Catalogue::embedded().knows(unit) {
         Ok(unit)
     } else {
-        Err(ApiError::unknown_unit(&unit.key()))
+        Err(crate::error::unknown_unit(&unit.key()))
     }
 }
 
@@ -759,7 +742,7 @@ struct DatapointAnswer {
 }
 
 async fn read_datapoint(state: Shared, headers: HeaderMap, query: ReadQuery, unit: Unit, id: u32) -> Result<DeviceReply<DatapointAnswer>, ApiError> {
-    let dp = Catalogue::embedded().find(unit, id).ok_or_else(|| ApiError::unknown_datapoint(&unit.key(), id))?;
+    let dp = Catalogue::embedded().find(unit, id).ok_or_else(|| crate::error::unknown_datapoint(&unit.key(), id))?;
     let active = query.authorize(&state, &headers)?;
     let observation = match state.device.read(&active.credentials, &unit.datapoint_path(active.serial, id), true).await {
         Ok(observation) => observation,
@@ -769,7 +752,7 @@ async fn read_datapoint(state: Shared, headers: HeaderMap, query: ReadQuery, uni
             return Err(error);
         }
     };
-    let failure = observation.failure.clone().map(ApiError::device);
+    let failure = observation.failure.clone().map(crate::error::device);
     state.note_read(unit, id, failure.as_ref());
     let raw = observation.value["value"].clone();
     Ok(device_reply(&observation, DatapointAnswer { unit: unit.key(), id, reading: interpret(dp, &raw), raw }))
@@ -840,11 +823,11 @@ fn same_value(written: &Value, reading: &Reading) -> bool {
 }
 
 async fn write_datapoint(state: Shared, headers: HeaderMap, unit: Unit, id: u32, body: Write) -> Result<Json<WriteAnswer>, ApiError> {
-    let dp = Catalogue::embedded().find(unit, id).ok_or_else(|| ApiError::unknown_datapoint(&unit.key(), id))?;
+    let dp = Catalogue::embedded().find(unit, id).ok_or_else(|| crate::error::unknown_datapoint(&unit.key(), id))?;
     let active = session_with_csrf(&state, &headers)?;
-    let value = validate(dp, &body.value).map_err(ApiError::validation)?;
+    let value = validate(dp, &body.value).map_err(crate::error::validation)?;
     if state.device.offline().await {
-        return Err(ApiError::write(DeviceError::OfflineWrite));
+        return Err(crate::error::write(DeviceError::OfflineWrite));
     }
     let path = unit.datapoint_path(active.serial, id);
     // the recorder reads no setting between this write and its entry in the change log
@@ -865,7 +848,7 @@ async fn write_datapoint(state: Shared, headers: HeaderMap, unit: Unit, id: u32,
                     }
                 }
             }
-            Err(error) if error.transport_failure() => return Err(ApiError::device(error)),
+            Err(error) if error.transport_failure() => return Err(crate::error::device(error)),
             Err(error @ (DeviceError::Unauthorized | DeviceError::Forbidden | DeviceError::Trust { .. })) => return Err(in_session(&state, &active, error)),
             Err(error) => tracing::warn!(?error, unit = %unit.key(), id, "the value before a write cannot be read"),
         }
@@ -874,7 +857,7 @@ async fn write_datapoint(state: Shared, headers: HeaderMap, unit: Unit, id: u32,
         if e == DeviceError::Unauthorized {
             in_session(&state, &active, e)
         } else {
-            ApiError::write(e)
+            crate::error::write(e)
         }
     })?;
     tracing::info!(unit = %unit.key(), id, %value, "datapoint written");
@@ -988,9 +971,7 @@ struct HistoryQuery {
 async fn history(State(state): State<Shared>, headers: HeaderMap, Query(query): Query<HistoryQuery>) -> Result<Json<Value>, ApiError> {
     ReadQuery { renew: query.renew }.authorize(&state, &headers)?;
     let now = unix_now();
-    if query.from > query.to || query.from < 0 || query.to > now.saturating_add(86400) {
-        return Err(ApiError::bad_request("from and to must be seconds since 1970, from not after to, to not after tomorrow"));
-    }
+    live_server::recorder::validate_history_range(query.from, query.to, now).map_err(ApiError::bad_request)?;
     let distinct: std::collections::BTreeSet<_> = query.series.split(',').filter(|k| !k.is_empty()).collect();
     let keys: Vec<String> = distinct.into_iter().map(str::to_owned).collect();
     if keys.is_empty() || keys.len() > 200 {
@@ -999,7 +980,7 @@ async fn history(State(state): State<Shared>, headers: HeaderMap, Query(query): 
     for key in &keys {
         let series = Series::parse(key).ok_or_else(|| ApiError::bad_request(format!("{key} is no series")))?;
         if Catalogue::embedded().find(series.unit, series.id).is_none() {
-            return Err(ApiError::unknown_datapoint(&series.unit.key(), series.id));
+            return Err(crate::error::unknown_datapoint(&series.unit.key(), series.id));
         }
     }
     if let Some(cursor) = query.state_cursor {
@@ -1129,23 +1110,9 @@ fn operating_view(state: &AppState, active: &Active) -> Value {
     } else {
         None
     };
-    let dialog = state.dialog_values();
-    let fields: Vec<Value> = crate::operating::FIELDS
-        .iter()
-        .map(|field| {
-            let (value, source) = crate::operating::effective(field, &state.settings.variables, &dialog);
-            json!({
-                "name": field.name,
-                "kind": field.kind,
-                "default": field.default,
-                "variable": state.settings.variables.get(field.name),
-                "dialog": dialog.get(field.name),
-                "value": value,
-                "source": source,
-            })
-        })
-        .collect();
-    json!({ "enabled": reason.is_none(), "reason": reason, "may_configure": active.may_configure, "fields": fields })
+    live_server::operating::dialog_view(
+        &crate::operating::FIELDS, &state.settings.variables, &state.dialog_values(), reason, active.may_configure,
+    )
 }
 
 async fn operating(State(state): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
@@ -1180,24 +1147,16 @@ async fn change_operating(State(state): State<Shared>, headers: HeaderMap, Json(
     Ok(Json(operating_view(&state, &active)))
 }
 
-async fn health() -> &'static str {
-    "ok"
-}
-
-async fn api_not_found() -> ApiError {
-    ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such address", json!({}))
-}
-
 #[derive(rust_embed::RustEmbed)]
 #[folder = "web/"]
 struct Web;
 
 async fn asset(State(state): State<Shared>, uri: axum::http::Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
-    let (name, mut data) = if let Some((name, data)) = live_server::startup::asset(
+    let (name, data) = if let Some((name, data)) = live_server::startup::asset(
         path,
         &state.settings.base_path,
-        "SmartGuard",
+        APP_TITLE,
         "mrw-heating.png",
         "meiertobler-ui.language",
         i18n::Lang::ALL.map(|lang| (lang.code(), lang)),
@@ -1209,18 +1168,7 @@ async fn asset(State(state): State<Shared>, uri: axum::http::Uri) -> Response {
     } else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
-    let mime = mime_guess::from_path(name).first_or_octet_stream();
-    mrw_assets::add_layout(name, &mut data);
-    let etag = format!("\"{}\"", crate::trust::hex(&sha2::Sha256::digest(&data)));
-    (
-        [
-            (header::CONTENT_TYPE, HeaderValue::from_str(mime.as_ref()).expect("mime is ASCII")),
-            (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
-            (header::ETAG, HeaderValue::from_str(&etag).expect("etag is ASCII")),
-        ],
-        data,
-    )
-        .into_response()
+    revalidating_asset(name, data)
 }
 
 async fn security_headers(State(state): State<Shared>, request: axum::extract::Request, next: axum::middleware::Next) -> Response {
@@ -1229,16 +1177,12 @@ async fn security_headers(State(state): State<Shared>, request: axum::extract::R
         live_server::socket_sources(request.uri(), request.headers(), state.settings.public_url.as_deref(), &state.settings.base_path)
     };
     let mut response = next.run(request).await;
-    let headers = response.headers_mut();
-    let policy = format!("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; \
-             connect-src 'self'{sockets}; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'");
-    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&policy).expect("validated CSP sources"));
-    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-    headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
-    if api {
-        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    }
+    SecurityHeaders {
+        content_security_policy: live_content_security_policy(&sockets),
+        referrer_policy: HeaderValue::from_static("no-referrer"),
+        no_store: api,
+        permissions_policy: None,
+    }.apply(response.headers_mut(), ExistingHeaders::Replace);
     response
 }
 

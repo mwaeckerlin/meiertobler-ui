@@ -7,7 +7,7 @@ test.beforeEach(async () => { await reset() })
 
 test('F7 one chart compares house and pool readings and states with a selectable horizontal axis', async ({ page }) => {
   await fake('config', 'POST', { unit: '1/2', config: { enabled: true, label: '60: Pool Anforderung extern' } })
-  const start = Math.floor(Date.now() / 1000) - 20 * 60
+  const latest = Math.floor(Date.now() / 1000) - 20 * 60
   const history = [
     ['controller/1115', [4, 6, 8]],
     ['1007/1/1038', [100, 101, 102]],
@@ -15,6 +15,11 @@ test('F7 one chart compares house and pool readings and states with a selectable
     ['1/2/1001', [45, 36, 30]],
     ['1/2/5003', [1, 0, 0]]
   ] as const
+  const series = history.map(([key]) => `'${key}'`).join(',')
+  const start = Number(await sql(`SELECT t FROM generate_series(${latest - 20 * 3600}, ${latest}, 180) AS t
+    WHERE NOT EXISTS (SELECT FROM history_raw WHERE series IN (${series}) AND history_raw.t BETWEEN t.t AND t.t + 120)
+    ORDER BY t DESC LIMIT 1;`))
+  expect(start, 'the comparison fixture has an unused time window').toBeGreaterThan(0)
   const values = history.flatMap(([key, values]) => values.map((value, index) => `('${key}',${start + index * 60},${value})`))
   await sql(`INSERT INTO history_raw (series,t,v) VALUES ${values.join(',')};`)
   try {
@@ -113,9 +118,10 @@ test('F7 switching recorder cadence keeps temperature peaks connected and draws 
     expect(result.code, result.output).toBe(0)
     await waitFor('app-postgres', async () => (await fetch(`${base('postgres')}/healthz`)).ok, 120)
   }
-  // Use an empty historical window. The test recorder keeps writing today's measurements.
-  const boundary = Math.floor(Date.now() / 1000) - 23 * 3600
-  const start = Number(await sql(`SELECT t FROM generate_series(${boundary}, ${boundary + 21 * 3600}, 4800) AS t
+  // Keep the fixture separate from the live recorder's samples on the previous day.
+  const sampleDate = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)
+  const boundary = Date.parse(`${sampleDate}T03:00:00Z`) / 1000
+  const start = Number(await sql(`SELECT t FROM generate_series(${boundary}, ${boundary + 12 * 3600}, 4800) AS t
     WHERE NOT EXISTS (SELECT FROM history_raw WHERE series='controller/1115' AND history_raw.t BETWEEN t.t - 1000 AND t.t + 4800)
       AND NOT EXISTS (SELECT FROM recorder_timing WHERE since BETWEEN t.t AND t.t + 4800)
     ORDER BY t DESC LIMIT 1;`))
@@ -142,14 +148,14 @@ test('F7 switching recorder cadence keeps temperature peaks connected and draws 
     // The service loads historical recorder intervals on startup.
     await restart()
     await loggedIn(page, 'postgres')
+    await page.getByRole('button', { name: 'Eigener Zeitraum', exact: true }).click()
+    await page.locator('.period-custom input[name="from"]').fill(sampleDate)
+    await page.locator('.period-custom input[name="to"]').fill(sampleDate)
     const figure = chart(page, 'Aussen und Wärmepumpe')
     const line = figure.locator('path.series[data-series="controller/1115"]')
     await expect(line).toBeAttached()
     await expect(page.locator('.overview .page-head .source')).toHaveCount(0)
     await figure.scrollIntoViewIfNeeded()
-    const screenshot = testInfo.outputPath('recorder-cadence.png')
-    await figure.screenshot({ path: screenshot, animations: 'disabled' })
-    await testInfo.attach('recorder-cadence', { path: screenshot, contentType: 'image/png' })
     await expect(async () => {
       const segments = await line.evaluate(el => {
         const svg = el.closest('svg')!
@@ -181,6 +187,9 @@ test('F7 switching recorder cadence keeps temperature peaks connected and draws 
       expect(isolated.firstX).toBeGreaterThan(segments[index].lastX)
       expect(isolated.dot, 'a visible dot paints that isolated measurement').toBe(true)
     }).toPass({ timeout: 30_000 })
+    const screenshot = testInfo.outputPath('recorder-cadence.png')
+    await figure.screenshot({ path: screenshot, animations: 'disabled' })
+    await testInfo.attach('recorder-cadence', { path: screenshot, contentType: 'image/png' })
   } finally {
     await sql(`BEGIN; DELETE FROM history_raw WHERE series='controller/1115' AND t IN (${times(samples)});
       DELETE FROM recorder_timing WHERE since IN (${times(timings)}); COMMIT;`)
@@ -829,7 +838,7 @@ async function checkHistoricalEnergyCharts (page: Page): Promise<void> {
 async function checkEnergyChartLayout (page: Page, day: string): Promise<void> {
   await openPage(page, 'Energiekosten')
   await page.getByRole('button', { name: '24 Stunden', exact: true }).click()
-  const period = page.locator('.energy-page .period-control')
+  const period = page.locator('.report-page .period-control')
   await period.locator('.period-date').click()
   await period.locator('.period-picker input[type="date"]').fill(day)
   await page.keyboard.press('Escape')
@@ -962,7 +971,7 @@ async function checkEnergyChartLayout (page: Page, day: string): Promise<void> {
         width: table.clientWidth, contentWidth: table.scrollWidth,
         rows: Array.from(table.querySelectorAll('tbody tr, tfoot tr')).map(row => getComputedStyle(row).display),
         cells: Array.from(table.querySelectorAll('td[data-field]')).map(cell => {
-          const value = cell.querySelector('.energy-amount')!
+          const value = cell.querySelector('.report-amount')!
           const frame = cell.getBoundingClientRect()
           const bounds = value.getBoundingClientRect()
           return { label: cell.getAttribute('data-label')!, prefix: getComputedStyle(cell, '::before').content,

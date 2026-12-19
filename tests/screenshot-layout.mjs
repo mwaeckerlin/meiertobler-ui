@@ -4,7 +4,7 @@ export async function withExpandedApp (page, capture) {
     ['.app-layout', 'block-size', 'auto'],
     ['.app-layout', 'position', 'static'],
     ['.app-main', 'overflow', 'visible'],
-    [':is(.overview, .energy-page) > .page-head', 'position', 'static']
+    [':is(.overview, .report-page) > .page-head', 'position', 'static']
   ]
   const original = await page.evaluate(rules => {
     const main = document.querySelector('.app-main')

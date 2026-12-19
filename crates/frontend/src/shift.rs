@@ -5,6 +5,7 @@ use crate::format::{datapoint_label, is_refused, reading_text, signed_text, unit
 use ui_kit::popover::Popover;
 use crate::state::{ChangesAnswer, DatapointAnswer, Failure, WriteAnswer, get, read, t, tf, units, write};
 use crate::widgets::{ErrorBox, Help, WriteResult, refusal_text, write_feedback_needs_dismissal};
+use ui_kit::adjustments::{Adjustment, AdjustmentPanel, Stepper, StepperAction};
 use catalogue::{Datapoint, Refusal, Unit, shift, validate};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -50,7 +51,7 @@ fn ShiftControl(unit: Unit, dp: &'static Datapoint, latest: RwSignal<Option<Chan
         refusal.set(None);
         outcome.set(None);
     };
-    let apply = move |_| {
+    let apply = move |()| {
         if crate::state::offline_target().is_some() { return }
         let Some(value) = draft.get_untracked() else { return };
         outcome.set(None);
@@ -90,12 +91,29 @@ fn ShiftControl(unit: Unit, dp: &'static Datapoint, latest: RwSignal<Option<Chan
     let refused = Memo::new(move |_| matches!(current.get(), Some(Err(failure)) if is_refused(&failure)));
     let known = Memo::new(move |_| reported().is_some());
     let heading = format!("shift-{}-{}", unit.key().replace('/', "-"), dp.id);
+    let busy_or_offline = move || busy.get() || crate::state::offline_target().is_some();
+    let decrease = StepperAction {
+        label: Signal::derive(move || signed_text(dp, -shift::STEP)),
+        disabled: Signal::derive(move || busy_or_offline() || at(dp.min)),
+        on_click: Callback::new(move |()| step(-1)),
+    };
+    let increase = StepperAction {
+        label: Signal::derive(move || signed_text(dp, shift::STEP)),
+        disabled: Signal::derive(move || busy_or_offline() || at(dp.max)),
+        on_click: Callback::new(move |()| step(1)),
+    };
+    let apply = StepperAction {
+        label: Signal::derive(move || t("shift.apply")),
+        disabled: Signal::derive(move || busy_or_offline() || !changed()),
+        on_click: Callback::new(apply),
+    };
+    let value = Signal::derive(move || shown().map(|value| signed_text(dp, value)).unwrap_or_default());
     let mode = Signal::derive(move || crate::labels::label(&catalogue::graphs::Series::new(unit, dp.id).key(), t(mode_key(dp.id))));
     let name = Signal::derive(move || datapoint_label(unit, dp));
     let unknown = move || match current.get() {
-        None => view! { <p class="loading" data-state="loading">{t("value.loading")}</p> }.into_any(),
+        None => view! { <ui_kit::pages::ValueLoading text=t("value.loading") /> }.into_any(),
         Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
-        Some(Ok(answer)) => view! { <p class="message warning">{reading_text(dp, &answer.reading).0}</p> }.into_any(),
+        Some(Ok(answer)) => view! { <ui_kit::pages::Notice kind=ui_kit::pages::NoticeKind::Warning text=reading_text(dp, &answer.reading).0 /> }.into_any(),
     };
 
     move || {
@@ -103,41 +121,24 @@ fn ShiftControl(unit: Unit, dp: &'static Datapoint, latest: RwSignal<Option<Chan
         (!refused.get()).then(|| {
             let group = heading.clone();
             let id = heading.clone();
-            let caption = Callback::new(move |trigger| view! {
-                <h3 id=id.clone() aria-label=move || mode.get()>
-                    {ui_kit::help::label_with_help(mode, trigger)}
-                </h3>
-            }.into_any());
+            let caption = ui_kit::help::subsection_caption(mode, Some(id));
+            let header = view! {
+                <Help text_key=format!("help.circuit.{}", dp.id) name=name unit=unit caption=Some(caption) />
+                <LastChange unit=unit datapoint=dp.id latest=latest />
+            }.into_any();
             view! {
-                <section class="shift" data-unit=unit.key() data-datapoint=dp.id.to_string() aria-labelledby=heading.clone()>
-                    <header class="with-help">
-                        <Help text_key=format!("help.circuit.{}", dp.id) name=name unit=unit caption=Some(caption) />
-                        <LastChange unit=unit datapoint=dp.id latest=latest />
-                    </header>
+                <Adjustment heading=header attr:data-unit=unit.key() attr:data-datapoint=dp.id.to_string() attr:aria-labelledby=heading>
                     <Show when=move || known.get() fallback=move || unknown>
-                        <div class="stepper" role="group" aria-labelledby=group.clone()>
-                            <button type="button" class="down" disabled=move || busy.get() || crate::state::offline_target().is_some() || at(dp.min) on:click=move |_| step(-1)>
-                                {move || signed_text(dp, -shift::STEP)}
-                            </button>
-                            <output class="shift-value" aria-live="polite">{move || shown().map(|v| signed_text(dp, v)).unwrap_or_default()}</output>
-                            <button type="button" class="up" disabled=move || busy.get() || crate::state::offline_target().is_some() || at(dp.max) on:click=move |_| step(1)>
-                                {move || signed_text(dp, shift::STEP)}
-                            </button>
-                            <button type="button" class="primary apply" node_ref=apply_button disabled=move || busy.get() || crate::state::offline_target().is_some() || !changed() on:click=apply>
-                                {move || t("shift.apply")}
-                            </button>
-                        </div>
-                        {move || changed().then(|| view! { <p class="reported">
-                            {tf("shift.reported", &[("value", reported().map(|v| signed_text(dp, v)).unwrap_or_default())])}
-                        </p> })}
+                        <Stepper labelled_by=group.clone() value=value decrease=decrease increase=increase apply=apply apply_button=apply_button />
+                        {move || changed().then(|| view! { <ui_kit::adjustments::ReportedValue text=tf("shift.reported", &[("value", reported().map(|v| signed_text(dp, v)).unwrap_or_default())]) /> })}
                         {move || crate::widgets::read_time(&format!("{}/datapoints/{}", crate::state::unit_path(unit), dp.id))}
                     </Show>
                     <Popover anchor=apply_button open=open on_dismiss=dismiss label=name closable=closable explicit_dismiss=write_feedback_needs_dismissal(refusal, outcome)>
-                        {move || refusal.get().map(|r| view! { <p class="message error" role="alert">{refusal_text(&r)}</p> })}
-                        {move || busy.get().then(|| view! { <p class="message info" role="status">{t("edit.writing")}</p> })}
+                        {move || refusal.get().map(|r| view! { <ui_kit::pages::Notice kind=ui_kit::pages::NoticeKind::Error text=refusal_text(&r) /> })}
+                        {move || busy.get().then(|| view! { <ui_kit::pages::LoadingMessage text=Signal::derive(|| t("edit.writing")) /> })}
                         {move || outcome.get().map(|result| view! { <WriteResult dp=dp result=result signed=true /> })}
                     </Popover>
-                </section>
+                </Adjustment>
             }
         })
     }
@@ -175,31 +176,29 @@ fn PoolTemperature(unit: Unit) -> impl IntoView {
     load();
     crate::pages::on_connection_restored(load);
     let title = Signal::derive(move || datapoint_label(unit, dp));
+    let heading = format!("shift-{}", unit.key().replace('/', "-"));
+    let header = move || view! {
+        <Help text_key="help.circuit.5801".to_owned() name=title unit=unit
+            caption=Some(ui_kit::help::subsection_caption(title, None)) />
+    }.into_any();
     view! {
         {move || match current.get() {
             Some(Err(error)) if error.code() != "device_not_available" => Some(view! { <ErrorBox failure=error /> }),
             _ => None,
         }}
         <Show when=move || has_sensor.get() && current.with(number_of).is_some()>
-            <section class="shift-circuit" data-unit=unit.key() data-pool-control="internal">
-                <h2 id=format!("shift-{}", unit.key().replace('/', "-"))>{move || unit_name(unit)}</h2>
-                <section class="shift" data-datapoint=dp.id>
-                    <header class="with-help">
-                        <Help text_key="help.circuit.5801".to_owned() name=title unit=unit
-                            caption=Some(Callback::new(move |trigger| view! {
-                                <h3 aria-label=move || title.get()>
-                                    {ui_kit::help::label_with_help(title, trigger)}
-                                </h3>
-                            }.into_any())) />
-                    </header>
-                    <span>{move || current.with(|answer| answer.as_ref().and_then(|r| r.as_ref().ok()).map(|a| reading_text(dp, &a.reading).0))}</span>
-                    <button type="button" disabled=move || engaged.get() || crate::state::offline_target().is_some()
-                        aria-expanded=move || editing.get().to_string() on:click=move |_| editing.update(|shown| *shown = !*shown)>{move || t("row.edit_tip")}</button>
+            <AdjustmentPanel heading=heading.clone() title=Signal::derive(move || unit_name(unit))
+                attr:data-unit=unit.key() attr:data-pool-control="internal">
+                <Adjustment heading=header() attr:data-datapoint=dp.id>
+                    <ui_kit::adjustments::EditableValue editing=editing label=Signal::derive(|| t("row.edit_tip"))
+                        blocked=Signal::derive(move || engaged.get() || crate::state::offline_target().is_some())
+                        value=ViewFn::from(move || (move || current.with(|answer| answer.as_ref().and_then(|r| r.as_ref().ok())
+                            .map(|a| reading_text(dp, &a.reading).0))).into_any()) />
                     <Show when=move || editing.get()>
                         <crate::widgets::Editor unit=unit dp=dp current=current written=written engaged=engaged />
                     </Show>
-                </section>
-            </section>
+                </Adjustment>
+            </AdjustmentPanel>
         </Show>
     }
 }
@@ -218,17 +217,16 @@ fn CircuitShift(unit: Unit) -> impl IntoView {
         });
     });
     let heading = format!("shift-{}", unit.key().replace('/', "-"));
-    let title = move || unit_name(unit);
+    let title = Signal::derive(move || unit_name(unit));
     let controls = shift::DATAPOINTS
         .into_iter()
         .filter_map(|id| shift::datapoint(unit, id))
         .map(|dp| view! { <ShiftControl unit=unit dp=dp latest=latest written=written /> })
         .collect_view();
     view! {
-        <section class="shift-circuit" data-unit=unit.key() aria-labelledby=heading.clone()>
-            <h2 id=heading.clone()>{title}</h2>
+        <AdjustmentPanel heading=heading.clone() title=title attr:data-unit=unit.key() attr:aria-labelledby=heading>
             {controls}
-        </section>
+        </AdjustmentPanel>
     }
 }
 
@@ -244,13 +242,13 @@ pub fn ShiftPage() -> impl IntoView {
         }
     });
     let circuits = move || match units() {
-        None => view! { <p class="message info" role="status">{t("overview.loading")}</p> }.into_any(),
+        None => view! { <ui_kit::pages::LoadingMessage text=Signal::derive(|| t("overview.loading")) /> }.into_any(),
         Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
         Some(Ok(discovery)) => {
             let circuits: Vec<Unit> = discovery.enabled().into_iter()
                 .filter(|u| crate::circuit_preferences::temperature_control(*u)).collect();
             if circuits.is_empty() {
-                return view! { <p class="message info" data-shift="none">{t("shift.no_circuit")}</p> }.into_any();
+                return view! { <ui_kit::pages::Notice kind=ui_kit::pages::NoticeKind::Info text=t("shift.no_circuit") attr:data-shift="none" /> }.into_any();
             }
             circuits.into_iter().map(|unit| {
                 if crate::circuit_preferences::is_pool(unit) { view! { <PoolTemperature unit=unit /> }.into_any() }
@@ -260,16 +258,10 @@ pub fn ShiftPage() -> impl IntoView {
     };
     let title = Signal::derive(|| t("shift.title"));
     view! {
-        <section class="shift-page">
-            <header class="with-help" data-shift="settle">
-                <Help text_key="shift.settle".to_owned() name=title
-                    caption=Some(Callback::new(move |trigger| view! {
-                        <h1 aria-label=move || title.get()>
-                            {ui_kit::help::label_with_help(title, trigger)}
-                        </h1>
-                    }.into_any())) />
-            </header>
-            <div class="shift-circuits">{circuits}</div>
-        </section>
+        <ui_kit::adjustments::AdjustmentPage heading=view! {
+            <Help text_key="shift.settle".to_owned() name=title caption=Some(ui_kit::help::heading_caption(title)) />
+        }.into_any()>
+            {circuits}
+        </ui_kit::adjustments::AdjustmentPage>
     }
 }

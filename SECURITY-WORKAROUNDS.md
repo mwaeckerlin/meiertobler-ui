@@ -8,13 +8,13 @@ The upstream `paste` crate is unmaintained. The [RustSec advisory](https://rusts
 
 ## Local replacement
 
-`vendor/paste` contains the `pastey` 0.2.3 fork, adapted to use the package and library name `paste` and the version `1.0.15+pastey.0.2.3`. The root `Cargo.toml` selects this copy with `[patch.crates-io]`.
+The [`paste` replacement in `lib-rust`](https://github.com/mwaeckerlin/lib-rust/tree/v0.1.9/vendor/paste) contains the `pastey` 0.2.3 fork, adapted to use the package and library name `paste` and the version `1.0.15+pastey.0.2.3`. The root `Cargo.toml` selects it with `[patch.crates-io]`.
 
 ## Removal and review
 
-Remove the vendored copy and its patch when the Leptos version used by the project no longer depends on `paste`. The documentation check rejects an overdue review date, so the workaround must be reviewed again by 2026-12-29.
+Remove the application's patch when the Leptos version used by the project no longer depends on `paste`. The documentation check rejects an overdue review date, so the workaround must be reviewed again by 2026-12-29.
 
-The dependency and replacement are recorded in the root `Cargo.toml`, `Cargo.lock` and `vendor/paste/Cargo.toml`.
+The root `Cargo.toml` names the replacement and `Cargo.lock` records its revision.
 
 ## cargo-audit build dependency
 

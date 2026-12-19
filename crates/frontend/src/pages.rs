@@ -2,7 +2,7 @@
 
 use crate::format::{heat_pump_model, unit_href, unit_name};
 use crate::state::{
-    Failure, SessionInfo, UnitConfig, get, load_units, login_reason, post, set_login_reason, set_session, t, tf,
+    Failure, SessionInfo, UnitConfig, get, load_units, post, set_login_reason, set_session, t, tf,
     unit_path, units, url,
 };
 use crate::widgets::{DatapointRow, ErrorBox, read_time};
@@ -11,35 +11,17 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::hooks::use_params_map;
 use serde_json::{Value, json};
-use ui_kit::board::{CardTitle, CardTitleLevel};
-use ui_kit::pages::{RecorderDetails, SystemDocument, SystemFacts, SystemFrame, SystemRecorder};
+use ui_kit::pages::{LoadingMessage, RecorderPanel, RecorderReading, SystemDocument, SystemFacts, SystemFrame};
+use ui_kit::system::{CatalogueSummary, DeviceInventory, InactiveDatapoint, InactiveDatapoints, InventoryLayout, InventoryUnit, ModelCatalogue, ModelLinks, SystemFields, system_field};
 
 /// The reason a login page names: its own text, or the message of the failure behind it.
-fn reason_text(code: &str) -> String {
-    let key = format!("reason.{code}");
-    if i18n::table(crate::state::lang()).contains_key(&key) {
-        t(&key)
-    } else {
-        crate::format::failure_text(&Failure::from(crate::state::ErrorBody { code: code.to_owned(), message: String::new(), params: Value::Null }))
-    }
-}
-
 fn reason() -> Signal<Option<(String, String)>> {
-    Signal::derive(|| login_reason().map(|code| {
-        let text = reason_text(&code);
-        (code, text)
-    }))
+    ui_kit::pages::session_reason(|key| i18n::table(crate::state::lang()).contains_key(key), crate::format::failure_text)
 }
 
 #[component]
 pub fn OidcStatus() -> impl IntoView {
-    let retry = Callback::new(|()| {
-        set_login_reason(None);
-        if !crate::auth::browser().start() {
-            set_login_reason(Some("oidc_session".into()));
-        }
-    });
-    view! { <ui_kit::pages::OidcStatus pending=Signal::derive(|| t("app.starting")) reason=reason() on_retry=retry /> }
+    view! { <ui_kit::pages::OidcStatus reason=reason() on_retry=Callback::new(|()| crate::auth::browser().retry(None)) /> }
 }
 
 struct LoginHelpLinks;
@@ -52,7 +34,7 @@ impl ui_kit::help::HelpLinks for LoginHelpLinks {
             _ => return None,
         };
         let label = if value == "video" { t("login.setup_video") } else { href.into() };
-        Some(view! { <a href=href rel="external noopener" target="_blank">{label}</a> }.into_any())
+        Some(view! { <ui_kit::pages::TextLink href=href.to_owned() label=label external=true /> }.into_any())
     }
 }
 
@@ -63,8 +45,7 @@ pub fn Login() -> impl IntoView {
     let password = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
     let failure = RwSignal::new(None::<Failure>);
-    let submit = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
+    let submit = Callback::new(move |()| {
         busy.set(true);
         failure.set(None);
         let body = json!({ "username": username.get_untracked(), "password": password.get_untracked() });
@@ -82,45 +63,21 @@ pub fn Login() -> impl IntoView {
                 }
             }
         });
-    };
+    });
     view! {
         <ui_kit::pages::LoginFrame title=Signal::derive(|| t("app.title")) reason=reason()>
-            <div class="login-intro">
+            <ui_kit::pages::LoginIntroduction>
                 <ui_kit::help::Help
                     name=Signal::derive(|| t("login.setup_name"))
                     text=Signal::derive(|| t("login.setup_help"))
                     links=setup_links.clone()
-                    caption=Some(Callback::new(|trigger| view! {
-                        <p>{ui_kit::help::label_with_help(Signal::derive(|| t("login.intro")), trigger)}</p>
-                    }.into_any()))
+                    caption=Some(ui_kit::help::paragraph_caption(Signal::derive(|| t("login.intro"))))
                 />
-            </div>
-            <form on:submit=submit>
-                <label>
-                    <span>{move || t("login.username")}</span>
-                    <input
-                        name="username"
-                        autocomplete="username"
-                        required
-                        prop:value=move || username.get()
-                        on:input=move |ev| username.set(event_target_value(&ev))
-                    />
-                </label>
-                <label>
-                    <span>{move || t("login.password")}</span>
-                    <input
-                        name="password"
-                        type="password"
-                        autocomplete="current-password"
-                        required
-                        prop:value=move || password.get()
-                        on:input=move |ev| password.set(event_target_value(&ev))
-                    />
-                </label>
-                <button type="submit" class="primary" disabled=move || busy.get()>
-                    {move || t(if busy.get() { "login.checking" } else { "login.submit" })}
-                </button>
-            </form>
+            </ui_kit::pages::LoginIntroduction>
+            <ui_kit::pages::CredentialsForm user=username password=password busy=busy.into() on_submit=submit
+                user_label=Signal::derive(|| t("login.username"))
+                password_label=Signal::derive(|| t("login.password"))
+                submit_label=Signal::derive(move || t(if busy.get() { "login.checking" } else { "login.submit" })) />
             {move || failure.get().map(|f| view! { <ErrorBox failure=f /> })}
         </ui_kit::pages::LoginFrame>
     }
@@ -149,16 +106,7 @@ fn DeviceStatus(config: Option<UnitConfig>, failure: Option<Failure>, #[prop(opt
             _ if loading => ("loading", t("unit.config_loading")),
             _ => ("quiet", t("value.unknown")),
         };
-        if indicator {
-            let accessible_label = label.clone();
-            view! {
-                <span class="device-status device-indicator dot" data-state=state role="img" tabindex="0" aria-label=accessible_label>
-                    <span class="device-status-tip" aria-hidden="true">{label}</span>
-                </span>
-            }.into_any()
-        } else {
-            view! { <span class="device-status dot" data-state=state>{label}</span> }.into_any()
-        }
+        view! { <ui_kit::system::DeviceIndicator state=state label=label tooltip=indicator /> }
     }
 }
 
@@ -218,32 +166,13 @@ pub fn UnitView(unit: Unit) -> impl IntoView {
                     || crate::circuit_preferences::visible(unit, dp.id)).collect::<Vec<_>>()
             });
             let heading = format!("{}-{}", unit.key().replace('/', "-"), group.replace('.', "-"));
-            let labelled_by = heading.clone();
             Some(view! {
-                <section class="datapoints" aria-labelledby=labelled_by hidden=move || visible.with(Vec::is_empty)>
-                    <h2 id=heading>{move || t(group)}</h2>
-                    <div class="scroll">
-                        <table class="datapoints-table">
-                            // one column definition for all three tables of every unit page
-                            <colgroup>
-                                <col class="col-name" />
-                                <col class="col-value" />
-                                <col class="col-range" />
-                            </colgroup>
-                            <thead>
-                                <tr>
-                                    <th scope="col">{move || t("table.datapoint")}</th>
-                                    <th scope="col">{move || t("table.value")}</th>
-                                    <th scope="col">{move || t("table.range")}</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                <For each=move || visible.get() key=|dp| dp.id
-                                    children=move |dp| view! { <DatapointRow unit=unit dp=dp refresh=refresh.read_only() latest=latest written=written /> } />
-                            </tbody>
-                        </table>
-                    </div>
-                </section>
+                <ui_kit::system::DatapointTable heading_id=heading title=Signal::derive(move || t(group)) columns=vec![
+                    ("col-name", "table.datapoint"), ("col-value", "table.value"), ("col-range", "table.range"),
+                ] hidden=Signal::derive(move || visible.with(Vec::is_empty))>
+                    <For each=move || visible.get() key=|dp| dp.id
+                        children=move |dp| view! { <DatapointRow unit=unit dp=dp refresh=refresh.read_only() latest=latest written=written /> } />
+                </ui_kit::system::DatapointTable>
             })
         })
         .collect_view();
@@ -256,26 +185,18 @@ pub fn UnitView(unit: Unit) -> impl IntoView {
         Some(Err(failure)) => {
             let detail = failure.detail();
             let show_details = !detail.is_empty() && !(failure.is_connection_loss() && crate::state::offline_target().is_some());
-            show_details.then(|| view! { <details><summary>{move || t("error.details")}</summary><p class="detail">{detail}</p></details> }).into_any()
+            show_details.then(|| view! { <ui_kit::pages::ErrorDetails label=Signal::derive(|| t("error.details")) detail=detail /> }).into_any()
         }
         Some(Ok(_)) => read_time(&format!("{}/config", unit_path(unit))).into_any(),
         None => ().into_any(),
     };
     view! {
-        <section class="unit" data-unit=unit.key()>
-            <header class="device-heading">
-                <div class="device-identity">
-                    <div class="device-name">
-                        <crate::circuit_preferences::UnitHeading unit=unit />
-                        <span class="device-operation" role="status">{status}</span>
-                    </div>
-                    {move || crate::format::unit_designation(unit, &unit_name(unit)).map(|kind| view! { <small class="unit-designation">{kind}</small> })}
-                    {detail}
-                </div>
-            </header>
-            <div class="unit-groups">{tables}</div>
-            {(unit.kind() == catalogue::UnitKind::Circuit).then(|| view! { <crate::energy_history::CircuitHistory unit=unit /> })}
-        </section>
+        <ui_kit::system::DeviceLayout key=unit.key() heading=view! { <crate::circuit_preferences::UnitHeading unit=unit /> }.into_any()
+            status=ViewFn::from(move || status().into_any()) detail=ViewFn::from(move || detail().into_any())
+            designation=Signal::derive(move || crate::format::unit_designation(unit, &unit_name(unit)))
+            groups=tables.into_any()
+            history=ViewFn::from(move || (unit.kind() == catalogue::UnitKind::Circuit)
+                .then(|| view! { <crate::energy_history::CircuitHistory unit=unit /> }).into_any()) />
     }
 }
 
@@ -290,7 +211,7 @@ pub fn UnitPage() -> impl IntoView {
         };
         match unit.filter(|u| *u == Unit::Controller || Catalogue::embedded().knows(*u)) {
             Some(unit) => view! { <UnitView unit=unit /> }.into_any(),
-            None => view! { <NotFound /> }.into_any(),
+            None => view! { <ui_kit::pages::NotFound home=url("") /> }.into_any(),
         }
     }
 }
@@ -298,13 +219,6 @@ pub fn UnitPage() -> impl IntoView {
 #[component]
 pub fn ControllerPage() -> impl IntoView {
     view! { <UnitView unit=Unit::Controller /> }
-}
-
-#[component]
-pub fn NotFound() -> impl IntoView {
-    view! {
-        <ui_kit::pages::NotFound title=Signal::derive(|| t("notfound.title")) label=Signal::derive(|| t("nav.overview")) home=url("") />
-    }
 }
 
 fn document_rows(value: &Value) -> Vec<(String, String)> {
@@ -339,18 +253,18 @@ fn Document(title: &'static str, url: &'static str) -> impl IntoView {
     view! {
         <SystemDocument title=Signal::derive(move || t(title)) document=title>
             {move || match answer.get() {
-                None => view! { <p class="message info" role="status">{t("value.loading")}</p> }.into_any(),
+                None => view! { <LoadingMessage text=Signal::derive(|| t("value.loading")) /> }.into_any(),
                 Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
                 Some(Ok(value)) => view! {
-                    <dl>
+                    <SystemFields>
                         {document_rows(&value)
                             .into_iter()
                             .map(|(k, v)| {
                                 let label = t(&format!("field.{k}"));
-                                view! { <dt>{ui_kit::text::abbreviated(&label)}</dt><dd data-field=k>{ui_kit::text::abbreviated(&v)}</dd> }
+                                system_field(k, ui_kit::text::abbreviated(&label), ui_kit::text::abbreviated(&v))
                             })
                             .collect_view()}
-                    </dl>
+                    </SystemFields>
                     {move || read_time(url)}
                 }
                 .into_any(),
@@ -376,43 +290,35 @@ struct RecorderInfo {
     status: RecorderStatus,
 }
 
-/// Whether the history is recorded, when the last sample was taken, and the last failure.
-#[component]
-fn RecorderPanel(info: RwSignal<Option<Result<RecorderInfo, Failure>>>) -> impl IntoView {
-    view! {
-        <SystemRecorder>
-            {move || match info.get() {
-                None => view! { <p class="message info" role="status">{t("value.loading")}</p> }.into_any(),
-                Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
-                Some(Ok(info)) if !info.active => {
-                    view! { <p class="message info" data-recorder="inactive">{t("system.recorder_inactive")}</p> }.into_any()
-                }
-                Some(Ok(info)) => {
-                    let problem = info.status.last_error.clone().map(|e| {
-                        let detail = e.get("message").or_else(|| e.get("error").and_then(|d| d.get("kind"))).map(|v| v.to_string()).unwrap_or_default();
-                        tf("system.recorder_error", &[("detail", detail.trim_matches('"').to_owned())])
-                    });
-                    // without a working login the state is the login's, because no round runs
-                    let without_login = info.login.state != "recording";
-                    let state = if problem.is_some() || without_login { "warning" } else { "success" };
-                    let shown = if without_login {
-                        crate::operating::login_text(&info.login)
-                    } else {
-                        problem.unwrap_or_else(|| t("system.recorder_ok"))
-                    };
-                    view! {
-                        <RecorderDetails state=state summary=shown login=info.login.state interval_seconds=info.interval_seconds
-                            times=vec![
-                                ("system.recorder_last_round", "last_round", info.status.last_round),
-                                ("system.recorder_last_settings", "last_settings_round", info.status.last_settings_round),
-                                ("system.recorder_last_maintenance", "last_maintenance", info.status.last_maintenance),
-                            ] />
-                    }
-                    .into_any()
-                }
-            }}
-            <OperatingNotice />
-        </SystemRecorder>
+fn recorder_reading(info: RecorderInfo) -> RecorderReading {
+    if !info.active {
+        return RecorderReading::Inactive;
+    }
+    let problem = info.status.last_error.as_ref().map(|error| {
+        let detail = error.get("message")
+            .or_else(|| error.get("error").and_then(|nested| nested.get("kind")))
+            .map(Value::to_string)
+            .unwrap_or_default();
+        tf("system.recorder_error", &[("detail", detail.trim_matches('"').to_owned())])
+    });
+    // A recorder without a login reports the login state because no round runs.
+    let without_login = info.login.state != "recording";
+    let state = if problem.is_some() || without_login { "warning" } else { "success" };
+    let summary = if without_login {
+        crate::operating::login_text(&info.login)
+    } else {
+        problem.unwrap_or_else(|| t("system.recorder_ok"))
+    };
+    RecorderReading::Active {
+        state,
+        summary,
+        login: Some(info.login.state),
+        interval_seconds: info.interval_seconds,
+        times: vec![
+            ("system.recorder_last_round", "last_round", info.status.last_round),
+            ("system.recorder_last_settings", "last_settings_round", info.status.last_settings_round),
+            ("system.recorder_last_maintenance", "last_maintenance", info.status.last_maintenance),
+        ],
     }
 }
 
@@ -430,7 +336,7 @@ fn OperatingNotice() -> impl IntoView {
         Err(failure) => Some(view! { <ErrorBox failure=failure /> }.into_any()),
         Ok(answer) if !answer.enabled => {
             let reason = answer.reason.unwrap_or_default();
-            Some(view! { <p class="message info" data-operating="off" data-reason=reason.clone()>{t(&format!("operating.off_{reason}"))}</p> }.into_any())
+            Some(view! { <ui_kit::pages::Notice kind=ui_kit::pages::NoticeKind::Info text=t(&format!("operating.off_{reason}")) attr:data-operating="off" attr:data-reason=reason.clone() /> }.into_any())
         }
         Ok(_) => None,
     }
@@ -497,27 +403,15 @@ pub fn SystemPage() -> impl IntoView {
                     let at = recorded.with(|entries| entries.get(&catalogue::graphs::Series::new(unit, dp.id).key()).copied());
                     crate::status::confirmed_inactive(unit, dp.id, at)
                 })
-                .map(move |dp| view! {
-                    <tr data-unit=unit.key() data-datapoint=dp.id>
-                        <th scope="row">{move || unit_name(unit)}</th>
-                        <td>{crate::widgets::editable_datapoint_name(Some(unit), dp.id)} " " <small class="id">{dp.id}</small></td>
-                    </tr>
+                .map(move |dp| InactiveDatapoint {
+                    unit: unit.key(), id: dp.id, unit_name: Signal::derive(move || unit_name(unit)),
+                    label: crate::widgets::editable_datapoint_name(Some(unit), dp.id),
                 })
         }).collect::<Vec<_>>();
-        (!rows.is_empty()).then(|| view! {
-            <div class="scroll">
-                <table class="inactive-datapoints">
-                    <thead><tr>
-                        <th scope="col">{t("table.unit")}</th>
-                        <th scope="col">{t("table.datapoint")}</th>
-                    </tr></thead>
-                    <tbody>{rows}</tbody>
-                </table>
-            </div>
-        })
+        Some(view! { <InactiveDatapoints columns=[t("table.unit"), t("table.datapoint")] rows=rows /> })
     };
     let unit_list = move || match units() {
-        None => view! { <p class="message info" role="status">{t("system.units_loading")}</p> }.into_any(),
+        None => view! { <LoadingMessage text=Signal::derive(|| t("system.units_loading")) /> }.into_any(),
         Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
         Some(Ok(discovery)) => {
             let row = |state: &crate::state::UnitState| {
@@ -527,55 +421,24 @@ pub fn SystemPage() -> impl IntoView {
                 let name = unit_name(unit);
                 let designation = crate::format::unit_designation(unit, &name);
                 let original = (!label.trim().is_empty() && label.trim() != name && name != crate::format::default_unit_name(unit)).then_some(label);
-                let label_name = original.as_ref().map(|_| t("table.label"));
-                Some(view! {
-                    <tr data-unit=state.key.clone() data-enabled=state.enabled().to_string()>
-                        <th scope="row"><a href=unit_href(unit)>{ui_kit::text::table_label(&name)}</a>
-                            {designation.map(|kind| view! { <small class="unit-designation">{kind}</small> })}</th>
-                        <td data-label=t("table.address")>{unit.key()}</td>
-                        <td data-label=label_name>{original.map(|label| ui_kit::text::abbreviated(&label))}</td>
-                        <td><DeviceStatus config=state.config.clone() failure=state.error.clone().map(Failure::from) inventory=true /></td>
-                    </tr>
+                Some(InventoryUnit {
+                    key: state.key.clone(), href: unit_href(unit), name, designation,
+                    address: unit.key(), label: original,
+                    status: view! { <DeviceStatus config=state.config.clone() failure=state.error.clone().map(Failure::from) inventory=true /> }.into_any(),
                 })
             };
             let enabled: Vec<_> = discovery.units.iter().filter(|u| u.enabled()).filter_map(&row).collect();
             let disabled: Vec<_> = discovery.units.iter().filter(|u| !u.enabled()).filter_map(&row).collect();
             let heat_pump_error = discovery.heat_pump_error.map(|error| tf("system.heat_pump_failed", &[("reason", crate::format::failure_text(&Failure::from(error)))]));
-            let header = move || {
-                view! {
-                    <colgroup>
-                        <col class="col-unit" />
-                        <col class="col-address" />
-                        <col class="col-label" />
-                        <col class="col-state" />
-                    </colgroup>
-                    <thead>
-                        <tr>
-                            <th scope="col">{t("table.unit")}</th>
-                            <th scope="col">{t("table.address")}</th>
-                            <th scope="col">{t("table.label")}</th>
-                            <th scope="col">{t("table.state")}</th>
-                        </tr>
-                    </thead>
-                }
-            };
-            let enabled = (!enabled.is_empty()).then(|| view! { <div class="scroll"><table class="units enabled">{header()}<tbody>{enabled}</tbody></table></div> });
-            let disabled = (!disabled.is_empty()).then(|| view! { <div class="scroll"><table class="units disabled">{header()}<tbody>{disabled}</tbody></table></div> });
             view! {
-                {heat_pump_error.map(|text| view! { <p class="message warning">{text}</p> })}
-                {enabled.map(|table| view! {
-                    <section class="system-unit-card" aria-labelledby="system-enabled">
-                        <CardTitle level=CardTitleLevel::Section id="system-enabled">{t("system.units_operating")}</CardTitle>
-                        {table}
-                        {move || read_time("/api/units")}
-                    </section>
-                })}
-                <section class="system-unit-card" aria-labelledby="system-disabled">
-                    <CardTitle level=CardTitleLevel::Section id="system-disabled">{t("system.units_absent")}</CardTitle>
-                    {disabled}
-                    {inactive_points}
-                    {move || inventory_error.get().map(|failure| view! { <ErrorBox failure=failure /> })}
-                </section>
+                <DeviceInventory titles=[t("system.units_operating"), t("system.units_absent")]
+                    columns=[t("table.unit"), t("table.address"), t("table.label"), t("table.state")]
+                    enabled=enabled disabled=disabled warning=heat_pump_error
+                    enabled_details=ViewFn::from(|| move || read_time("/api/units"))
+                    disabled_details=ViewFn::from(move || view! {
+                        {inactive_points}
+                        {move || inventory_error.get().map(|failure| view! { <ErrorBox failure=failure /> })}
+                    }) />
             }
             .into_any()
         }
@@ -583,43 +446,31 @@ pub fn SystemPage() -> impl IntoView {
     let models = catalogue
         .heat_pump_subsystems()
         .into_iter()
-        .map(|s| {
-            let instances = catalogue::HEAT_PUMP_INSTANCES
-                .map(|i| view! { <li><a href=unit_href(Unit::sub(s, i))>{tf("system.instance", &[("number", i.to_string())])}</a></li> })
-                .collect_view();
-            view! {
-                <li>
-                    <details class="model" data-model=s.to_string()>
-                        <summary>{format!("{s} · {}", heat_pump_model(s))}</summary>
-                        <ul class="instances">{instances}</ul>
-                    </details>
-                </li>
-            }
+        .map(|s| ModelLinks {
+            key: s.to_string(), summary: format!("{s} · {}", heat_pump_model(s)),
+            links: catalogue::HEAT_PUMP_INSTANCES.into_iter()
+                .map(|i| (unit_href(Unit::sub(s, i)), tf("system.instance", &[("number", i.to_string())])))
+                .collect(),
         })
-        .collect_view();
+        .collect();
+    let primary = view! {
+        <crate::export::ExportPanel database=Signal::derive(move || recorder.get().and_then(Result::ok).map(|r| r.active)) />
+        <SystemFacts>
+            <Document title="system.identity" url="/api/device/identity" />
+            <Document title="system.versions" url="/api/device/versions" />
+            <RecorderPanel reading=Signal::derive(move || recorder.get().map(|result| result.map(recorder_reading)))
+                show_error=Callback::new(|failure| view! { <ErrorBox failure=failure /> }.into_any())
+                extra=ViewFn::from(|| view! { <OperatingNotice /> }) />
+        </SystemFacts>
+    }.into_any();
+    let model_catalogue = view! {
+        <ModelCatalogue title=Signal::derive(|| t("system.models")) models=models />
+        <CatalogueSummary title=Signal::derive(|| t("system.catalogue"))
+            summary=Signal::derive(move || tf("system.catalogue_text", &[("count", catalogue.datapoints.len().to_string()), ("writable", catalogue.datapoints.iter().filter(|d| d.writable()).count().to_string())])) />
+    }.into_any();
     view! {
         <SystemFrame>
-            <div class="system-tools">
-                <div class="system-column">
-                    <crate::export::ExportPanel database=Signal::derive(move || recorder.get().and_then(Result::ok).map(|r| r.active)) />
-                    <SystemFacts>
-                        <Document title="system.identity" url="/api/device/identity" />
-                        <Document title="system.versions" url="/api/device/versions" />
-                        <RecorderPanel info=recorder />
-                    </SystemFacts>
-                </div>
-                <div class="system-column">
-                    <section class="system-models">
-                        <CardTitle level=CardTitleLevel::Section>{move || t("system.models")}</CardTitle>
-                        <ul class="models">{models}</ul>
-                    </section>
-                    <section class="system-catalogue">
-                        <CardTitle level=CardTitleLevel::Section>{move || t("system.catalogue")}</CardTitle>
-                        <p>{move || tf("system.catalogue_text", &[("count", catalogue.datapoints.len().to_string()), ("writable", catalogue.datapoints.iter().filter(|d| d.writable()).count().to_string())])}</p>
-                    </section>
-                </div>
-            </div>
-            <div class="system-inventory">{unit_list}</div>
+            <InventoryLayout primary=primary catalogue=model_catalogue>{unit_list}</InventoryLayout>
         </SystemFrame>
     }
 }

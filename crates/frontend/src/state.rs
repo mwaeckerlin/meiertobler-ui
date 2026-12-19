@@ -16,60 +16,13 @@ const CALL_TIMEOUT_MS: u32 = 120_000;
 pub const LANGUAGE_KEY: &str = "meiertobler-ui.language";
 
 thread_local! {
-    static BASE: String = base_from_document();
-    static MODE: ArcRwSignal<Option<String>> = ArcRwSignal::new(None);
-    static SESSION: ArcRwSignal<Option<SessionInfo>> = ArcRwSignal::new(None);
-    static LOGIN_REASON: ArcRwSignal<Option<String>> = ArcRwSignal::new(None);
+    static SESSION: Session<SessionInfo> = Session::default();
     static UNITS: ArcRwSignal<Option<Result<Discovery, Failure>>> = ArcRwSignal::new(None);
     static UNITS_LOADING: ArcRwSignal<bool> = ArcRwSignal::new(false);
 }
 
-/// The path the service answers below, from the `<base>` the server writes into the page.
-fn base_from_document() -> String {
-    web_sys::window()
-        .and_then(|w| w.document())
-        .and_then(|d| d.base_uri().ok().flatten())
-        .and_then(|uri| web_sys::Url::new(&uri).ok())
-        .map(|u| u.pathname())
-        .filter(|p| p.starts_with('/') && p.ends_with('/'))
-        .unwrap_or_else(|| "/".into())
-}
-
-/// `/meiertobler/` below a base path, `/` without one.
-pub fn base() -> String {
-    BASE.with(String::clone)
-}
-
-/// An address of this service: `url("api/units")` is `/meiertobler/api/units` below a base path.
-pub fn url(path: &str) -> String {
-    format!("{}{}", base(), path.trim_start_matches('/'))
-}
-
-/// `oidc` or `device`, once the service answered.
-pub fn auth_mode() -> Option<String> {
-    MODE.with(|m| m.get())
-}
-
-pub fn set_auth_mode(mode: String) {
-    MODE.with(|m| m.set(Some(mode)));
-}
-
-/// The languages of the interface, each named in its own language, for ui-kit.
-pub fn languages() -> Vec<ui_kit::text::Language> {
-    Lang::ALL
-        .into_iter()
-        .map(|l| ui_kit::text::Language {
-            code: l.code(),
-            locale: l.locale(),
-            name: match l {
-                Lang::De => "Deutsch",
-                Lang::Fr => "Français",
-                Lang::It => "Italiano",
-                Lang::En => "English",
-            },
-        })
-        .collect()
-}
+pub use ui_kit::session::{auth_mode, base, set_auth_mode, url};
+use ui_kit::session::Session;
 
 /// The dictionary lookup ui-kit uses for its own texts and every page of this interface.
 pub fn translate(code: &str, key: &str, args: &[(&str, String)]) -> String {
@@ -81,13 +34,7 @@ pub fn lang() -> Lang {
     Lang::parse(&ui_kit::text::language()).unwrap_or(Lang::De)
 }
 
-pub fn t(key: &str) -> String {
-    i18n::text(lang(), key)
-}
-
-pub fn tf(key: &str, args: &[(&str, String)]) -> String {
-    i18n::format(lang(), key, args)
-}
+pub use ui_kit::text::{t, tf};
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct SessionInfo {
@@ -98,18 +45,12 @@ pub struct SessionInfo {
 }
 
 pub fn session() -> Option<SessionInfo> {
-    SESSION.with(|s| s.get())
-}
-
-thread_local! {
-    /// Counts the sessions of this page: every sign-in, sign-out and change of the server session
-    /// (its CSRF token) starts a new one, also where the user name stays the same.
-    static GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    SESSION.with(Session::get)
 }
 
 /// The session the page works for now; a task takes it before it waits for an answer.
 pub fn generation() -> u64 {
-    GENERATION.with(|g| g.get())
+    SESSION.with(Session::generation)
 }
 
 /// Whether the session a task started in is still the session of the page. An answer of an earlier
@@ -119,11 +60,11 @@ pub fn is_current(generation: u64) -> bool {
 }
 
 pub fn set_session(info: Option<SessionInfo>) {
-    let changed = SESSION.with(|s| s.with_untracked(|now| now != &info));
+    let changed = SESSION.with(|session| session.changed(&info));
     let connect = changed.then(|| info.as_ref().map(|info| info.csrf.clone())).flatten();
     if changed {
         crate::live::stop();
-        GENERATION.with(|g| g.set(g.get() + 1));
+        SESSION.with(Session::advance);
         UNITS.with(|u| u.set(None));
         UNITS_LOADING.with(|loading| loading.set(false));
         KNOWN.with(|k| k.borrow_mut().clear());
@@ -138,96 +79,28 @@ pub fn set_session(info: Option<SessionInfo>) {
     if changed || info.is_none() {
         read_cache::switch(info.as_ref().and_then(|s| s.cache_scope.as_deref()));
     }
-    SESSION.with(|s| s.set(info));
+    SESSION.with(|session| session.publish(info));
     if let Some(token) = connect { crate::live::connect(token); }
 }
 
-pub fn login_reason() -> Option<String> {
-    LOGIN_REASON.with(|s| s.get())
-}
-
 pub fn set_login_reason(code: Option<String>) {
-    LOGIN_REASON.with(|s| s.set(code.filter(|reason| reason != "no_session")));
+    ui_kit::session::set_login_reason(code.filter(|reason| reason != "no_session"));
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct ErrorBody {
-    pub code: String,
-    #[serde(default)]
-    pub message: String,
-    #[serde(default)]
-    pub params: Value,
+fn invalidates_cache(failure: &Failure) -> bool {
+    matches!(failure, Failure::Api { status: 401 | 403 | 404 | 410 | 416, .. }) ||
+        matches!(failure, Failure::Api { body, .. } if matches!(body.code.as_str(),
+            "tls_trust" | "device_forbidden" | "device_not_available" | "device_not_found" | "device_not_implemented" | "invalid_response"))
 }
 
-/// Why a backend call failed, from the user's side.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Failure {
-    Offline,
-    Unreachable(String),
-    Api { status: u16, body: ErrorBody },
-}
-
-impl Failure {
-    pub fn is_connection_loss(&self) -> bool {
-        self.offline_target().is_some()
-    }
-
-    fn invalidates_cache(&self) -> bool {
-        matches!(self, Self::Api { status: 401 | 403 | 404 | 410 | 416, .. }) ||
-            matches!(self, Self::Api { body, .. } if matches!(body.code.as_str(),
-                "tls_trust" | "device_forbidden" | "device_not_available" | "device_not_found" | "device_not_implemented" | "invalid_response"))
-    }
-
-    fn offline_target(&self) -> Option<OfflineTarget> {
-        match self {
-            Self::Offline | Self::Unreachable(_) => Some(OfflineTarget::Backend),
-            Self::Api { body, .. } if matches!(body.code.as_str(), "device_unreachable" | "device_timeout") => Some(OfflineTarget::Device),
-            Self::Api { status: 502..=504, body } if body.code == "service_unreachable" => Some(OfflineTarget::Backend),
-            _ => None,
-        }
-    }
-    pub fn code(&self) -> String {
-        match self {
-            Failure::Offline => "offline".into(),
-            Failure::Unreachable(_) => "service_unreachable".into(),
-            Failure::Api { body, .. } => body.code.clone(),
-        }
-    }
-
-    pub fn detail(&self) -> String {
-        match self {
-            Failure::Offline => String::new(),
-            Failure::Unreachable(detail) => detail.clone(),
-            Failure::Api { status, body } => format!("HTTP {status} {}: {}", body.code, body.message),
-        }
-    }
-
-    pub fn params(&self) -> Value {
-        match self {
-            Failure::Api { body, .. } => body.params.clone(),
-            _ => Value::Null,
-        }
-    }
-}
-
-impl From<ErrorBody> for Failure {
-    fn from(body: ErrorBody) -> Failure {
-        Failure::Api { status: 0, body }
-    }
-}
+pub use ui_kit::request::{ErrorBody, Failure, OfflineTarget};
+use ui_kit::request::RETRY_AFTER_MS;
 
 /// Codes after which the session is gone and the login page shows again with the reason.
 const SESSION_ENDED: [&str; 3] = ["no_session", "session_expired", "device_login_refused"];
 
 fn with_timeout(request: RequestBuilder) -> RequestBuilder {
-    let signal = web_sys::AbortSignal::timeout_with_u32(CALL_TIMEOUT_MS);
-    request.abort_signal(Some(&signal))
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OfflineTarget {
-    Backend,
-    Device,
+    ui_kit::request::with_timeout(request, CALL_TIMEOUT_MS)
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -290,9 +163,8 @@ fn invalid_body(detail: String) -> Failure {
 
 async fn receive(request: Result<gloo_net::http::Request, gloo_net::Error>, started: u64) -> Result<Wire, Failure> {
     // navigator.onLine is a hint about the network adapter; localhost can still answer.
-    let response = request.map_err(connection_failure)?.send().await.map_err(connection_failure)?;
+    let (response, text) = ui_kit::request::response_text(request, connection_failure).await?;
     let status = response.status();
-    let text = response.text().await.map_err(connection_failure)?;
     if (200..300).contains(&status) {
         let headers = response.headers();
         let source = headers.get("x-smartguard-source");
@@ -317,11 +189,7 @@ async fn receive(request: Result<gloo_net::http::Request, gloo_net::Error>, star
             device_live: source.as_deref() == Some("live"),
         });
     }
-    let body: ErrorBody = serde_json::from_str(&text).unwrap_or(ErrorBody {
-        code: "service_unreachable".into(),
-        message: format!("HTTP {status}: {}", text.chars().take(200).collect::<String>()),
-        params: Value::Null,
-    });
+    let body = ErrorBody::from_response(status, &text);
     if is_current(started) && matches!(body.code.as_str(), "tls_trust" | "device_forbidden") {
         read_cache::switch(None);
         KNOWN.with(|k| k.borrow_mut().clear());
@@ -422,21 +290,6 @@ async fn finish<T: DeserializeOwned>(request: Result<gloo_net::http::Request, gl
     serde_json::from_str(&result?.body).map_err(|e| invalid_body(e.to_string()))
 }
 
-/// How long a read lost in the network waits before it is sent once more.
-const RETRY_AFTER_MS: u32 = 1_000;
-
-/// Whether a failure happened in the network before an answer: the browser drops the requests
-/// in flight when its network changes. A timeout is no such failure; it already waited.
-fn lost_in_network(failure: &Failure) -> bool {
-    match failure {
-        Failure::Unreachable(detail) => {
-            let detail = detail.to_ascii_lowercase();
-            !detail.contains("timeout") && !detail.contains("abort")
-        }
-        _ => false,
-    }
-}
-
 /// Reads `path` of this service, for example `/api/units`, below the base path. A read lost in
 /// the network is sent once more after a second; it changes nothing on the device.
 pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, Failure> {
@@ -448,7 +301,7 @@ async fn get_observed<T: DeserializeOwned>(path: &str, request_path: &str) -> Re
     let request = || receive(with_timeout(Request::get(&url(request_path))).build(), started);
     let mut order = next_request();
     let mut result = request().await;
-    if result.as_ref().err().is_some_and(lost_in_network) {
+    if result.as_ref().err().is_some_and(Failure::lost_in_network) {
         gloo_timers::future::TimeoutFuture::new(RETRY_AFTER_MS).await;
         if is_current(started) {
             order = next_request();
@@ -475,7 +328,7 @@ async fn get_observed<T: DeserializeOwned>(path: &str, request_path: &str) -> Re
         }
         Err(failure) => {
             if eligible {
-                if failure.invalidates_cache() { read_cache::forget(path); } else { read_cache::served(path, None); }
+                if invalidates_cache(&failure) { read_cache::forget(path); } else { read_cache::served(path, None); }
             }
             return Err(failure);
         }
@@ -498,7 +351,7 @@ async fn get_observed<T: DeserializeOwned>(path: &str, request_path: &str) -> Re
 pub async fn post<T: DeserializeOwned>(path: &str, body: &Value) -> Result<T, Failure> {
     let started = generation();
     let csrf = session().map(|s| s.csrf).unwrap_or_default();
-    finish(with_timeout(Request::post(&url(path))).header("x-csrf-token", &csrf).json(body), started).await
+    finish(ui_kit::request::json_post(path, &csrf, body, CALL_TIMEOUT_MS), started).await
 }
 
 /// Posts `fields` as one urlencoded form body to `path`, as a native form would send them; the
@@ -802,7 +655,7 @@ async fn read_datapoint(unit: Unit, id: u32, renew: bool) -> Result<DatapointAns
             });
         }
         Err(failure) => {
-            if failure.invalidates_cache() {
+            if invalidates_cache(failure) {
                 KNOWN.with(|k| k.borrow_mut().remove(&key));
                 VALID.with(|k| k.borrow_mut().remove(&key));
             }

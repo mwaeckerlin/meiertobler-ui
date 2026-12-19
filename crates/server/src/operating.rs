@@ -3,82 +3,39 @@
 //! the variables. Every value passes the same validation, wherever it comes from, and stays within
 //! bounds that keep the service usable: no value locks the users out or stops the device requests.
 
-use crate::settings::{SettingsError, parse_duration};
+#[cfg(test)]
+use crate::settings::SettingsError;
 use catalogue::graphs::Timing;
-use serde::Serialize;
+use live_server::operating::{Bounds, DEVICE_TIMEOUT, check_session_limits, count_of, duration_of, limit_of, parse_fields, parse_from, retention_of};
+#[cfg(test)]
+use live_server::operating::Source;
+pub use live_server::operating::{Field, Kind, OperatingError, Parsed, Refusal, effective, parse};
+use live_server::operating::{RECORDER_INTERVAL, RECORDER_KEEPALIVE, RECORDER_RAW_RETENTION, RECORDER_AGGREGATE_RETENTION, CHANGES_RETENTION, HISTORY_MAX_POINTS, SESSION_IDLE_TIMEOUT, SESSION_MAX_AGE, POLL_INTERVAL};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 const SECOND: u64 = 1000;
 const MINUTE: u64 = 60 * SECOND;
-const DAY: u64 = 24 * 60 * MINUTE;
-/// The longest duration any setting takes: 1000 years, as `parse_duration` allows.
-const FOREVER: u64 = 1000 * 365 * DAY;
-
-/// The range of a duration, in milliseconds, with the texts the messages name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub struct Bounds {
-    pub min_ms: u64,
-    pub max_ms: u64,
-    pub min: &'static str,
-    pub max: &'static str,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Kind {
-    /// A duration within its bounds.
-    Duration(Bounds),
-    /// How long data is kept: empty keeps it without limit, a value stays within its bounds.
-    Retention(Bounds),
-    /// A time limit: empty sets none, a value stays within its bounds.
-    Limit(Bounds),
-    /// A whole number within the range.
-    Count { min: u64, max: u64 },
-    /// A number with decimals within the range, written with a point or a comma.
-    Decimal { min: &'static str, max: &'static str },
-}
-
-#[derive(Clone, Copy, Debug, Serialize)]
-pub struct Field {
-    pub name: &'static str,
-    pub kind: Kind,
-    /// The default; empty for a retention or a limit means without limit.
-    pub default: &'static str,
-}
-
-/// An interval of the recorder: at least a second, at most a day.
-const INTERVAL: Bounds = Bounds { min_ms: SECOND, max_ms: DAY, min: "1s", max: "1d" };
-/// The longest time between two stored samples of an unchanged value: at least a minute, at most a day.
-const KEEPALIVE: Bounds = Bounds { min_ms: MINUTE, max_ms: DAY, min: "1m", max: "1d" };
-/// A retention that is set keeps at least a day, so no setting erases the history or the log.
-const RETENTION: Bounds = Bounds { min_ms: DAY, max_ms: FOREVER, min: "1d", max: "1000y" };
 /// The gap between two device requests: at most a minute, so the device stays reachable.
 const GAP: Bounds = Bounds { min_ms: 0, max_ms: MINUTE, min: "0s", max: "60s" };
-/// The timeout of a device request: at least a second, at most five minutes.
-const TIMEOUT: Bounds = Bounds { min_ms: SECOND, max_ms: 5 * MINUTE, min: "1s", max: "5m" };
-/// A session with a time limit lasts at least a minute, so it survives the next request.
-const SESSION: Bounds = Bounds { min_ms: MINUTE, max_ms: FOREVER, min: "1m", max: "1000y" };
-/// The shortest time limit of a session an environment variable sets: a second, for the tests of the expiry.
-const SESSION_VARIABLE_MIN_MS: u64 = SECOND;
 
 pub const FIELDS: [Field; 12] = [
-    Field { name: "RECORDER_INTERVAL", kind: Kind::Duration(INTERVAL), default: "60s" },
-    Field { name: "RECORDER_KEEPALIVE", kind: Kind::Duration(KEEPALIVE), default: "15m" },
-    Field { name: "SETTINGS_INTERVAL", kind: Kind::Duration(INTERVAL), default: "15m" },
-    Field { name: "RECORDER_RAW_RETENTION", kind: Kind::Retention(RETENTION), default: "" },
-    Field { name: "RECORDER_AGGREGATE_RETENTION", kind: Kind::Retention(RETENTION), default: "" },
-    Field { name: "CHANGES_RETENTION", kind: Kind::Retention(RETENTION), default: "" },
-    Field { name: "HISTORY_MAX_POINTS", kind: Kind::Count { min: 10, max: 100_000 }, default: "1000" },
+    RECORDER_INTERVAL,
+    RECORDER_KEEPALIVE,
+    Field { name: "SETTINGS_INTERVAL", kind: Kind::Duration(POLL_INTERVAL), default: "15m" },
+    RECORDER_RAW_RETENTION,
+    RECORDER_AGGREGATE_RETENTION,
+    CHANGES_RETENTION,
+    HISTORY_MAX_POINTS,
     Field { name: "CHART_TOGETHER_THRESHOLD", kind: Kind::Decimal { min: "0", max: "5" }, default: "0.5" },
     Field { name: "SMARTGUARD_MIN_GAP", kind: Kind::Duration(GAP), default: "250ms" },
-    Field { name: "SMARTGUARD_TIMEOUT", kind: Kind::Duration(TIMEOUT), default: "10s" },
-    Field { name: "SESSION_IDLE_TIMEOUT", kind: Kind::Limit(SESSION), default: "" },
-    Field { name: "SESSION_MAX_AGE", kind: Kind::Limit(SESSION), default: "" },
+    Field { name: "SMARTGUARD_TIMEOUT", kind: Kind::Duration(DEVICE_TIMEOUT), default: "10s" },
+    SESSION_IDLE_TIMEOUT,
+    SESSION_MAX_AGE,
 ];
 
 pub fn field(name: &str) -> Option<&'static Field> {
-    FIELDS.iter().find(|f| f.name == name)
+    live_server::operating::find_field(&FIELDS, name)
 }
 
 /// The values in effect.
@@ -105,116 +62,15 @@ pub struct Operating {
 impl Operating {
     /// How the recorder stores the samples, in whole seconds.
     pub fn timing(&self) -> Timing {
-        let seconds = |d: Duration| i64::try_from(d.as_secs()).unwrap_or(i64::MAX).max(1);
-        Timing { interval: seconds(self.recorder_interval), keepalive: seconds(self.recorder_keepalive) }
-    }
-}
-
-/// A parsed value of one field.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Parsed {
-    Duration(Duration),
-    Retention(Option<Duration>),
-    Limit(Option<Duration>),
-    Count(usize),
-    Decimal(f64),
-}
-
-/// Why a value of an operating setting is refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refusal {
-    /// Not written like 250ms, 10s, 30m, 12h, 30d or 10y.
-    NotDuration,
-    /// No whole number.
-    NotNumber,
-    BelowMinimum,
-    AboveMaximum,
-    /// The absolute session timeout is shorter than the idle timeout.
-    MaxAgeBelowIdle,
-    /// The idle timeout is longer than the absolute session timeout.
-    IdleAboveMaxAge,
-}
-
-/// A refused value: the setting, the reason, and the bounds the message names.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OperatingError {
-    pub setting: &'static str,
-    pub refusal: Refusal,
-    pub value: String,
-    pub min: String,
-    pub max: String,
-}
-
-impl std::fmt::Display for OperatingError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let OperatingError { setting, value, min, max, .. } = self;
-        match self.refusal {
-            Refusal::NotDuration => write!(f, "{setting}={value} is no duration; write it like 250ms, 10s, 30m, 12h, 30d or 10y"),
-            Refusal::NotNumber => write!(f, "{setting}={value} is no number between {min} and {max}"),
-            Refusal::BelowMinimum => write!(f, "{setting}={value} is below its minimum {min}"),
-            Refusal::AboveMaximum => write!(f, "{setting}={value} is above its maximum {max}"),
-            Refusal::MaxAgeBelowIdle => write!(f, "{setting}={value} is shorter than SESSION_IDLE_TIMEOUT={min}"),
-            Refusal::IdleAboveMaxAge => write!(f, "{setting}={value} is longer than SESSION_MAX_AGE={max}"),
-        }
-    }
-}
-
-impl OperatingError {
-    /// The settings the refusal concerns: one, or both session timeouts for their order.
-    pub fn concerned(&self) -> Vec<&'static str> {
-        match self.refusal {
-            Refusal::MaxAgeBelowIdle | Refusal::IdleAboveMaxAge => vec!["SESSION_MAX_AGE", "SESSION_IDLE_TIMEOUT"],
-            _ => vec![self.setting],
-        }
-    }
-
-    /// The refusal told from the side of the setting the user just changed: a raised idle
-    /// timeout names the idle timeout, not the absolute timeout it now exceeds.
-    pub fn for_changed(self, changed: &str) -> OperatingError {
-        match self.refusal {
-            Refusal::MaxAgeBelowIdle if changed == "SESSION_IDLE_TIMEOUT" => OperatingError {
-                setting: "SESSION_IDLE_TIMEOUT",
-                refusal: Refusal::IdleAboveMaxAge,
-                value: self.min,
-                min: SESSION.min.to_owned(),
-                max: self.value,
-            },
-            _ => self,
-        }
+        live_server::operating::recording_timing(self.recorder_interval, self.recorder_keepalive)
     }
 }
 
 /// The values of the settings dialog that apply with these variables. A stored value that fails
 /// its own check, or the check across fields together with the variables (an operator may have
 /// changed a variable since), is left out and returned with its reason; the rest applies.
-pub fn usable_dialog(
-    variables: &BTreeMap<String, String>,
-    mut dialog: BTreeMap<String, String>,
-) -> (BTreeMap<String, String>, Vec<(String, String, String)>) {
-    let mut dropped = Vec::new();
-    dialog.retain(|name, value| match field(name).map(|f| parse(f, value)) {
-        Some(Ok(_)) => true,
-        Some(Err(error)) => {
-            dropped.push((name.clone(), value.clone(), error.to_string()));
-            false
-        }
-        None => {
-            dropped.push((name.clone(), value.clone(), format!("{name} is no setting of the dialog")));
-            false
-        }
-    });
-    while let Err(error) = resolve(variables, &dialog) {
-        let names: Vec<&str> = error.concerned().into_iter().filter(|n| dialog.contains_key(*n)).collect();
-        // the variables alone passed this check at the start, so a dialog value is always concerned
-        if names.is_empty() {
-            break;
-        }
-        for name in names {
-            let value = dialog.remove(name).unwrap_or_default();
-            dropped.push((name.to_owned(), value, error.to_string()));
-        }
-    }
-    (dialog, dropped)
+pub fn usable_dialog(variables: &BTreeMap<String, String>, dialog: BTreeMap<String, String>) -> (BTreeMap<String, String>, Vec<(String, String, String)>) {
+    live_server::operating::usable_dialog(&FIELDS, dialog, |dialog| resolve(variables, dialog).map(|_| ()))
 }
 
 /// Why one change of a save of the dialog is refused.
@@ -269,144 +125,30 @@ pub fn apply_changes(
     }
 }
 
-impl From<OperatingError> for SettingsError {
-    fn from(e: OperatingError) -> SettingsError {
-        SettingsError(e.to_string())
-    }
-}
 
-fn refuse(field: &Field, refusal: Refusal, value: &str, min: &str, max: &str) -> OperatingError {
-    OperatingError { setting: field.name, refusal, value: value.to_owned(), min: min.to_owned(), max: max.to_owned() }
-}
-
-fn bounded(field: &Field, bounds: &Bounds, text: &str) -> Result<Duration, OperatingError> {
-    let value = parse_duration(text).ok_or_else(|| refuse(field, Refusal::NotDuration, text, bounds.min, bounds.max))?;
-    if value < Duration::from_millis(bounds.min_ms) {
-        return Err(refuse(field, Refusal::BelowMinimum, text, bounds.min, bounds.max));
-    }
-    if value > Duration::from_millis(bounds.max_ms) {
-        return Err(refuse(field, Refusal::AboveMaximum, text, bounds.min, bounds.max));
-    }
-    Ok(value)
-}
-
-/// Checks one value of a field as the dialog takes it.
-pub fn parse(field: &Field, text: &str) -> Result<Parsed, OperatingError> {
-    parse_from(field, text, Source::Dialog)
-}
-
-/// Checks one value of a field by the source it comes from. A time limit of a session set by an
-/// environment variable may be as short as a second, so a test can produce an expired session in
-/// seconds; the dialog keeps its minimum of a minute, so nobody locks himself out by a click.
-pub fn parse_from(field: &Field, text: &str, source: Source) -> Result<Parsed, OperatingError> {
-    let text = text.trim();
-    match &field.kind {
-        Kind::Duration(bounds) => Ok(Parsed::Duration(bounded(field, bounds, text)?)),
-        Kind::Retention(_) if text.is_empty() => Ok(Parsed::Retention(None)),
-        Kind::Retention(bounds) => Ok(Parsed::Retention(Some(bounded(field, bounds, text)?))),
-        Kind::Limit(_) if text.is_empty() => Ok(Parsed::Limit(None)),
-        Kind::Limit(bounds) => {
-            let bounds = if source == Source::Variable { Bounds { min_ms: SESSION_VARIABLE_MIN_MS, min: "1s", ..*bounds } } else { *bounds };
-            Ok(Parsed::Limit(Some(bounded(field, &bounds, text)?)))
-        }
-        Kind::Count { min, max } => {
-            let (min_text, max_text) = (min.to_string(), max.to_string());
-            let n: u64 = text.parse().map_err(|_| refuse(field, Refusal::NotNumber, text, &min_text, &max_text))?;
-            if n < *min {
-                return Err(refuse(field, Refusal::BelowMinimum, text, &min_text, &max_text));
-            }
-            if n > *max {
-                return Err(refuse(field, Refusal::AboveMaximum, text, &min_text, &max_text));
-            }
-            Ok(Parsed::Count(n as usize))
-        }
-        Kind::Decimal { min, max } => {
-            let n: f64 = text.replace(',', ".").parse().ok().filter(|n: &f64| n.is_finite()).ok_or_else(|| refuse(field, Refusal::NotNumber, text, min, max))?;
-            let bound = |b: &str| b.parse::<f64>().expect("the bounds of a decimal field are numbers");
-            if n < bound(min) {
-                return Err(refuse(field, Refusal::BelowMinimum, text, min, max));
-            }
-            if n > bound(max) {
-                return Err(refuse(field, Refusal::AboveMaximum, text, min, max));
-            }
-            Ok(Parsed::Decimal(n))
-        }
-    }
-}
-
-/// Where the value in effect comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Source {
-    Dialog,
-    Variable,
-    Default,
-}
-
-/// The text in effect for a field and its source: the dialog, then the variable, then the default.
-pub fn effective<'a>(field: &'a Field, variables: &'a BTreeMap<String, String>, dialog: &'a BTreeMap<String, String>) -> (&'a str, Source) {
-    if let Some(value) = dialog.get(field.name) {
-        (value.as_str(), Source::Dialog)
-    } else if let Some(value) = variables.get(field.name) {
-        (value.as_str(), Source::Variable)
-    } else {
-        (field.default, Source::Default)
-    }
-}
 
 /// The values in effect; the variables are checked at the start, the dialog values when stored.
 pub fn resolve(variables: &BTreeMap<String, String>, dialog: &BTreeMap<String, String>) -> Result<Operating, OperatingError> {
-    let mut parsed = BTreeMap::new();
-    for field in &FIELDS {
-        let (text, source) = effective(field, variables, dialog);
-        parsed.insert(field.name, parse_from(field, text, source)?);
-    }
-    let duration = |name: &str| match parsed[name] {
-        Parsed::Duration(d) => d,
-        _ => unreachable!("{name} is a duration"),
-    };
-    let retention = |name: &str| match parsed[name] {
-        Parsed::Retention(r) => r,
-        _ => unreachable!("{name} is a retention"),
-    };
-    let limit = |name: &str| match parsed[name] {
-        Parsed::Limit(l) => l,
-        _ => unreachable!("{name} is a limit"),
-    };
-    let history_max_points = match parsed["HISTORY_MAX_POINTS"] {
-        Parsed::Count(n) => n,
-        _ => unreachable!("HISTORY_MAX_POINTS is a count"),
-    };
+    let parsed = parse_fields(&FIELDS, variables, dialog, parse_from)?;
     let chart_together_k = match parsed["CHART_TOGETHER_THRESHOLD"] {
         Parsed::Decimal(n) => n,
         _ => unreachable!("CHART_TOGETHER_THRESHOLD is a decimal"),
     };
     let operating = Operating {
-        recorder_interval: duration("RECORDER_INTERVAL"),
-        recorder_keepalive: duration("RECORDER_KEEPALIVE"),
-        settings_interval: duration("SETTINGS_INTERVAL"),
-        raw_retention: retention("RECORDER_RAW_RETENTION"),
-        aggregate_retention: retention("RECORDER_AGGREGATE_RETENTION"),
-        changes_retention: retention("CHANGES_RETENTION"),
-        history_max_points,
+        recorder_interval: duration_of(&parsed, RECORDER_INTERVAL.name),
+        recorder_keepalive: duration_of(&parsed, RECORDER_KEEPALIVE.name),
+        settings_interval: duration_of(&parsed, "SETTINGS_INTERVAL"),
+        raw_retention: retention_of(&parsed, RECORDER_RAW_RETENTION.name),
+        aggregate_retention: retention_of(&parsed, RECORDER_AGGREGATE_RETENTION.name),
+        changes_retention: retention_of(&parsed, CHANGES_RETENTION.name),
+        history_max_points: count_of(&parsed, HISTORY_MAX_POINTS.name),
         chart_together_k,
-        min_gap: duration("SMARTGUARD_MIN_GAP"),
-        device_timeout: duration("SMARTGUARD_TIMEOUT"),
-        session_idle: limit("SESSION_IDLE_TIMEOUT"),
-        session_max_age: limit("SESSION_MAX_AGE"),
+        min_gap: duration_of(&parsed, "SMARTGUARD_MIN_GAP"),
+        device_timeout: duration_of(&parsed, "SMARTGUARD_TIMEOUT"),
+        session_idle: limit_of(&parsed, SESSION_IDLE_TIMEOUT.name),
+        session_max_age: limit_of(&parsed, SESSION_MAX_AGE.name),
     };
-    // a session that ends absolutely before it could idle out ends at its next request; without
-    // one of the two limits there is no such order
-    let shorter = match (operating.session_idle, operating.session_max_age) {
-        (Some(idle), Some(max_age)) => max_age < idle,
-        _ => false,
-    };
-    if shorter {
-        let max_age = field("SESSION_MAX_AGE").expect("SESSION_MAX_AGE is a field");
-        let idle = effective(field("SESSION_IDLE_TIMEOUT").expect("SESSION_IDLE_TIMEOUT is a field"), variables, dialog).0;
-        let value = effective(max_age, variables, dialog).0;
-        return Err(refuse(max_age, Refusal::MaxAgeBelowIdle, value, idle, "1000y"));
-    }
+    check_session_limits(operating.session_idle, operating.session_max_age, &FIELDS, variables, dialog)?;
     Ok(operating)
 }
 

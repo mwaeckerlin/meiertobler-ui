@@ -1,5 +1,6 @@
 use meiertobler_ui::settings::{Settings, WEB_PORT, loggable_url};
 use meiertobler_ui::{app, build, metrics, spawn_background};
+use live_server::shutdown;
 use std::future::IntoFuture;
 use std::net::SocketAddr;
 
@@ -39,7 +40,7 @@ async fn main() {
     spawn_background(state.clone());
     let (stop, stopped) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
-        shutdown().await;
+        shutdown::signal().expect("shutdown signal handlers").await;
         let _ = stop.send(true);
     });
     let web = axum::serve(listener, app::router(state.clone()).into_make_service_with_connect_info::<SocketAddr>())
@@ -80,12 +81,4 @@ fn history_state(state: &app::AppState) -> &'static str {
 
 async fn until_stopped(mut stopped: tokio::sync::watch::Receiver<bool>) {
     let _ = stopped.wait_for(|stop| *stop).await;
-}
-
-async fn shutdown() {
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        _ = terminate.recv() => {}
-    }
 }

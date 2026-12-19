@@ -1,5 +1,7 @@
 import { test, expect, chromium, firefox, type Browser, type BrowserContext, type Locator, type Page, type Route } from '@playwright/test'
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { crateDirectory } from '../library-path.mjs'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import {
@@ -40,7 +42,7 @@ const variant: Variant = 'postgres'
 const LANGUAGES: Language[] = ['de', 'fr', 'it', 'en']
 // «Standard» last, so every context leaves the stored level at the level of a new user
 const LEVELS: Level[] = ['beginner', 'expert', 'standard']
-/** The layouts of the header, as `LAYOUTS` of crates/ui-kit/src/header.rs names them. */
+/** The layouts of the header, as `LAYOUTS` in the header module of mrw-ui names them. */
 const LAYOUTS = ['wide', 'compact', 'tight']
 /** A user name of 40 characters for the header and the account menu. */
 const LONG_NAME = 'installateur.wärmepumpen-service.winterthur'.slice(0, 40)
@@ -127,13 +129,17 @@ function readSource (): Record<string, unknown> {
     service,
     execFileSync('docker', ['inspect', '--format', '{{.Image}}', `${stack.project}-${service}-1`], { encoding: 'utf8' }).trim()
   ]))
+  const assets = crateDirectory('mrw-assets', process.cwd())
+  const ui = crateDirectory('mrw-ui', process.cwd())
   return {
     commit,
-    'crates/ui-kit/ui-kit.css': sha('crates/ui-kit/ui-kit.css'),
-    'crates/ui-kit/src/header.rs': sha('crates/ui-kit/src/header.rs'),
-    'crates/ui-kit/src/charts.rs': sha('crates/ui-kit/src/charts.rs'),
-    'crates/ui-kit/src/board.rs': sha('crates/ui-kit/src/board.rs'),
-    'crates/frontend/static/style.css': sha('crates/frontend/static/style.css'),
+    'mrw-assets/ui-kit.css': sha(join(assets, 'ui-kit.css')),
+    'mrw-assets/forms-and-reports.css': sha(join(assets, 'forms-and-reports.css')),
+    'mrw-assets/app-layout.css': sha(join(assets, 'app-layout.css')),
+    'mrw-assets/messages.css': sha(join(assets, 'messages.css')),
+    'mrw-ui/src/header.rs': sha(join(ui, 'src', 'header.rs')),
+    'mrw-ui/src/charts.rs': sha(join(ui, 'src', 'charts.rs')),
+    'mrw-ui/src/board.rs': sha(join(ui, 'src', 'board.rs')),
     'crates/frontend/src/pages.rs': sha('crates/frontend/src/pages.rs'),
     'crates/frontend/src/export.rs': sha('crates/frontend/src/export.rs'),
     'crates/frontend/src/overview.rs': sha('crates/frontend/src/overview.rs'),
@@ -270,12 +276,12 @@ const unitReady = async (page: Page): Promise<void> => {
 /** F21: circuit 50 carries a correction for heating (5203) and circuit 60 one for cooling (5204); each control shows its own value. */
 async function temperatureReady (page: Page): Promise<void> {
   await expect(page.getByRole('heading', { level: 1, name: 'Raumtemperatur' })).toBeVisible()
-  await expect(page.locator('section.shift [data-state="loading"]')).toHaveCount(0)
+  await expect(page.locator('section.adjustment [data-state="loading"]')).toHaveCount(0)
   await expect(page.locator('section.shift-page .loading')).toHaveCount(0)
-  await expect(page.locator('section.shift[data-unit="1/1"][data-datapoint="5203"] .shift-value')).toHaveText(/^\+1[.,]5/)
-  await expect(page.locator('section.shift[data-unit="1/2"][data-datapoint="5204"] .shift-value')).toHaveText(/^[−-]1([.,]0)?/)
-  await expect(page.locator('section.shift-circuit[data-unit="1/1"] h2')).toHaveText('50 FBH Haus')
-  await expect(page.locator('section.shift-circuit[data-unit="1/2"] h2')).toHaveText('60 Radiatoren')
+  await expect(page.locator('section.adjustment[data-unit="1/1"][data-datapoint="5203"] .stepper-value')).toHaveText(/^\+1[.,]5/)
+  await expect(page.locator('section.adjustment[data-unit="1/2"][data-datapoint="5204"] .stepper-value')).toHaveText(/^[−-]1([.,]0)?/)
+  await expect(page.locator('section.adjustment-panel[data-unit="1/1"] h2')).toHaveText('50 FBH Haus')
+  await expect(page.locator('section.adjustment-panel[data-unit="1/2"] h2')).toHaveText('60 Radiatoren')
 }
 
 /** The settings page in any language: the operating groups stand, and no message of loading. */
@@ -300,15 +306,15 @@ async function recorderLoginReady (page: Page): Promise<void> {
 async function energyLoaded (page: Page): Promise<void> {
   const cost = page.locator('table.energy-costs tr[data-consumer="total"] [data-field="chf"]')
   await expect.poll(async () => Number(await cost.getAttribute('data-value'))).toBeGreaterThan(0)
-  await expect(page.locator('section.energy-page figure[data-chart]')).toHaveCount(2)
-  await expect(page.locator('section.energy-page figure[data-empty="true"]')).toHaveCount(0)
-  await expect(page.locator('section.energy-page .message[role="status"]')).toHaveCount(0)
+  await expect(page.locator('section.report-page figure[data-chart]')).toHaveCount(2)
+  await expect(page.locator('section.report-page figure[data-empty="true"]')).toHaveCount(0)
+  await expect(page.locator('section.report-page .message[role="status"]')).toHaveCount(0)
 }
 
 /** F23: the recorder has readings for the heat pump and the page shows the energy consumed. */
 async function energyReady (page: Page): Promise<void> {
   await expect(page.getByRole('heading', { level: 1, name: 'Energiekosten' })).toBeVisible()
-  await expect(page.locator('.energy-page .period-control').getByRole('button', { name: '30 Tage', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('.report-page .period-control').getByRole('button', { name: '30 Tage', exact: true })).toHaveAttribute('aria-pressed', 'true')
   const energy = page.locator('table.energy-costs tr[data-consumer="total"] [data-field="kwh"]')
   // the recorder of the variant samples every 3 s; only time brings the next sample
   await expect(async () => {
@@ -320,7 +326,7 @@ async function energyReady (page: Page): Promise<void> {
 
 async function energySettingsReady (page: Page): Promise<void> {
   await expect(page.getByRole('heading', { level: 2, name: 'Energiekosten' })).toBeFocused()
-  const period = page.locator('fieldset.energy-period[data-period="2026-01-01"]')
+  const period = page.locator('fieldset.schedule-panel[data-period="2026-01-01"]')
   await expect(period).toBeVisible()
   await expect(period.locator('[data-field="period/2026-01-01/component/1/name"] input')).toHaveValue('Energie')
 }
@@ -981,7 +987,7 @@ const PAGE_STATES: PageState[] = [
       await page.goto(`${base(variant)}/energy`)
       await energyLoaded(page)
       await expect(page.getByRole('heading', { name: 'Kostenanpassung', exact: true })).toBeVisible()
-      const circuit = page.locator('fieldset.energy-simulation')
+      const circuit = page.locator('fieldset.inline-form')
         .filter({ has: page.getByRole('spinbutton', { name: /^Heizgrenze\b/ }) }).first()
       const limit = circuit.getByRole('spinbutton', { name: /^Heizgrenze\b/ })
       const initial = await limit.inputValue()
@@ -1128,7 +1134,7 @@ const PAGE_STATES: PageState[] = [
         await page.goto(`${base(variant)}/settings?all#energy`)
         await energySettingsReady(page)
         await store({ ...tariff, periods: [{ ...tariff.periods[0], fees: [{ ...tariff.periods[0].fees[0], amount: 15 }] }] })
-        await page.locator('fieldset.energy-period[data-period="2026-01-01"] [data-field="period/2026-01-01/fee/1/amount"] input').fill('12')
+        await page.locator('fieldset.schedule-panel[data-period="2026-01-01"] [data-field="period/2026-01-01/fee/1/amount"] input').fill('12')
         await expect(page.locator('form.settings-form > [role="alert"]')).toContainText('inzwischen anderswo geändert')
         await expect(page.locator('#energy [data-energy="conflicts"] li')).toHaveCount(1)
         await withEnd(page, shot, 'energy-conflict', true)

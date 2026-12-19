@@ -10,11 +10,11 @@ async function shiftPage (page: Page, variant: Variant): Promise<void> {
   await openMenu(page)
   await page.getByRole('navigation').getByRole('link', { name: 'Temperaturanpassung', exact: true }).click()
   await expect(page.getByRole('heading', { level: 1, name: 'Temperaturanpassung' })).toBeVisible()
-  await expect(page.locator('section.shift .shift-value').first()).toBeVisible()
-  await expect(page.locator('section.shift [data-state="loading"]')).toHaveCount(0)
+  await expect(page.locator('section.adjustment .stepper-value').first()).toBeVisible()
+  await expect(page.locator('section.adjustment [data-state="loading"]')).toHaveCount(0)
 }
 
-const control = (page: Page, unit: string, id: number): Locator => page.locator(`section.shift[data-unit="${unit}"][data-datapoint="${id}"]`)
+const control = (page: Page, unit: string, id: number): Locator => page.locator(`section.adjustment[data-unit="${unit}"][data-datapoint="${id}"]`)
 
 /** The minus sign the browser writes in de-CH. */
 const minusSign = (page: Page): Promise<string> => page.evaluate(() => (-1).toLocaleString('de-CH')[0])
@@ -49,14 +49,14 @@ test('F21 the shift of the room temperature of each circuit is stepped, written 
   await page.keyboard.press('Escape')
   await expect(guidance.locator('.popover:visible')).toHaveCount(0)
   // the circuits 50 and 60 are in use in the fake, 70 is not
-  await expect(page.locator('section.shift-circuit')).toHaveCount(2)
-  await expect(page.locator('section.shift-circuit[data-unit="1/1"] h2')).toHaveText('50 FBH Haus')
-  await expect(page.locator('section.shift-circuit[data-unit="1/2"] h2')).toHaveText('60 Radiatoren')
+  await expect(page.locator('section.adjustment-panel')).toHaveCount(2)
+  await expect(page.locator('section.adjustment-panel[data-unit="1/1"] h2')).toHaveText('50 FBH Haus')
+  await expect(page.locator('section.adjustment-panel[data-unit="1/2"] h2')).toHaveText('60 Radiatoren')
   for (const unit of ['1/1', '1/2']) {
     for (const [id, mode] of [[5203, 'Heizen'], [5204, 'Kühlen']] as const) {
       const shift = control(page, unit, id)
       await expect(shift.locator('h3')).toHaveText(mode)
-      await expect(shift.locator('.shift-value')).toHaveText('0.0 K')
+      await expect(shift.locator('.stepper-value')).toHaveText('0.0 K')
       await expect(shift.locator('.reported')).toHaveCount(0)
       await expect(shift.getByRole('button', { name: 'Übernehmen' }), 'nothing to write before a step').toBeDisabled()
     }
@@ -65,7 +65,7 @@ test('F21 the shift of the room temperature of each circuit is stepped, written 
   // a step back to the value the device holds leaves nothing to write
   const heating50 = control(page, '1/1', 5203)
   await (await stepButton(page, heating50, true)).click()
-  await expect(heating50.locator('.shift-value')).toHaveText('+0.5 K')
+  await expect(heating50.locator('.stepper-value')).toHaveText('+0.5 K')
   await expect(heating50.locator('.reported')).toHaveText('Der SmartGuard meldet: 0.0 K')
   await (await stepButton(page, heating50, false)).click()
   await expect(heating50.locator('.reported')).toHaveCount(0)
@@ -89,9 +89,9 @@ test('F21 the shift of the room temperature of each circuit is stepped, written 
 
   // the page reads the new values from the device again
   await page.reload()
-  await expect(heating50.locator('.shift-value')).toHaveText('+1.0 K')
-  await expect(control(page, '1/2', 5203).locator('.shift-value')).toHaveText(`${minus}1.5 K`)
-  await expect(control(page, '1/1', 5204).locator('.shift-value')).toHaveText('+0.5 K')
+  await expect(heating50.locator('.stepper-value')).toHaveText('+1.0 K')
+  await expect(control(page, '1/2', 5203).locator('.stepper-value')).toHaveText(`${minus}1.5 K`)
+  await expect(control(page, '1/1', 5204).locator('.stepper-value')).toHaveText('+0.5 K')
 })
 
 test('F21 a shift stops at the documented range of −5 to +5 K', async ({ page }) => {
@@ -100,15 +100,15 @@ test('F21 a shift stops at the documented range of −5 to +5 K', async ({ page 
   await shiftPage(page, 'live')
   const minus = await minusSign(page)
   const top = control(page, '1/1', 5203)
-  await expect(top.locator('.shift-value')).toHaveText('+4.5 K')
+  await expect(top.locator('.stepper-value')).toHaveText('+4.5 K')
   await (await stepButton(page, top, true)).click()
-  await expect(top.locator('.shift-value')).toHaveText('+5.0 K')
+  await expect(top.locator('.stepper-value')).toHaveText('+5.0 K')
   await expect(await stepButton(page, top, true)).toBeDisabled()
   // a value set on the panel between two steps moves to the next step
   const bottom = control(page, '1/2', 5203)
-  await expect(bottom.locator('.shift-value')).toHaveText(`${minus}4.7 K`)
+  await expect(bottom.locator('.stepper-value')).toHaveText(`${minus}4.7 K`)
   await (await stepButton(page, bottom, false)).click()
-  await expect(bottom.locator('.shift-value')).toHaveText(`${minus}5.0 K`)
+  await expect(bottom.locator('.stepper-value')).toHaveText(`${minus}5.0 K`)
   await expect(await stepButton(page, bottom, false)).toBeDisabled()
   await bottom.getByRole('button', { name: 'Übernehmen' }).click()
   await expect(bottom.locator('.message.success')).toHaveText(`Gespeichert. Der SmartGuard meldet jetzt: ${minus}5.0 K`)
@@ -145,7 +145,7 @@ test('F21 a shift the device refuses is reported, and the value of the device st
   await page.keyboard.press('Escape')
   await expect(alert).toHaveCount(0)
   await expect(shift.locator('.reported')).toHaveText('Der SmartGuard meldet: 0.0 K')
-  await expect(shift.locator('.shift-value'), 'the step stays for another attempt').toHaveText('+0.5 K')
+  await expect(shift.locator('.stepper-value'), 'the step stays for another attempt').toHaveText('+0.5 K')
   expect(await deviceValue('1/1', 5203)).toBe(0)
 })
 

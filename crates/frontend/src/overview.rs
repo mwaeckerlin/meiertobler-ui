@@ -16,16 +16,14 @@ use leptos::task::spawn_local;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use ui_kit::board::{Board, BoardHeading, Card, Row, SeriesOption};
+use ui_kit::board::{Board, BoardHeading, Card, CardTone, Row, SeriesOption, dashboard_pointer_down};
 use ui_kit::reading::{ReadingHeadline, ReadingItem, ReadingRows};
 use ui_kit::charts::{BarChart, ChartInteraction, Line, LineChart, ReferenceLine, Scatter, ScatterSeries, Segment, Stack, StackedBarChart, Timeline, TimelineRow, Together, pair, unchanged_with_source};
-use ui_kit::icons::{Icon, icon};
+use ui_kit::icons::Icon;
 use ui_kit::labels::LabelInteraction;
 use ui_kit::multi_chart::{Band, MultiUnitChart};
 use ui_kit::pie_chart::{PieChart, PieSlice};
-use ui_kit::text::abbreviated;
 use ui_kit::view::{CardDisplay, Level, Size, layout, level};
-use wasm_bindgen::JsCast;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 struct RecorderInfo {
@@ -1210,7 +1208,7 @@ fn chart_cards(data: &Data, purpose: ChartPurpose) -> Vec<Card> {
         let view = if x == x_series && *selected == series { native } else {
             selected_chart(data, selected, x.as_deref(), name.clone(), card_key.clone())
         };
-        cards.push(Card { key: card_key, row, name, detail: detail.clone(), size, series, x_series, symbol: None, view });
+        cards.push(Card { key: card_key, row, name, detail: detail.clone(), size, series, x_series, symbol: None, tone: None, view });
     };
     let range = (data.from, data.to);
     let line_chart = move |title: String, unit: String, mut lines: Vec<Line>, note: Option<String>, key: String, together: Vec<Together>, facts: Vec<(String, String)>| {
@@ -1420,7 +1418,7 @@ fn chart_cards(data: &Data, purpose: ChartPurpose) -> Vec<Card> {
         let selected = layout.chart_series.get(custom_key).unwrap_or(series);
         let x = layout.chart_x(custom_key, None);
         let view = selected_chart(data, selected, x.as_deref(), title.clone(), custom_key.clone());
-        cards.push(Card { key: custom_key.clone(), row: "custom", name: title, detail: detail.clone(), size: Size::Medium, series: series.clone(), x_series: None, symbol: None, view });
+        cards.push(Card { key: custom_key.clone(), row: "custom", name: title, detail: detail.clone(), size: Size::Medium, series: series.clone(), x_series: None, symbol: None, tone: None, view });
     }
     cards
 }
@@ -1440,7 +1438,13 @@ fn value_cards(discovery: &Discovery, latest: RwSignal<Latest>, bounds: RwSignal
         let view = if keys != &series || saved.feature_value.contains_key(&key) || sum {
             selected_values(keys, latest, report, ranges(&key), feature, sum, saved.card_sum_feature(&key), saved.card_feature_label(&key))
         } else { native };
-        cards.push(Card { key, row, name, detail, size, series, x_series: None, symbol: Some(symbol), view });
+        let tone = match (key.as_str(), symbol) {
+            ("hot_water", _) => Some(CardTone::Orange),
+            ("cost", _) => Some(CardTone::Violet),
+            (_, Icon::Brand) => Some(CardTone::Green),
+            _ => None,
+        };
+        cards.push(Card { key, row, name, detail, size, series, x_series: None, symbol: Some(symbol), tone, view });
     };
     let detail = t("board.detail_value");
     let outdoor_daily = ranges("outdoor");
@@ -1816,10 +1820,7 @@ fn Alarm() -> impl IntoView {
         let active = crate::status::active_faults();
         (!active.is_empty()).then(|| {
             view! {
-                <section class="message alarm error" role="status" aria-live="polite" data-state="error">
-                    <h2>{t("alarm.title")}</h2>
-                    <p>{tf("alarm.active", &[("list", active.join("; "))])}</p>
-                </section>
+                <ui_kit::pages::AlarmMessage title=t("alarm.title") body=tf("alarm.active", &[("list", active.join("; "))]) />
             }
         })
     }
@@ -2191,7 +2192,7 @@ pub fn Overview() -> impl IntoView {
     let report_tariffs = move || report.with(|current| current.as_ref().is_none_or(|report| report.tariffs));
     let charts_config = Memo::new(move |_| {
         let saved = layout();
-        (saved.custom, saved.titles, saved.chart_series, saved.chart_x, saved.circuits, saved.unit_names, saved.display, saved.daily_extrema,
+        (saved.custom, saved.titles, saved.chart_series, saved.chart_x, saved.properties, saved.display, saved.daily_extrema,
             (saved.feature_value, saved.feature_labels), saved.card_sums, saved.labels, level())
     });
     let templates = Memo::new_owning(move |_| {
@@ -2221,31 +2222,7 @@ pub fn Overview() -> impl IntoView {
         }))
     });
     let toolbar = NodeRef::<leptos::html::Div>::new();
-    let hold_toolbar = move || {
-        if let Some(header) = toolbar.get_untracked() {
-            let style = web_sys::HtmlElement::style(&header);
-            let _ = style.remove_property("--drag-header-height");
-            let height = header.get_bounding_client_rect().height();
-            let _ = style.set_property("--drag-header-height", &format!("{height}px"));
-        }
-    };
-    let pointer_down = move |event: web_sys::PointerEvent| {
-        if event.is_primary() && event.button() == 0 && event.target()
-            .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
-            .is_some_and(|target| target.closest(".slot .board-grip").ok().flatten().is_some())
-        {
-            hold_toolbar();
-        } else {
-            chart_interaction.pointer_down(event);
-        }
-    };
-    let resize = window_event_listener(leptos::ev::resize, move |_| {
-        if toolbar.get_untracked().is_some_and(|header|
-            header.closest(".overview:has(.slot[data-dragging])").ok().flatten().is_some()) {
-            hold_toolbar();
-        }
-    });
-    on_cleanup(move || resize.remove());
+    let pointer_down = dashboard_pointer_down(toolbar, chart_interaction);
     // Prepare the series once per history update. Each card picks its own drawing
     // from this index; its ResizeObserver independently measures the space available.
     let drawings = Memo::new_owning(move |previous| {
@@ -2344,11 +2321,8 @@ pub fn Overview() -> impl IntoView {
                     let key = key.clone();
                     (move || match drawings.with(|views| views.as_ref().map(|cards| cards.get(&key).cloned())) {
                         Some(Some(view)) => view.run(),
-                        Some(None) => ui_kit::charts::card_table(view! { <p class="empty">{t("ui.chart.no_data")}</p> }.into_any()),
-                        None => view! {
-                            <p class="message info chart-history-loading" role="status">{t("overview.history_loading")}</p>
-                            {ui_kit::charts::card_table(view! { <p role="status">{t("overview.history_loading")}</p> }.into_any())}
-                        }.into_any(),
+                        Some(None) => ui_kit::charts::empty_card_table(t("ui.chart.no_data")),
+                        None => ui_kit::charts::loading_card_table(t("overview.history_loading")),
                     }).into_any()
                 });
             } else if key.starts_with("chart:") || key.starts_with("custom:") {
@@ -2454,10 +2428,10 @@ pub fn Overview() -> impl IntoView {
     let active = move || matches!(recorder.get(), Some(Ok(info)) if info.active);
 
     let body = move || match blocked.get() {
-        Some(None) => view! { <p class="message info" role="status">{t("overview.loading")}</p> }.into_any(),
+        Some(None) => view! { <ui_kit::pages::LoadingMessage text=Signal::derive(|| t("overview.loading")) /> }.into_any(),
         Some(Some(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
         None => view! {
-            <Board rows=Signal::derive(rows) cards=cards.into() defaults=default_keys adding=adding series=options value_series=value_options on_preview=preview
+            <Board rows=Signal::derive(rows) cards=cards.into() defaults=default_keys adding=adding series=options value_series=value_options on_preview=preview gap_image=crate::state::url("heat-pump.png")
                 distribution=Callback::new(|_: String| true)
                 distribution_available=distribution_available
                 title_format=Callback::new(crate::format::dashboard_title) />
@@ -2466,8 +2440,8 @@ pub fn Overview() -> impl IntoView {
     };
 
     view! {
-        <section class="overview" data-first-live-round=move || (!active() && first_live_round.get()).then_some("")
-            on:pointerdown=pointer_down on:keydown=move |event| chart_interaction.key_down(event)>
+        <ui_kit::pages::OverviewFrame first_round=Signal::derive(move || !active() && first_live_round.get())
+            on_pointer_down=pointer_down on_key_down=Callback::new(move |event| chart_interaction.key_down(event))>
             <BoardHeading title=Signal::derive(|| t("overview.title")) adding
                 add_disabled=Signal::derive(move || !matches!(units(), Some(Ok(_)))) anchor=toolbar
                 period=ViewFn::from(move || (move || active().then(|| crate::period::period_control(
@@ -2520,11 +2494,11 @@ pub fn Overview() -> impl IntoView {
                     custom, choose_custom,
                 ))).into_any())
                 source=ViewFn::from(move || (move || source().map(|label| view! {
-                    <p class="source" data-recorder=if active() { "active" } else { "inactive" }>{label}</p>
+                    <ui_kit::pages::OverviewSource active=active()>{label}</ui_kit::pages::OverviewSource>
                 })).into_any())
             />
             <Alarm />
             {body}
-        </section>
+        </ui_kit::pages::OverviewFrame>
     }
 }

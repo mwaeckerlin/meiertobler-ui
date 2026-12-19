@@ -161,50 +161,7 @@ pub fn placeholders(text: &str) -> Vec<String> {
 }
 
 /// A block of a help text: a paragraph, or the items of a list.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Block {
-    Paragraph(String),
-    List(Vec<String>),
-}
-
-/// The blocks of a help text, which is plain text and never markup: an empty line ends a block,
-/// a line that starts with «- » is an item of a list, and the other lines of a block form one
-/// paragraph, joined by a space. A text without line breaks is one paragraph.
-pub fn blocks(text: &str) -> Vec<Block> {
-    fn flush_paragraph(paragraph: &mut Vec<&str>, out: &mut Vec<Block>) {
-        if !paragraph.is_empty() {
-            out.push(Block::Paragraph(paragraph.join(" ")));
-            paragraph.clear();
-        }
-    }
-    fn flush_items(items: &mut Vec<String>, out: &mut Vec<Block>) {
-        if !items.is_empty() {
-            out.push(Block::List(std::mem::take(items)));
-        }
-    }
-    let mut out = Vec::new();
-    let mut paragraph: Vec<&str> = Vec::new();
-    let mut items: Vec<String> = Vec::new();
-    for line in text.lines().map(str::trim) {
-        // the lines are trimmed, so an item without text is a bare «-»
-        if let Some(item) = line.strip_prefix('-').filter(|rest| rest.is_empty() || rest.starts_with(' ')) {
-            flush_paragraph(&mut paragraph, &mut out);
-            let item = item.trim();
-            if !item.is_empty() {
-                items.push(item.to_owned());
-            }
-        } else if line.is_empty() {
-            flush_paragraph(&mut paragraph, &mut out);
-            flush_items(&mut items, &mut out);
-        } else {
-            flush_items(&mut items, &mut out);
-            paragraph.push(line);
-        }
-    }
-    flush_paragraph(&mut paragraph, &mut out);
-    flush_items(&mut items, &mut out);
-    out
-}
+pub use mrw_assets::text::{Block, blocks};
 
 /// The pages a help text may lead to with `[[page:<name>]]`; the interface maps each to its route.
 pub const HELP_PAGES: [&str; 7] = ["overview", "temperature", "energy", "changes", "errors", "system", "settings"];

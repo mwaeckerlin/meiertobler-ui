@@ -1,6 +1,6 @@
 {
   "name": "@mwaeckerlin/meiertobler-ui",
-  "version": "1.0.56",
+  "version": "1.0.57",
   "private": true,
   "license": "GPL-3.0-or-later",
   "description": "Web interface for the Meier Tobler SmartGuard 2.0 heat pump controller: every datapoint read and written, with graphs",
@@ -8,9 +8,9 @@
   "scripts": {
     "lock": "docker build --target lock --output type=local,dest=. .",
     "build": "docker compose build",
-    "check:frontend-native": "cargo check --locked --tests -p frontend -p ui-kit",
+    "check:frontend-native": "cargo check --locked --tests -p frontend",
     "check:catalogue": "cargo test --locked --no-run -p catalogue",
-    "check:kit-tests": "cargo test --locked --no-run -p ui-kit -p i18n",
+    "check:kit-tests": "cargo test --locked --no-run -p i18n",
     "check:host": "npm run check:frontend-native && npm run check:catalogue",
     "check:specs": "playwright test --list && playwright test --list --config tests/review/playwright.config.ts",
     "build:doc": "plantuml -tsvg FEATURES.md ARCHITECTURE.md",
@@ -35,7 +35,7 @@
     "screenshots": "node tests/screenshots.mjs",
     "screenshots:review": "node tests/screenshots.mjs --review",
     "screenshots:review:partial": "CAPTURE_SKIP=energy,energy-settings node tests/screenshots.mjs --review",
-    "check": "cargo check --offline --tests --features meiertobler-ui/test-support -p catalogue -p i18n -p ui-kit -p live-server -p frontend -p meiertobler-ui",
+    "check": "cargo check --offline --tests --features meiertobler-ui/test-support -p catalogue -p i18n -p frontend -p meiertobler-ui",
     "setup:browsers": "playwright install chromium firefox"
   },
   "devDependencies": {

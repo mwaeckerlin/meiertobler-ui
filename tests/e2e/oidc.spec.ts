@@ -7,6 +7,7 @@ test.beforeEach(async () => { await reset() })
 
 // Authentik renders its first stage only after its scripts load; the bound covers a cold start.
 const signIn = 60_000
+const homeAccount = /^home-user(?: · Profi)?$/
 
 const app = (): string => `${base('oidc')}/meiertobler/`
 const groupApp = (): string => `${base('oidcgroup')}/`
@@ -95,7 +96,7 @@ test('F16 F18 sign-in through Authentik opens the overview below the base path',
   const destination = `${app()}unit/1/1?from=1720000000&to=1720003600#dp-5201`
   await signedIn(page, app(), 'home-user', destination)
   await expect(page.locator('tr[data-datapoint="5201"] .reading')).toContainText('°C')
-  await expect(page.locator('header.top .account-button')).toHaveText('home-user')
+  await expect(page.locator('header.top .account-button')).toHaveText(homeAccount)
   await openPage(page, 'Übersicht')
   await expect(page.getByRole('heading', { level: 1, name: 'Übersicht' })).toBeVisible()
   expect(new URL(page.url()).pathname).toBe('/meiertobler/')
@@ -340,7 +341,7 @@ test('F16 logout starts SSO and an active provider session returns to the dashbo
   await page.route(endpoint, route => route.fulfill({ status: 500, json: { code: 'internal' } }))
   await logout(page)
   await expect(page.locator('.account-panel').getByRole('alert')).toContainText('Interner Serverfehler.')
-  await expect(page.locator('header.top .account-button')).toHaveText(/^home-user(?: · Profi)?$/)
+  await expect(page.locator('header.top .account-button')).toHaveText(homeAccount)
   await expect(page).toHaveURL(`${app()}system`)
   const current = await page.request.get(`${app()}api/session`)
   expect(current.status()).toBe(200)

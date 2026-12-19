@@ -6,7 +6,7 @@ use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde::Deserialize;
-use ui_kit::board::{CardTitle, CardTitleLevel};
+use ui_kit::download::{DownloadActions, DownloadChoice, DownloadFailed, DownloadFile, DownloadFormat, DownloadMeter, DownloadPanel, DownloadUnavailable};
 use wasm_bindgen::{JsCast, JsValue};
 
 const JOBS: &str = "/api/export/jobs";
@@ -182,34 +182,6 @@ impl Monitor {
 
 #[component]
 pub fn ExportPanel(database: Signal<Option<bool>>) -> impl IntoView {
-    let actions = NodeRef::<leptos::html::Div>::new();
-    let pressed = StoredValue::new(None::<i32>);
-    // A status message above the form may need another line between pointerdown and pointerup.
-    // Keep the native button at the press position. The browser still decides whether it was clicked.
-    let hold_button = move |event: web_sys::PointerEvent| {
-        if !event.is_primary() || event.button() != 0 { return; }
-        let Some(row) = actions.get_untracked() else { return };
-        let Some(button) = row.first_element_child() else { return };
-        if button.has_attribute("disabled") { return; }
-        let bounds = button.get_bounding_client_rect();
-        let style = web_sys::HtmlElement::style(&row);
-        for (property, value) in [("--press-left", bounds.x()), ("--press-top", bounds.y()), ("--press-width", bounds.width()), ("--press-height", bounds.height())] {
-            let _ = style.set_property(property, &format!("{value}px"));
-        }
-        pressed.set_value(Some(event.pointer_id()));
-        let _ = row.set_attribute("data-pressed", "");
-    };
-    let release = move || {
-        pressed.set_value(None);
-        if let Some(row) = actions.get_untracked() { let _ = row.remove_attribute("data-pressed"); }
-    };
-    let end_pointer = move |event: web_sys::PointerEvent| {
-        if pressed.get_value() == Some(event.pointer_id()) { release(); }
-    };
-    let up = window_event_listener(leptos::ev::pointerup, end_pointer);
-    let cancel = window_event_listener(leptos::ev::pointercancel, end_pointer);
-    let blur = window_event_listener(leptos::ev::blur, move |_| release());
-    on_cleanup(move || { up.remove(); cancel.remove(); blur.remove(); });
     let current = RwSignal::new(false);
     let series = RwSignal::new(false);
     let log = RwSignal::new(false);
@@ -234,7 +206,7 @@ pub fn ExportPanel(database: Signal<Option<bool>>) -> impl IntoView {
     spawn_local(monitor.watch(0, Observation::Current));
     let selected = move || [(current, "current"), (series, "series"), (log, "log"), (config, "config")]
         .into_iter().filter_map(|(choice, name)| choice.get().then_some(name)).collect::<Vec<_>>();
-    let start = move |_| {
+    let start = move |()| {
         let areas = selected();
         if areas.is_empty() || monitor.busy.get_untracked() { return; }
         let mut fields = vec![("areas".into(), areas.join(",")), ("csrf".into(), session().map(|s| s.csrf).unwrap_or_default())];
@@ -268,7 +240,7 @@ pub fn ExportPanel(database: Signal<Option<bool>>) -> impl IntoView {
             }
         });
     };
-    let retrieve = move |_| {
+    let retrieve = Callback::new(move |()| {
         // The real link works with a trusted user gesture if automatic downloads are blocked.
         let revision = monitor.restart();
         monitor.browser_error.set(None);
@@ -278,17 +250,14 @@ pub fn ExportPanel(database: Signal<Option<bool>>) -> impl IntoView {
             TimeoutFuture::new(POLL_MS).await;
             monitor.watch(revision, Observation::Current).await;
         });
-    };
+    });
     let choice = move |key: &'static str, value: RwSignal<bool>, unavailable: Signal<bool>| view! {
-        <label>
-            <input type="checkbox" data-export-choice=key prop:checked=move || value.get()
-                disabled=move || unavailable.get() on:change=move |ev| {
-                    let checked = event_target_checked(&ev);
-                    value.set(checked);
-                    if key == "series" && !checked { csv.set(false); }
-                }/>
-            <span>{move || ui_kit::text::abbreviated(&t(&format!("system.export.{key}")))}</span>
-        </label>
+        <DownloadChoice key=key selected=value.into() disabled=unavailable
+            label=ViewFn::from(move || view! { {move || ui_kit::text::abbreviated(&t(&format!("system.export.{key}")))} })
+            on_change=Callback::new(move |checked| {
+                value.set(checked);
+                if key == "series" && !checked { csv.set(false); }
+            }) />
     };
     let offline_choice = Signal::derive(move || database.get() != Some(true));
     let phase = Memo::new(move |_| {
@@ -307,52 +276,32 @@ pub fn ExportPanel(database: Signal<Option<bool>>) -> impl IntoView {
         job.as_ref().is_some_and(|job| matches!(job.state, Status::Waiting | Status::Running | Status::Downloading))
     });
     view! {
-        <section class="export" aria-labelledby="export-title">
-            <CardTitle level=CardTitleLevel::Section id="export-title">{move || t("system.export.title")}</CardTitle>
-            <div class="export-form">
-                <div class="export-choices">
-                    <fieldset class="choices" aria-labelledby="export-title" disabled=move || monitor.busy.get()>
-                        {choice("current", current, Signal::derive(|| false))}
-                        {choice("series", series, offline_choice)}
-                        {choice("log", log, offline_choice)}
-                        {choice("config", config, Signal::derive(|| false))}
-                        {choice("csv", csv, Signal::derive(move || offline_choice.get() || !series.get()))}
-                    </fieldset>
-                </div>
-                <p data-export="format">{move || ui_kit::text::abbreviated(&t(if csv.get() { "system.export.zip" } else { "system.export.json" }))}</p>
+        <DownloadPanel title=Signal::derive(|| t("system.export.title")) heading="export-title" busy=monitor.busy.into()
+            choices=view! {
+                {choice("current", current, Signal::derive(|| false))}
+                {choice("series", series, offline_choice)}
+                {choice("log", log, offline_choice)}
+                {choice("config", config, Signal::derive(|| false))}
+                {choice("csv", csv, Signal::derive(move || offline_choice.get() || !series.get()))}
+            }.into_any()>
+                <DownloadFormat text=Signal::derive(move || t(if csv.get() { "system.export.zip" } else { "system.export.json" })) />
                 {move || (database.get() == Some(false)).then(|| view! {
-                    <p class="message info" data-export="needs-database">{ui_kit::text::abbreviated(&t("system.export.needs_database"))}</p>
+                    <DownloadUnavailable text=t("system.export.needs_database") />
                 })}
-                <div class="export-actions" node_ref=actions>
-                    <button type="button" class="button primary" data-export="download" on:pointerdown=hold_button on:click=start
-                        disabled=move || selected().is_empty() || monitor.busy.get()
-                        aria-busy=move || monitor.busy.get().to_string()>{move || t("system.export.download")}</button>
-                    {move || (selected().is_empty() && !monitor.busy.get()).then(|| view! {
-                        <span data-export="empty">{t("system.export.empty")}</span>
-                    })}
-                </div>
-                <div class="export-meter" data-export=move || phase.get().map(|_| if monitor.busy.get() { "preparing" } else { "result" })>
-                    <span id="export-phase" class="export-phase" role="status" aria-live="polite" aria-atomic="true">
-                        {move || phase.get().unwrap_or_default()}
-                    </span>
-                    <span class="export-count">{move || counts.get().text}</span>
-                    <progress tabindex="0" aria-labelledby="export-phase" hidden=move || !show_bar()
-                        aria-valuetext=move || { let text = counts.get().text; (!text.is_empty()).then_some(text) }
-                        max=move || counts.get().total.unwrap_or(1).to_string()
-                        value=move || counts.get().completed.map(|v| v.to_string())></progress>
-                </div>
+                <DownloadActions label=Signal::derive(|| t("system.export.download")) empty_label=Signal::derive(|| t("system.export.empty"))
+                    has_selection=Signal::derive(move || !selected().is_empty()) busy=monitor.busy.into() on_download=Callback::new(start) />
+                <DownloadMeter phase=phase.into() busy=monitor.busy.into() show_progress=Signal::derive(show_bar)
+                    count=Signal::derive(move || counts.get().text) total=Signal::derive(move || counts.get().total)
+                    completed=Signal::derive(move || counts.get().completed) phase_id="export-phase" />
                 {move || monitor.job.get().filter(|job| job.state == Status::Ready).and_then(|job| job.id.map(|id| view! {
-                    <a class="export-retrieve" data-export="retrieve" href=file_url(&id) download="" on:click=retrieve>
-                        {t("system.export.retrieve")} {job.file.unwrap_or_default()}
-                    </a>
+                    <DownloadFile href=file_url(&id) label=t("system.export.retrieve") name=job.file.unwrap_or_default() on_retrieve=retrieve />
                 }))}
                 {move || {
                     let reason = monitor.browser_error.get().map(|detail| tf("system.export.browser_error", &[("detail", detail)]))
                         .or_else(|| monitor.failure.get().as_ref().map(failure_text));
-                    reason.map(|reason| view! { <p class="message error" role="alert" data-export="failed">{tf("system.export.failed", &[("reason", reason)])}</p> })
+                    reason.map(|reason| view! { <DownloadFailed text=tf("system.export.failed", &[("reason", reason)]) /> })
                 }}
-            </div>
-        </section>
+        </DownloadPanel>
     }
 }
 

@@ -8,6 +8,20 @@ const actions = (slot: Locator) => slot.locator('.card-heading')
 test.beforeEach(async () => { await reset() })
 test.afterEach(async ({ page }) => { if (page.url().startsWith(base('postgres'))) await resetView(page, 'postgres') })
 
+/** A board edit stores the defaults, including cards whose readings have yet to arrive. */
+async function defaultCardKeys (page: Page): Promise<string[]> {
+  const key = 'chart:timeline'
+  const timeline = card(page, key)
+  const layout = async (): Promise<{ hidden: string[], known: string[] }> =>
+    (await (await page.request.get(base('postgres') + '/api/view')).json()).layout ?? {}
+  await actions(timeline).locator('[data-chart-menu]').click()
+  await timeline.getByRole('button', { name: 'Entfernen', exact: true }).click()
+  await expect.poll(async () => (await layout()).hidden ?? []).toContain(key)
+  const { known } = await layout()
+  expect(known).toContain(key)
+  return known
+}
+
 test('F22 a building shows its effective heating target and an external pool shows both targets', async ({ page }) => {
   await fake('config', 'POST', { unit: '1/2', config: { enabled: true, label: '60: Pool Anforderung extern' } })
   await fake('values', 'POST', { unit: '1/1', id: 5201, value: 20 })
@@ -53,7 +67,7 @@ test('F28 dashboard readings, charts and System cards share title typography', a
     const expected = await titleStyle(reading)
     expect(await titleStyle(chart)).toEqual(expected)
     await page.goto(base('postgres') + '/energy')
-    const standalone = page.locator('.energy-page figure .card-heading h3').first()
+    const standalone = page.locator('.report-page figure .card-heading h3').first()
     await expect(standalone).toBeVisible()
     expect(await titleStyle(standalone)).toEqual(expected)
     await page.goto(base('postgres') + '/system')
@@ -247,9 +261,8 @@ test('F28 keyboard focus follows card removal and the dashboard reset confirmati
   await loggedIn(page, 'postgres')
   await resetView(page, 'postgres')
   await page.reload()
-  await expect(card(page, 'chart:timeline')).toBeVisible()
   const keep = ['outdoor', 'hot_water', 'cost']
-  const hidden = [...new Set(['grid', ...(await order(page)).filter(key => !keep.includes(key))])]
+  const hidden = (await defaultCardKeys(page)).filter(key => !keep.includes(key))
   const save = await page.request.post(base('postgres') + '/api/view', {
     headers: { 'x-csrf-token': await csrf(page, base('postgres')) },
     data: { level: 'standard', layout: { hidden, chosen: true } }
@@ -304,8 +317,7 @@ test('F28 the first chart uses two free value slots and one free slot shows the 
   const headers = { 'x-csrf-token': await csrf(page, base('postgres')) }
   const values = ['outdoor', 'hot_water', 'cost', 'circuit:1/1', 'circuit:1/2', 'pump:1007/1']
   const plots = ['chart:outdoor', 'chart:timeline']
-  await expect(card(page, plots[1])).toBeVisible()
-  const known = await order(page)
+  const known = await defaultCardKeys(page)
   const configure = async (visible: string[]) => {
     const hidden = [...new Set(['grid', ...known.filter(key => !visible.includes(key)), ...values.filter(key => !visible.includes(key))])]
     expect((await page.request.post(api, { headers, data: {
@@ -344,8 +356,7 @@ test('F28 dropping in the free end of a board row inserts after its last card an
   await page.setViewportSize({ width: 1720, height: 1440 })
   await loggedIn(page, 'postgres')
   const first = ['outdoor', 'hot_water', 'cost', 'chart:outdoor']
-  await expect(card(page, 'chart:timeline')).toBeVisible()
-  const hidden = [...new Set(['grid', ...(await order(page)).filter(key => !first.includes(key))])]
+  const hidden = (await defaultCardKeys(page)).filter(key => !first.includes(key))
   expect((await page.request.post(base('postgres') + '/api/view', {
     headers: { 'x-csrf-token': await csrf(page, base('postgres')) },
     data: { level: 'standard', layout: { chosen: true, hidden, order: { dashboard: first } } }
@@ -356,8 +367,8 @@ test('F28 dropping in the free end of a board row inserts after its last card an
   const last = card(page, 'cost')
   const grip = source.locator('[data-chart-grip]')
   await expect(card(page, 'chart:outdoor')).toBeVisible()
-  const original = await order(page)
-  expect(original).toEqual(first)
+  await expect.poll(() => order(page)).toEqual(first)
+  const original = first
   for (const outside of [true, false]) {
     const [board, handle, lastTile, next] = await Promise.all([box(grid), box(grip), box(last), box(card(page, first[3]))])
     const right = lastTile.x + lastTile.width

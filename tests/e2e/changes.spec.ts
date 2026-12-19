@@ -18,7 +18,7 @@ test('F20 scrolling through all settings keeps the main menu visible', async ({ 
   await loggedIn(page, 'postgres')
   await page.goto(`${base('postgres')}/settings?all`)
   const area = page.locator('main.app-main')
-  await expect(area.locator('#energy .energy-settings')).toBeVisible()
+  await expect(area.getByRole('region', { name: 'Energiekosten' }).getByRole('button', { name: 'Tarifperiode hinzufügen' })).toBeVisible()
   await expect.poll(() => area.evaluate(main => main.scrollHeight - main.clientHeight)).toBeGreaterThan(0)
 
   await area.hover()
@@ -261,6 +261,7 @@ test('F19 F33 heating changes show exact values and origins while local settings
   // a write through the interface, a change on the panel, and a save of a local setting
   await writeValue(page, '/unit/1/1', 5201, '21', '21.0 °C', base('postgres'))
   await writeValue(page, '/unit/1/1', 5201, '22', '22.0 °C', base('postgres'))
+  const writeStarted = Math.floor(Date.now() / 1000)
   await writeValue(page, '/unit/1/2', 5201, '23', '23.0 °C', base('postgres'))
   await fake('panel', 'POST', { unit: '1/1', id: 5202, value: 11.5 })
   await page.goto(`${base('postgres')}/settings`)
@@ -292,10 +293,19 @@ test('F19 F33 heating changes show exact values and origins while local settings
   await expect(tool.locator('.id')).toHaveText('5201')
   await expect(tool.locator('.actor')).toHaveText(username())
   await expect(tool.locator('.sign-in')).toHaveText('SmartGuard-Anmeldung')
+  const filtered = page.waitForResponse(response => {
+    const url = new URL(response.url())
+    return response.ok() && url.pathname === '/api/changes' &&
+      url.searchParams.get('unit') === '1/2' && url.searchParams.get('datapoint') === '5201'
+  })
   await page.getByLabel('Datenpunkt').selectOption('1/2/5201')
-  await expect(rows).toHaveCount(1)
+  const { entries } = await (await filtered).json()
+  const written = entries.find((entry: { at: number, origin: string }) => entry.at >= writeStarted && entry.origin === 'tool')
+  expect(written).toMatchObject({ unit: '1/2', datapoint: 5201, new: 23, outcome: 'confirmed' })
   await expect(rows.first()).toHaveAttribute('data-unit', '1/2')
   await expect(rows.first()).toHaveAttribute('data-datapoint', '5201')
+  await expect(rows.first().locator('.change')).toHaveText(/ → 23\.0 °C$/)
+  await expect(page.locator('table.changes tbody tr:not([data-unit="1/2"][data-datapoint="5201"])')).toHaveCount(0)
   await page.getByLabel('Datenpunkt').selectOption('')
   // changes outside this interface only
   await page.getByLabel('Herkunft').selectOption('outside')

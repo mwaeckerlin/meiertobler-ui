@@ -83,7 +83,6 @@ The second port with `/metrics` exists only while `METRICS_PORT` is set. meierto
 @startuml building-blocks
 package "meiertobler-ui (one binary)" {
   [frontend\nLeptos, WebAssembly] as frontend
-  [ui-kit\nheader, overview, charts, levels] as uikit
   [app\nroutes, sessions, CSRF, view] as app
   [device\nqueue, timeout, errors] as device
   [trust\nfingerprint or none] as trust
@@ -92,8 +91,11 @@ package "meiertobler-ui (one binary)" {
   [catalogue\ndatapoints, validation] as catalogue
   [i18n\nde, fr, it, en] as i18n
 }
+package "lib-rust" {
+  [mrw-ui\nheader, overview, charts, levels] as uikit
+}
 frontend --> app : JSON over HTTP
-frontend ..> uikit
+frontend .right.> uikit
 frontend ..> catalogue
 frontend ..> i18n
 app --> device
@@ -113,7 +115,7 @@ device --> trust
 | `crates/server/src/app.rs` | HTTP routes, login, sessions, CSRF, the discovery of the parts in use, security headers, the embedded frontend |
 | `crates/server/src/device.rs` | the HTTPS client: one request at a time, minimum gap, timeout, classification of every failure |
 | `crates/server/src/trust.rs` | certificate check by fingerprint, or none without a fingerprint |
-| `crates/server/src/oidc.rs` | OpenID Connect: discovery, PKCE, state and nonce, token exchange, ID token check against the keys of the issuer |
+| `crates/server/src/oidc.rs` | Imports OpenID Connect from `lib-rust`. The library handles discovery, PKCE, state, nonce, token exchange and ID token verification |
 | `crates/server/src/recorder.rs` | sampling rounds, settings rounds, schema creation, raw samples, aggregation and retention, the history query, the settings history, the change log, the stored values of the settings dialog and encrypted recorder credentials |
 | `crates/server/src/vault.rs` | encrypting and decrypting the recorder password with a separate key in the data directory |
 | `crates/server/src/metrics.rs` | the router of the metrics port and its bearer token check, the snapshot of the last recorder round with the failure and defrost counters, the mapping of catalogue datapoints to metric families, the text exposition |
@@ -129,7 +131,7 @@ device --> trust
 | `crates/server/src/export.rs` | Data selection, capture, snapshot, privacy and JSON/CSV generation. The export job API prepares attachments asynchronously and reports progress to System. Direct clients retain the streaming API. |
 | `crates/catalogue/src/levels.rs`, `levels.json` | the level from which a writable datapoint is changed: user setpoints from «Einsteiger», specialist parameters at «Profi», every other writable datapoint from «Standard» |
 | `crates/frontend` | the pages, the cards of the overview, the status of the header, the datapoint editors, the error messages; it connects the dictionaries and the stored view to `ui-kit` |
-| `crates/ui-kit` | reusable browser components: stylesheet and tokens, header with status and account menu, SVG icons (`icons`), display levels, overview board, line, bar, scatter, state and stacked charts, help popovers and value fields; its [README](crates/ui-kit/README.md) documents setup, the text keys `ui.*` and public items. The header remeasures `wide` and `compact` when the window or header changes size, navigation labels or current-page markers change, or the user, status, language or display level changes. A `MutationObserver` watches the navigation list and a `ResizeObserver` watches the header. The two-row `tight` layout is the fallback when neither one-row layout fits. |
+| `mrw-ui` and `mrw-assets` in `lib-rust` | reusable browser components, stylesheet and tokens: header with status and account menu, SVG icons (`icons`), display levels, overview board, line, bar, scatter, state and stacked charts, help popovers and value fields; its [README](https://github.com/mwaeckerlin/lib-rust/tree/v0.1.9/crates/mrw-ui) documents setup, the text keys `ui.*` and public items. The header remeasures `wide` and `compact` when the window or header changes size, navigation labels or current-page markers change, or the user, status, language or display level changes. A `MutationObserver` watches the navigation list and a `ResizeObserver` watches the header. The two-row `tight` layout is the fallback when neither one-row layout fits. |
 | `crates/i18n` | German, French, Italian and English texts, datapoint names, option labels and datapoint help |
 | `crates/fake` | the SmartGuard of the tests |
 
@@ -469,7 +471,7 @@ Metric names carry the prefix `meiertobler_` and their unit (`_celsius`, `_secon
 
 ### 11.1 Vendored dependency
 
-Leptos 0.8 depends on the unmaintained `paste` macro. `vendor/paste` supplies the `pastey` fork under that package name; [SECURITY-WORKAROUNDS.md](SECURITY-WORKAROUNDS.md) records the version, patch and review deadline.
+Leptos 0.8 depends on the unmaintained `paste` macro. The `paste` replacement in `lib-rust` supplies the `pastey` fork under that package name; [SECURITY-WORKAROUNDS.md](SECURITY-WORKAROUNDS.md) records the version, patch and review deadline.
 
 ### 11.2 Undocumented device behaviour
 

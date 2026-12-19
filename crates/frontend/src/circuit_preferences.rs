@@ -4,16 +4,52 @@ use crate::format::{default_unit_name, unit_designation};
 use crate::state::{configured_unit_label, t, units};
 use catalogue::{Unit, UnitKind};
 use catalogue::circuit_label::{PoolControl, pool_control_label};
+use leptos::attr::{any_attribute::IntoAnyAttribute, custom::custom_attribute};
 use leptos::prelude::*;
-use ui_kit::view::{CircuitPreference, CircuitRole, layout, update_layout};
+use serde::{Serialize, de::DeserializeOwned};
+use std::collections::BTreeMap;
+use ui_kit::view::{Layout, layout, update_layout};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CircuitRole {
+    #[default]
+    Auto,
+    #[serde(alias = "house")]
+    Building,
+    Pool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CircuitPreference {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub role: CircuitRole,
+    #[serde(default, skip_serializing_if = "catalogue::circuit_label::PoolControl::is_auto")]
+    pub pool_control: catalogue::circuit_label::PoolControl,
+}
+
+fn saved_map<T: DeserializeOwned>(layout: &Layout, key: &str) -> BTreeMap<String, T> {
+    layout.properties.get(key).and_then(|value| serde_json::from_value(value.clone()).ok()).unwrap_or_default()
+}
+
+fn store_map<T: Serialize>(layout: &mut Layout, key: &str, values: BTreeMap<String, T>) {
+    if values.is_empty() {
+        layout.properties.remove(key);
+    } else if let Ok(value) = serde_json::to_value(values) {
+        layout.properties.insert(key.to_owned(), value);
+    }
+}
+
 
 fn preference(unit: Unit) -> CircuitPreference {
     PREFERENCES.with(|prefs| prefs.with(|map| map.get(&unit.key()).cloned().unwrap_or_default()))
 }
 
 thread_local! {
-    static PREFERENCES: ArcMemo<std::collections::BTreeMap<String, CircuitPreference>> = ArcMemo::new(|_| layout().circuits);
-    static UNIT_NAMES: ArcMemo<std::collections::BTreeMap<String, String>> = ArcMemo::new(|_| layout().unit_names);
+    static PREFERENCES: ArcMemo<std::collections::BTreeMap<String, CircuitPreference>> = ArcMemo::new(|_| saved_map(&layout(), "circuits"));
+    static UNIT_NAMES: ArcMemo<std::collections::BTreeMap<String, String>> = ArcMemo::new(|_| saved_map(&layout(), "unit_names"));
 }
 
 /// Use an explicit manufacturer description where available. A circuit number alone has no use.
@@ -106,9 +142,11 @@ pub fn visible(unit: Unit, id: u32) -> bool {
 fn change(unit: Unit, edit: impl FnOnce(&mut CircuitPreference)) {
     update_layout(|view| {
         let key = unit.key();
-        let value = view.circuits.entry(key.clone()).or_default();
+        let mut circuits = saved_map(view, "circuits");
+        let value = circuits.entry(key.clone()).or_default();
         edit(value);
-        if value == &CircuitPreference::default() { view.circuits.remove(&key); }
+        if value == &CircuitPreference::default() { circuits.remove(&key); }
+        store_map(view, "circuits", circuits);
     });
 }
 
@@ -118,8 +156,10 @@ fn set_name(unit: Unit, entered: String) {
         change(unit, |p| p.name = entered);
     } else {
         update_layout(|view| {
-            if entered.is_empty() { view.unit_names.remove(&unit.key()); }
-            else { view.unit_names.insert(unit.key(), entered); }
+            let mut names = saved_map(view, "unit_names");
+            if entered.is_empty() { names.remove(&unit.key()); }
+            else { names.insert(unit.key(), entered); }
+            store_map(view, "unit_names", names);
         });
     }
 }
@@ -131,37 +171,7 @@ pub fn UnitHeading(unit: Unit) -> impl IntoView {
         if value == title.get_untracked() { return; }
         set_name(unit, if value == untrack(|| default_unit_name(unit)) { String::new() } else { value });
     });
-    view! { <h1 class="unit-title"><ui_kit::board::EditableTitle value=title save=save /></h1> }
-}
-
-#[component]
-fn UnitName(unit: Unit) -> impl IntoView {
-    let field = NodeRef::<leptos::html::Input>::new();
-    let timer = StoredValue::new_local(None::<TimeoutHandle>);
-    let focused = RwSignal::new(false);
-    let cancel = move || {
-        if let Some(Some(handle)) = timer.try_get_value() { handle.clear(); }
-        let _ = timer.try_set_value(None);
-    };
-    on_cleanup(cancel);
-    let flush = move || {
-        let Some(input) = field.get_untracked() else { return };
-        let entered = input.value().trim().to_owned();
-        set_name(unit, entered);
-    };
-    Effect::new(move |_| {
-        let saved = name(unit).unwrap_or_default();
-        if let Some(input) = field.get() && !focused.get_untracked() && input.value() != saved { input.set_value(&saved); }
-    });
-    view! {
-        <input type="text" data-unit-name=unit.key() node_ref=field placeholder=move || default_unit_name(unit) on:focus=move |_| focused.set(true)
-            on:input=move |_| {
-                cancel();
-                timer.set_value(set_timeout_with_handle(flush, std::time::Duration::from_millis(700)).ok());
-            }
-            on:blur=move |_| { cancel(); flush(); focused.set(false); }
-            on:keydown=move |ev| { if ev.key() == "Enter" { ev.prevent_default(); if let Some(input) = field.get_untracked() { let _ = input.blur(); } } } />
-    }
+    view! { <ui_kit::preferences::EditableUnitHeading value=title on_save=save /> }
 }
 
 fn preferences_for(unit: Unit) -> impl IntoView {
@@ -175,44 +185,55 @@ fn preferences_for(unit: Unit) -> impl IntoView {
         PoolControl::Internal => Some("circuit.internal"),
         PoolControl::Auto => None,
     });
+    let title = Signal::derive(move || {
+        let device = crate::format::unit_name(unit);
+        match unit_designation(unit, &device) {
+            Some(kind) => format!("{device} · {kind}"),
+            None => device,
+        }
+    });
+    let roles = vec![
+        ("auto".into(), Signal::derive(automatic_role)),
+        ("building".into(), Signal::derive(|| t("circuit.building"))),
+        ("pool".into(), Signal::derive(|| t("circuit.pool"))),
+    ];
+    let pool_controls = move || vec![
+        ("auto".into(), Signal::derive(automatic_control)),
+        ("external".into(), Signal::derive(|| t("circuit.external"))),
+        ("internal".into(), Signal::derive(|| t("circuit.internal"))),
+    ];
     view! {
-        <fieldset data-circuit-preference=(unit.kind() == UnitKind::Circuit).then(|| unit.key())>
-            <legend>{move || {
-                let device = crate::format::unit_name(unit);
-                match unit_designation(unit, &device) {
-                    Some(kind) => format!("{device} · {kind}"),
-                    None => device,
-                }
-            }}</legend>
-            <label>{move || t("circuit.name")}<UnitName unit=unit /></label>
+        <ui_kit::preferences::PreferenceGroup title=title attributes=vec![
+            custom_attribute("data-circuit-preference", (unit.kind() == UnitKind::Circuit).then(|| unit.key())).into_any_attr(),
+        ]>
+            <ui_kit::preferences::DeviceNameField key=unit.key() value=Signal::derive(move || name(unit).unwrap_or_default())
+                label=Signal::derive(|| t("circuit.name")) placeholder=Signal::derive(move || default_unit_name(unit))
+                delay=std::time::Duration::from_millis(700) on_save=Callback::new(move |entered| set_name(unit, entered)) />
             {(unit.kind() == UnitKind::Circuit).then(|| view! {
-                <label>{move || t("circuit.use")}<select name="circuit-role" prop:value=move || match preference(unit).role { CircuitRole::Auto => "auto", CircuitRole::Building => "building", CircuitRole::Pool => "pool" }
-                    on:change=move |ev| {
-                        let role = match event_target_value(&ev).as_str() {
+                <ui_kit::editors::LabeledChoice name="circuit-role" label=Signal::derive(|| t("circuit.use")) options=roles
+                    value=Signal::derive(move || match preference(unit).role {
+                        CircuitRole::Auto => "auto", CircuitRole::Building => "building", CircuitRole::Pool => "pool",
+                    }.into())
+                    on_change=Callback::new(move |value: String| {
+                        let role = match value.as_str() {
                             "building" => CircuitRole::Building, "pool" => CircuitRole::Pool, _ => CircuitRole::Auto,
                         };
                         change(unit, |p| p.role = role);
-                    }>
-                    <option value="auto">{automatic_role}</option>
-                    <option value="building">{move || t("circuit.building")}</option>
-                    <option value="pool">{move || t("circuit.pool")}</option>
-                </select></label>
+                    }) />
                 <Show when=move || is_pool(unit)>
-                    <label>{move || t("circuit.pool_control")}<select name="pool-control"
-                        prop:value=move || match preference(unit).pool_control { PoolControl::Auto => "auto", PoolControl::External => "external", PoolControl::Internal => "internal" }
-                        on:change=move |ev| {
-                            let mode = match event_target_value(&ev).as_str() {
+                    <ui_kit::editors::LabeledChoice name="pool-control" label=Signal::derive(|| t("circuit.pool_control"))
+                        options=pool_controls() value=Signal::derive(move || match preference(unit).pool_control {
+                            PoolControl::Auto => "auto", PoolControl::External => "external", PoolControl::Internal => "internal",
+                        }.into())
+                        on_change=Callback::new(move |value: String| {
+                            let mode = match value.as_str() {
                                 "external" => PoolControl::External, "internal" => PoolControl::Internal, _ => PoolControl::Auto,
                             };
                             change(unit, |p| p.pool_control = mode);
-                        }>
-                        <option value="auto">{automatic_control}</option>
-                        <option value="external">{move || t("circuit.external")}</option>
-                        <option value="internal">{move || t("circuit.internal")}</option>
-                    </select></label>
+                        }) />
                 </Show>
             })}
-        </fieldset>
+        </ui_kit::preferences::PreferenceGroup>
     }
 }
 
@@ -228,24 +249,14 @@ pub fn CircuitPreferences() -> impl IntoView {
     move || {
         let (enabled, disabled) = devices.get();
         (!enabled.is_empty() || !disabled.is_empty()).then(|| view! {
-            <section class="circuit-preferences" aria-labelledby="circuit-preferences-title"
-                on:change=|ev| ev.stop_propagation() on:input=|ev| ev.stop_propagation()>
-                <header class="with-help">
+            <ui_kit::preferences::DevicePreferences heading_id="circuit-preferences-title"
+                heading=view! {
                     <crate::widgets::Help text_key="unit.name_hint".to_owned() name=title
-                        caption=Some(Callback::new(move |trigger| view! {
-                            <h2 id="circuit-preferences-title" aria-label=move || title.get()>
-                                {ui_kit::help::label_with_help(title, trigger)}
-                            </h2>
-                        }.into_any())) />
-                </header>
-                <div class="enabled-preferences">{enabled.into_iter().map(preferences_for).collect_view()}</div>
-                {(!disabled.is_empty()).then(|| view! {
-                    <details class="inactive-preferences">
-                        <summary>{t("system.disabled_units")}</summary>
-                        <div>{disabled.into_iter().map(preferences_for).collect_view()}</div>
-                    </details>
-                })}
-            </section>
+                        caption=Some(ui_kit::help::section_caption(title, "circuit-preferences-title")) />
+                }.into_any()
+                enabled=enabled.into_iter().map(preferences_for).collect_view().into_any()
+                disabled=(!disabled.is_empty()).then(|| disabled.into_iter().map(preferences_for).collect_view().into_any())
+                disabled_title=t("system.disabled_units") />
         })
     }
 }

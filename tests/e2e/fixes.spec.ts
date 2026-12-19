@@ -2,7 +2,7 @@ import { test, expect, type Locator, type Page, type Route, type WebSocket } fro
 import { readFileSync } from 'node:fs'
 import {
   accountMenu, base, browserView, card, cardMenu, closeAccountMenu, csrf, fake, loggedIn, logout, navigation, openPage, overviewReady, password, reset, resetView, waitForSettingsSave, settled,
-  openChartMenu, openChartTable, username, type Level, type Variant
+  openChartMenu, openChartTable, storeEnergySettings, username, type Level, type Variant
 } from './stack'
 import { helpBlocks, helpParts } from './help'
 
@@ -771,14 +771,22 @@ test('F20 F29 at «Einsteiger» the settings show equipment first and reveal all
   await systemLink.click()
   await allShown()
   // The energy settings address opens the group at this level.
-  await openPage(page, 'Energiekosten')
-  await expect(page.getByRole('heading', { level: 1, name: 'Energiekosten' })).toBeVisible()
-  const tariffSettings = page.locator('.energy-page a[href="/settings#energy"]')
-  await tariffSettings.click()
-  await expect(page).toHaveURL(/\/settings#energy$/)
-  await expect(page.getByRole('heading', { level: 2, name: 'Energiekosten' })).toBeFocused()
-  await expect(page.getByRole('heading', { level: 2, name: 'Energiekosten' })).toBeInViewport()
-  await expect(accountButton(page)).toHaveText('installer · Einsteiger')
+  const answer = await page.request.get(`${base('postgres')}/api/energy/settings`)
+  expect(answer.ok()).toBe(true)
+  const { settings } = await answer.json()
+  try {
+    await storeEnergySettings(page, { ...settings, periods: [] })
+    await openPage(page, 'Energiekosten')
+    await expect(page.getByRole('heading', { level: 1, name: 'Energiekosten' })).toBeVisible()
+    await page.getByRole('link', { name: 'Energieeinstellungen öffnen' }).click()
+    await expect(page).toHaveURL(/\/settings#energy$/)
+    const heading = page.getByRole('heading', { level: 2, name: 'Energiekosten' })
+    await expect(heading).toBeFocused()
+    await expect(heading).toBeInViewport()
+    await expect(accountButton(page)).toHaveText('installer · Einsteiger')
+  } finally {
+    await storeEnergySettings(page, settings)
+  }
 })
 
 // without a database the dialog is off: «Alle Einstellungen» shows its explanation instead of the groups

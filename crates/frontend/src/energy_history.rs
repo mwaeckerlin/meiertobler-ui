@@ -8,7 +8,8 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
-use wasm_bindgen::JsCast;
+use ui_kit::history::{EmptyHistory, HistoryPanel, HistoryTable, StateInterval};
+use ui_kit::period::DateField;
 
 const DETAIL: &str = "circuit-history";
 
@@ -82,7 +83,7 @@ struct Timeline {
 
 pub(super) fn history_link(label: String, unit: Unit, start: i64, end: i64) -> impl IntoView {
     let href = format!("{}?from={start}&to={end}#{DETAIL}", crate::format::unit_href(unit));
-    view! { <a href=href>{label}</a> }
+    view! { <ui_kit::pages::TextLink href=href label=label /> }
 }
 
 #[component]
@@ -117,25 +118,21 @@ fn PeriodHistory(unit: Unit, start: i64, end: i64, open: bool, rolling: bool) ->
         let first_day = day(start).min(today);
         let last_day = day(end - 1).min(today);
         view! {
-            <label>{t(if first { "energy.from" } else { "energy.to" })}
-                <input type="date" prop:value=zurich::format_date(if first { first_day } else { last_day })
-                    max=zurich::format_date(if first { last_day } else { today })
-                    min=(!first).then(|| zurich::format_date(first_day))
-                    on:change=move |ev| {
-                        let Some(selected) = zurich::parse_date(&event_target_value(&ev)) else { return };
-                        let now = ui_kit::format::now_seconds() as i64;
-                        if selected > day(now) { return; }
-                        let (start, end) = window.get_untracked();
-                        let (from, to) = if first {
-                            (zurich::midnight(selected), end)
-                        } else {
-                            (start, zurich::midnight(selected + 1).min(now + 1))
-                        };
-                        if from < to {
-                            navigate(&format!("{}?from={from}&to={to}#{DETAIL}", crate::format::unit_href(unit)), Default::default());
-                        }
-                    } />
-            </label>
+            <DateField label=Signal::derive(move || t(if first { "energy.from" } else { "energy.to" }))
+                day=Signal::stored(if first { first_day } else { last_day }) max=Some(if first { last_day } else { today })
+                min=(!first).then_some(first_day) on_change=Callback::new(move |selected| {
+                    let now = ui_kit::format::now_seconds() as i64;
+                    if selected > day(now) { return; }
+                    let (start, end) = window.get_untracked();
+                    let (from, to) = if first {
+                        (zurich::midnight(selected), end)
+                    } else {
+                        (start, zurich::midnight(selected + 1).min(now + 1))
+                    };
+                    if from < to {
+                        navigate(&format!("{}?from={from}&to={to}#{DETAIL}", crate::format::unit_href(unit)), Default::default());
+                    }
+                }) />
         }
     };
     let series = Series::new(unit, CIRCUIT_STATE).key();
@@ -188,18 +185,18 @@ fn PeriodHistory(unit: Unit, start: i64, end: i64, open: bool, rolling: bool) ->
         if opened.get() && !loading.get() { load.run(window.get()); }
     });
     let body = move || {
-        if end <= start { return view! { <p>{t("energy.circuit_history_empty")}</p> }.into_any() }
+        if end <= start { return view! { <EmptyHistory text=t("energy.circuit_history_empty") /> }.into_any() }
         result.with(|answer| match answer {
-            None => view! { <p role="status">{t("value.loading")}</p> }.into_any(),
+            None => view! { <ui_kit::pages::Notice kind=ui_kit::pages::NoticeKind::Status text=t("value.loading") /> }.into_any(),
             Some(Err(error)) => view! {
                 <ErrorBox failure=error.clone() />
-                <button type="button" on:click=move |_| { requested.set(None); load.run(window.get_untracked()); }>{t("ui.view.retry")}</button>
+                <ui_kit::pages::RetryButton label=t("ui.view.retry") on_retry=Callback::new(move |()| { requested.set(None); load.run(window.get_untracked()); }) />
             }.into_any(),
             Some(Ok(timeline)) => {
                 let (start, end) = timeline.window;
                 let states = &timeline.entries;
                 if states.iter().all(|(_, state)| *state == Observation::Gap) {
-                    return view! { <p data-history-series=series.clone()>{t("energy.circuit_history_empty")}</p> }.into_any();
+                    return view! { <EmptyHistory series=series.clone() text=t("energy.circuit_history_empty") /> }.into_any();
                 }
                 let gap = timeline.incomplete && !states.iter().any(|(_, state)| *state == Observation::Gap);
                 let rows = states.iter().enumerate().map(|(index, &(at, state))| {
@@ -210,27 +207,23 @@ fn PeriodHistory(unit: Unit, start: i64, end: i64, open: bool, rolling: bool) ->
                         Observation::Unknown => (None, t("energy.circuit_history_unknown")),
                         Observation::Gap => (None, t("energy.circuit_history_gap")),
                     };
-                    view! { <tr data-at=at data-until=until data-state-code=code><td>{local_time(at)}</td><td>{local_time(until)}</td><td>{label}</td></tr> }
-                }).collect_view();
+                    StateInterval { start: at, end: until, code, from: local_time(at), to: local_time(until), label }
+                }).collect();
                 view! {
-                    <table data-history-series=series.clone()>
-                        <caption>{tf("energy.circuit_history_range", &[("from", local_time(start)), ("to", local_time(end))])}</caption>
-                        <thead><tr><th scope="col">{t("energy.from")}</th><th scope="col">{t("energy.to")}</th><th scope="col">{t("table.state")}</th></tr></thead>
-                        <tbody>{rows}</tbody>
-                    </table>
-                    {gap.then(|| view! { <small>{t("energy.circuit_history_gap")}</small> })}
+                    <HistoryTable series=series.clone()
+                        caption=tf("energy.circuit_history_range", &[("from", local_time(start)), ("to", local_time(end))])
+                        columns=[t("energy.from"),t("energy.to"),t("table.state")] rows=rows
+                        gap_note=gap.then(|| t("energy.circuit_history_gap")) />
                 }.into_any()
             }
         })
     };
     view! {
-        <details class="energy-circuit-history" open=open on:toggle=move |ev: web_sys::Event| {
-            if let Some(details) = ev.target().and_then(|el| el.dyn_into::<web_sys::HtmlDetailsElement>().ok()) { opened.set(details.open()); }
-        }>
-            <summary id=DETAIL>{t("energy.circuit_history")}</summary>
-            <div class="history-dates">{date_field(true)}{date_field(false)}</div>
+        <HistoryPanel id=DETAIL title=Signal::derive(|| t("energy.circuit_history")) open=open
+            on_toggle=Callback::new(move |value| opened.set(value))
+            dates=view! { {date_field(true)}{date_field(false)} }.into_any()>
             {body}
-        </details>
+        </HistoryPanel>
     }
 }
 

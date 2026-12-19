@@ -1,6 +1,6 @@
 import { test, expect, type Locator, type Page, type TestInfo } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { base, csrf, detachedHelp, fake, loggedIn, openChartMenu, openChartTable, openPage, postgresSql, reset, resetView, settingField, username } from './stack'
+import { base, csrf, detachedHelp, fake, loggedIn, openChartMenu, openChartTable, openPage, postgresSql, reset, resetView, settingField, storeEnergySettings as store, username } from './stack'
 import { helpParts } from './help'
 // @ts-expect-error the stack module is plain JavaScript
 import { compose, stackState, waitFor } from '../stack.mjs'
@@ -47,7 +47,7 @@ async function energyPage (page: Page): Promise<void> {
   await expect(page.getByRole('heading', { level: 1, name: 'Energiekosten' })).toBeVisible()
 }
 
-const tariffLink = (page: Page) => page.locator('section.energy-page a[href$="/settings#energy"]')
+const tariffLink = (page: Page) => page.locator('section.report-page a[href$="/settings#energy"]')
 const tariffDetails = (page: Page) => page.locator('details[data-energy="tariff_details"]')
 
 /** Open the energy settings group. */
@@ -58,7 +58,7 @@ async function settingsGroup (page: Page): Promise<void> {
 }
 
 /** The fields of the tariffs and the assignment; the settings page saves them with its other settings. */
-const editor = (page: Page) => page.locator('#energy .energy-settings')
+const editor = (page: Page) => page.locator('#energy .settings-stack')
 
 /** One flat tariff of 30 Rp./kWh from 2026 on, VAT included, and no pool circuit. */
 const tariff = (from = '07:00') => ({
@@ -83,15 +83,6 @@ function tariffWithHeaterRatings (): ReturnType<typeof tariff> {
   settings.assignment.heater_buffer_kw = 3
   settings.assignment.heater_hot_water_kw = 3
   return settings
-}
-
-/** Stores the energy settings through the service, as the form would. */
-async function store (page: Page, settings: ReturnType<typeof tariff>): Promise<void> {
-  const answer = await page.request.post(`${base('postgres')}/api/energy/settings`, {
-    headers: { 'x-csrf-token': await csrf(page, base('postgres')) },
-    data: settings
-  })
-  expect(answer.status()).toBe(200)
 }
 
 /**
@@ -150,8 +141,8 @@ test('F23 F24 F33 the tariff settings take a city tariff, keep the fees, refuse 
   await settingsGroup(page)
   // a new period, with a fixed fee entered by hand; the periods of earlier cases and of the other browser stay where they are
   await page.getByRole('button', { name: 'Tarifperiode hinzufügen' }).click()
-  await page.locator(`fieldset.energy-period[data-period="${proposed}"] [data-field$="/valid_from"] input`).fill(start)
-  const period = page.locator(`fieldset.energy-period[data-period="${start}"]`)
+  await page.locator(`fieldset.schedule-panel[data-period="${proposed}"] [data-field$="/valid_from"] input`).fill(start)
+  const period = page.locator(`fieldset.schedule-panel[data-period="${start}"]`)
   await period.getByRole('button', { name: 'Grundgebühr hinzufügen' }).click()
   await period.locator(`[data-field="period/${start}/fee/1/name"] input`).fill('Grundpreis')
   await period.locator(`[data-field="period/${start}/fee/1/amount"] input`).fill('2.7')
@@ -257,7 +248,7 @@ test('F23 F33 a save of the energy costs refuses every invalid value at once and
   // a known stored state: one period from 2026 on, 30 Rp./kWh, VAT 8.1%, a fee of 10 CHF
   await store(page, tariff())
   await page.goto(`${base('postgres')}/settings#energy`)
-  const period = page.locator('fieldset.energy-period[data-period="2026-01-01"]')
+  const period = page.locator('fieldset.schedule-panel[data-period="2026-01-01"]')
   const input = (field: string) => period.locator(`[data-field="period/2026-01-01/${field}"] input`)
   const stored = async (): Promise<{ periods: Array<{ vat_percent: number, components: Array<{ price: number }>, fees: Array<{ amount: number }> }> }> =>
     (await (await page.request.get(`${base('postgres')}/api/energy/settings`)).json()).settings
@@ -274,8 +265,8 @@ test('F23 F33 a save of the energy costs refuses every invalid value at once and
   await input('fee/1/amount').fill('12')
   // and adds the period of the next year
   await page.getByRole('button', { name: 'Tarifperiode hinzufügen' }).click()
-  await page.locator(`fieldset.energy-period[data-period="${today()}"] [data-field$="/valid_from"] input`).fill('2027-01-01')
-  const next = page.locator('fieldset.energy-period[data-period="2027-01-01"]')
+  await page.locator(`fieldset.schedule-panel[data-period="${today()}"] [data-field$="/valid_from"] input`).fill('2027-01-01')
+  const next = page.locator('fieldset.schedule-panel[data-period="2027-01-01"]')
   await next.locator('[data-field="period/2027-01-01/component/1/name"] input').fill('Energie')
   const other = tariff()
   other.periods[0].vat_percent = 7.7
@@ -378,7 +369,7 @@ test('F23 F33 a text that is no number stays in its own field when a line before
     (await (await page.request.get(`${base('postgres')}/api/energy/settings`)).json()).settings
   // «abc» in the price of the second line, then the first line removed: the text moves with its line
   await page.locator('[data-field="period/2026-01-01/component/2/price"] input').fill('abc')
-  await page.locator('fieldset.energy-period[data-period="2026-01-01"] [data-component="1"]').getByRole('button', { name: 'Preisbestandteil entfernen' }).click()
+  await page.locator('fieldset.schedule-panel[data-period="2026-01-01"] [data-component="1"]').getByRole('button', { name: 'Preisbestandteil entfernen' }).click()
   await expect(page.locator('[data-field="period/2026-01-01/component/1/name"] input')).toHaveValue('Netz')
   await expect(page.locator('[data-field="period/2026-01-01/component/1/price"] input')).toHaveValue('abc')
   // the period re-dated: the text stays in its field
@@ -401,7 +392,7 @@ test('F23 F33 a list both changed shows what each side holds, and the chosen sid
   await loggedIn(page, 'postgres')
   await store(page, twoLines())
   await page.goto(`${base('postgres')}/settings#energy`)
-  const period = page.locator('fieldset.energy-period[data-period="2026-01-01"]')
+  const period = page.locator('fieldset.schedule-panel[data-period="2026-01-01"]')
   const input = (field: string) => period.locator(`[data-field="period/2026-01-01/${field}"] input`)
   const stored = async (): Promise<{ periods: Array<{ components: Array<{ name: string, price: number }> }> }> =>
     (await (await page.request.get(`${base('postgres')}/api/energy/settings`)).json()).settings
@@ -488,8 +479,8 @@ test('F23 F24 F33 a city tariff changed by hand is stored as changed and recorde
   await energyPage(page)
   await settingsGroup(page)
   await page.getByRole('button', { name: 'Tarifperiode hinzufügen' }).click()
-  await page.locator(`fieldset.energy-period[data-period="${today()}"] [data-field$="/valid_from"] input`).fill(start)
-  const period = page.locator(`fieldset.energy-period[data-period="${start}"]`)
+  await page.locator(`fieldset.schedule-panel[data-period="${today()}"] [data-field$="/valid_from"] input`).fill(start)
+  const period = page.locator(`fieldset.schedule-panel[data-period="${start}"]`)
   await period.getByRole('button', { name: 'Grundgebühr hinzufügen' }).click()
   await period.locator(`[data-field="period/${start}/fee/1/name"] input`).fill('Grundpreis')
   await period.locator(`[data-field="period/${start}/fee/1/amount"] input`).fill('2.7')
@@ -506,7 +497,7 @@ test('F23 F24 F33 a city tariff changed by hand is stored as changed and recorde
 
   // the stored tariff, the way it was entered and its city tariff are what the form shows after a reload
   await page.reload()
-  await expect(page.locator(`fieldset.energy-period[data-period="${start}"]`)).toBeVisible()
+  await expect(page.locator(`fieldset.schedule-panel[data-period="${start}"]`)).toBeVisible()
   await expect(period.locator(`[data-field="period/${start}/template/city"] select`)).toHaveValue('Winterthur')
   await expect(period.locator(`[data-field="period/${start}/template/tariff"] select option:checked`)).toHaveText('KlimaBronze, Doppeltarif')
   await expect(price).toHaveValue('14.3')
@@ -542,18 +533,18 @@ test('F23 F24 the energy view shows energy and costs per consumer, and a period 
   }).toPass({ timeout: 90_000 })
   await expect(circuit.locator('th')).toHaveText('50 FBH Haus')
   expect(numeric(await row(page, 'total').locator('[data-field="chf"]').getAttribute('data-value'), 'total electricity cost')).toBeGreaterThan(0)
-  await expect(page.locator('section.energy-page figure[data-chart]')).toHaveCount(2)
-  await expect(page.locator('section.energy-page figure[data-empty="true"]')).toHaveCount(0)
+  await expect(page.locator('section.report-page figure[data-chart]')).toHaveCount(2)
+  await expect(page.locator('section.report-page figure[data-empty="true"]')).toHaveCount(0)
   await expect(page.locator('table.energy-costs tbody tr').first()).toHaveAttribute('data-consumer', /circuit_1_[123]|hot_water/)
   await expect(page.getByRole('link', { name: 'Energieeinstellungen öffnen' })).toHaveCount(0)
-  await expect(page.locator('.energy-page .page-head')).not.toContainText('Stromkosten von Wärmepumpe und elektrischen Heizeinsätzen')
-  await expect(page.locator('.energy-page .page-head button.help')).toHaveCount(0)
-  await expect(page.locator('.energy-coverage, .energy-projection, .energy-method, .energy-circuit-history')).toHaveCount(0)
+  await expect(page.locator('.report-page .page-head')).not.toContainText('Stromkosten von Wärmepumpe und elektrischen Heizeinsätzen')
+  await expect(page.locator('.report-page .page-head button.help')).toHaveCount(0)
+  await expect(page.locator('.energy-coverage, .energy-projection, .energy-method, .report-detail')).toHaveCount(0)
 
   // a day is shown per hour
   await page.getByRole('button', { name: '24 Stunden', exact: true }).click()
-  await expect(page.locator('section.energy-page figure[data-chart] g.bar').first()).toBeAttached()
-  await expect(page.locator('section.energy-page figure[data-chart] text.tick').filter({ hasText: /^\d\d:00$/ }).first()).toBeAttached()
+  await expect(page.locator('section.report-page figure[data-chart] g.bar').first()).toBeAttached()
+  await expect(page.locator('section.report-page figure[data-chart] text.tick').filter({ hasText: /^\d\d:00$/ }).first()).toBeAttached()
 
   await page.getByRole('button', { name: '30 Tage', exact: true }).click()
   const endDate = page.locator('.period-control .period-date')
@@ -569,7 +560,7 @@ test('F23 F24 the energy view shows energy and costs per consumer, and a period 
   await reportOf(page, 'from=2025-01-01&to=2025-01-31', () => page.getByLabel('Bis', { exact: true }).fill('2025-01-31'))
   const resetDate = page.locator('.period-control .period-date')
   await expect(resetDate).toHaveText('31.01.2025')
-  await expect(page.locator('section.energy-page .grid > .chart-frame:last-child figure rect[data-value]:not([data-projected])')).toHaveCount(0)
+  await expect(page.locator('section.report-page .grid > .chart-frame:last-child figure rect[data-value]:not([data-projected])')).toHaveCount(0)
   // A future year draws dashed forecast bars.
   await page.getByRole('button', { name: '1 Jahr', exact: true }).click()
   const future = page.waitForResponse((r) => r.url().includes('/api/energy/report?') && r.url().includes('from=2099-') && r.ok())
@@ -578,8 +569,8 @@ test('F23 F24 the energy view shows energy and costs per consumer, and a period 
   await future
   expect(await amount(page, 'total', 'kwh_projected')).toBeGreaterThan(0)
   expect(await amount(page, 'total', 'kwh')).toBe(0)
-  await expect(page.locator('section.energy-page .grid > .chart-frame:last-child figure rect[data-projected]').first()).toBeAttached()
-  await expect(page.locator('section.energy-page .grid > .chart-frame:last-child figure rect[data-value]:not([data-projected])')).toHaveCount(0)
+  await expect(page.locator('section.report-page .grid > .chart-frame:last-child figure rect[data-projected]').first()).toBeAttached()
+  await expect(page.locator('section.report-page .grid > .chart-frame:last-child figure rect[data-value]:not([data-projected])')).toHaveCount(0)
 })
 
 test('F23 a credit stands below zero in the cost chart, and every part stays inside the drawing', async ({ page }) => {
@@ -598,7 +589,7 @@ test('F23 a credit stands below zero in the cost chart, and every part stays ins
     await page.goto(`${base('postgres')}/energy`)
     await expect(page.getByRole('heading', { level: 1, name: 'Energiekosten' })).toBeVisible()
     await page.getByRole('button', { name: '24 Stunden', exact: true }).click()
-    const cost = page.locator('section.energy-page figure[data-chart]').first()
+    const cost = page.locator('section.report-page figure[data-chart]').first()
     // the recorder of the test stack samples the heat pump all the time, so today has energy
     await expect(cost.locator('rect[data-value^="-"]').first()).toBeAttached({ timeout: 90_000 })
     const top = numeric(await cost.locator('rect.plot-ground').getAttribute('y'), 'the top of the plot', 'y')
@@ -637,12 +628,12 @@ test('F23 an option line keeps its option after a rename: off removes it, on add
   await energyPage(page)
   await settingsGroup(page)
   await page.getByRole('button', { name: 'Tarifperiode hinzufügen' }).click()
-  await page.locator(`fieldset.energy-period[data-period="${proposed}"] [data-field$="/valid_from"] input`).fill(start)
-  const period = page.locator(`fieldset.energy-period[data-period="${start}"]`)
+  await page.locator(`fieldset.schedule-panel[data-period="${proposed}"] [data-field$="/valid_from"] input`).fill(start)
+  const period = page.locator(`fieldset.schedule-panel[data-period="${start}"]`)
   await period.locator(`[data-field="period/${start}/template/city"] select`).selectOption('Zürich')
   await period.locator(`[data-field="period/${start}/template/tariff"] select`).selectOption({ index: 1 })
   const rows = period.locator('[data-component]')
-  const option = period.locator('fieldset.energy-options input[type="checkbox"]').first()
+  const option = period.locator('fieldset.option-group input[type="checkbox"]').first()
   await expect(rows.first()).toBeVisible()
   const without = await rows.count()
   const lastName = () => rows.last().locator('[data-field$="/name"] input')
@@ -708,7 +699,7 @@ test('F23 costs without a price the AIL dynamic tariff leaves for the user are m
 
   // the settings name both prices, explain the tariff in its three paragraphs, and add a line for each
   await settingsGroup(page)
-  const settings = page.locator('fieldset.energy-period[data-period="2026-01-01"]')
+  const settings = page.locator('fieldset.schedule-panel[data-period="2026-01-01"]')
   const note = settings.locator('[data-energy="dynamic"]')
   await expect(note.locator(':scope > p')).toHaveCount(3)
   await expect(note.locator(':scope > p').first()).toContainText('Bei diesem AIL-Tarif')
@@ -789,7 +780,7 @@ test('F23 an unresolved VAT choice explains the charge in the tariff details', a
     await expect(tariffLink(page)).toHaveCount(0)
     const labels: Record<string, string> = JSON.parse(readFileSync('crates/i18n/de.json', 'utf8'))
     await settingsGroup(page)
-    const period = page.locator('#energy fieldset.energy-period[data-period="2026-01-01"]')
+    const period = page.locator('#energy fieldset.schedule-panel[data-period="2026-01-01"]')
     await expect(period.locator('[data-field$="/vat_included"] input')).not.toBeChecked()
     for (const suffix of ['/days', '/price', '/interval']) {
       const field = period.locator(`[data-field$="${suffix}"]`)
@@ -924,7 +915,7 @@ test('F24 electricity and costs follow the named circuits in exclusive and simul
   await store(page, tariff())
   await energyPage(page)
   const german: Record<string, string> = JSON.parse(readFileSync('crates/i18n/de.json', 'utf8'))
-  const charts = page.locator('section.energy-page figure[data-chart]')
+  const charts = page.locator('section.report-page figure[data-chart]')
   const names = { circuit_1_1: '50: Pool Anforderung extern', circuit_1_2: '60: Heizen/Kühlen' }
   const pool = page.getByRole('group', { name: names.circuit_1_1, exact: true })
   await expect(pool.getByRole('spinbutton', { name: /Schwimmbad Temperatur Sollwert/ })).toBeEditable()
@@ -1025,7 +1016,7 @@ test('F24 electricity and costs follow the named circuits in exclusive and simul
   }
   const after = await column(page, 'kwh')
   expect(after.parts.reduce((a, b) => a + b, 0)).toBeCloseTo(after.total, 4)
-  await expect(page.locator('.energy-circuit-history')).toHaveCount(0)
+  await expect(page.locator('.report-detail')).toHaveCount(0)
   const link = row(page, 'circuit_1_1').getByRole('link')
   const destination = new URL((await link.getAttribute('href'))!, page.url())
   const series = '1/1/5003'
@@ -1038,7 +1029,7 @@ test('F24 electricity and costs follow the named circuits in exclusive and simul
   const response = page.waitForResponse(r => matchesHistory(new URL(r.url())) && r.ok())
   await link.click()
   await expect(page).toHaveURL(destination.href)
-  await expect(page.locator('.unit[data-unit="1/1"] details.energy-circuit-history')).toHaveAttribute('open')
+  await expect(page.locator('.unit[data-unit="1/1"] details.report-detail')).toHaveAttribute('open')
   const historyReply = await response
   const interval = new URL(historyReply.url()).searchParams
   expect(interval.get('series')).toBe(series)
@@ -1071,7 +1062,7 @@ test('F24 electricity and costs follow the named circuits in exclusive and simul
     state: tr.getAttribute('data-state-code') ?? tr.lastElementChild?.textContent
   })))
   expect(rendered).toEqual(expected.map((state, index) => ({ ...state, until: expected[index + 1]?.time ?? Number(interval.get('to')) })))
-  if (histories.some(history => history.incomplete.includes(series))) await expect(page.locator('.energy-circuit-history').getByText(german['energy.circuit_history_gap']).first()).toBeVisible()
+  if (histories.some(history => history.incomplete.includes(series))) await expect(page.locator('.report-detail').getByText(german['energy.circuit_history_gap']).first()).toBeVisible()
 })
 
 test('F24 the circuit history continues past the server point limit without losing transitions', async ({ page }) => {
@@ -1129,7 +1120,7 @@ test('F24 the circuit history continues past the server point limit without losi
     await expect(table).toBeVisible()
     expect((await shown()).filter(({ t }) => t >= from)).toEqual(expected)
 
-    const date = page.locator('.energy-circuit-history .history-dates input').nth(1)
+    const date = page.locator('.report-detail .history-dates input').nth(1)
     const today = zurichDay(0)
     await expect(date).toHaveAttribute('max', today)
     await Promise.all([
@@ -1214,7 +1205,7 @@ test('F24 heat pump electricity with uncertain use remains in the total and neve
     expect(checked.parts.reduce((s, v) => s + v, 0)).toBeCloseTo(value, 8)
     expect(checked.total).toBeCloseTo(value, 8)
   }
-  const charts = page.locator('.energy-page figure[data-chart]')
+  const charts = page.locator('.report-page figure[data-chart]')
   await expect(charts).toHaveCount(2)
   for (const [index, sum] of [1.23, 6.65].entries()) {
     const chart = charts.nth(index)
@@ -1320,7 +1311,7 @@ test('F24 energy costs show one summary and omit weather, calibration and tariff
   await loggedIn(page, 'postgres')
   await energyPage(page)
   await expect(page.locator('table.energy-costs')).toBeVisible()
-  await expect(page.locator('.energy-breakdown, table.energy-source-amounts, [data-energy="weather_inputs"], [data-energy="calibration_inputs"], [data-energy="tariff_details"]')).toHaveCount(0)
+  await expect(page.locator('.report-breakdown, table.energy-source-amounts, [data-energy="weather_inputs"], [data-energy="calibration_inputs"], [data-energy="tariff_details"]')).toHaveCount(0)
 })
 
 test('F24 invalid simulation fields block sending the last valid room setpoint', async ({ page }) => {
@@ -1362,12 +1353,12 @@ test('F24 invalid simulation fields block sending the last valid room setpoint',
       await route.fulfill({ response, json: data })
     })
     await energyPage(page)
-    const circuit = page.locator('fieldset.energy-simulation[data-consumer="circuit_1_2"]')
+    const circuit = page.locator('fieldset.inline-form[data-consumer="circuit_1_2"]')
     const target = circuit.getByRole('spinbutton', { name: /Raumtemperatur SOLL Heizen/i })
     const limit = circuit.getByRole('spinbutton', { name: /Heizgrenze/ })
     const total = page.locator('table.energy-costs tfoot [data-field="kwh"]')
     const send = circuit.getByRole('button', { name: 'Senden' })
-    const pool = page.locator('fieldset.energy-simulation[data-consumer="circuit_1_1"]')
+    const pool = page.locator('fieldset.inline-form[data-consumer="circuit_1_1"]')
     const poolTarget = pool.getByRole('spinbutton')
     const poolSend = pool.getByRole('button', { name: 'Senden' })
     await expect(poolTarget).toHaveValue('28')
@@ -1570,7 +1561,7 @@ test('F24 an external pool and a house keep separate cost adjustments until each
   })
   try {
     await energyPage(page)
-    const circuits = page.locator('fieldset.energy-simulation')
+    const circuits = page.locator('fieldset.inline-form')
     const first = circuits.nth(0)
     const second = circuits.nth(1)
     await expect(second).toBeVisible()
@@ -1916,7 +1907,7 @@ test('F24 archived heat is shared between its eligible circuits and individually
     await energyPage(page)
     await page.getByRole('button', { name: '24 Stunden', exact: true }).click()
     const chooseDay = async (date: string) => {
-      await page.locator('.energy-page .period-date').click()
+      await page.locator('.report-page .period-date').click()
       const input = page.locator('.period-picker input[type="date"]')
       await input.fill(date)
       await input.press('Escape')
@@ -2022,7 +2013,7 @@ test('F24 circuit allocations, fixed fees and totals follow the recorded consume
     if (report.total.fees_unallocated_chf !== 0 || report.total.projected_fees_unallocated_chf !== 0) money.push(labels['energy.fees_unallocated'])
     const energy = consumerRows.filter(r => !r.unknown).map(r => r.name)
     energy.push(...consumerRows.filter(r => r.unknown && r.projectedKwh !== 0).map(r => r.name))
-    const charts = page.locator('section.energy-page figure[data-chart]')
+    const charts = page.locator('section.report-page figure[data-chart]')
     for (const [chart, expected, field] of [[charts.nth(0), money, 'chf'], [charts.nth(1), energy, 'kwh']] as const) {
       const projectedField = `projected_${field}` as const
       const totalsOnly = needsInstallationTotal(report, field)
@@ -2209,7 +2200,7 @@ test('F24 both 24-hour charts fill recorded gaps from matching Swiss hours and l
     }
 
     await expect(page.locator('table.energy-costs')).toHaveAttribute('data-range', report.from + ' ' + report.to)
-    const charts = page.locator('section.energy-page figure[data-chart]')
+    const charts = page.locator('section.report-page figure[data-chart]')
     await expect(charts).toHaveCount(2)
     for (const [index, field, zeroText] of [[0, 'chf', /\b0[.,]00\s*CHF$/], [1, 'kwh', /\b0[.,]0\s*kWh$/]] as const) {
       const chart = charts.nth(index)
@@ -2255,7 +2246,7 @@ test('F26 keyboard navigation keeps distinct 24-hour windows on the 25-hour Swis
   await page.clock.setFixedTime(live)
   await loggedIn(page, 'postgres')
   await energyPage(page)
-  const controls = page.locator('.energy-page .period-control')
+  const controls = page.locator('.report-page .period-control')
   const day = controls.getByRole('button', { name: '24 Stunden', exact: true })
   const earlier = controls.getByRole('button', { name: 'Früher' })
   const later = controls.getByRole('button', { name: 'Später' })
@@ -2293,7 +2284,7 @@ test('F26 the day shows exactly the 24 hours up to now across midnight; «Frühe
   const later = page.getByRole('button', { name: 'Später', exact: true })
   const earlier = page.getByRole('button', { name: 'Früher', exact: true })
   const date = page.locator('.period-picker input[type="date"]')
-  const endDate = page.locator('.energy-page .page-head .period-control .period-date')
+  const endDate = page.locator('.report-page .page-head .period-control .period-date')
 
   // «Tag» with today: exactly the 24 hours that end now, per clock hour, the first and the last one partial
   const now = await reportOf(page, `until=${until}`, () => page.getByRole('button', { name: '24 Stunden', exact: true }).click())
@@ -2313,7 +2304,7 @@ test('F26 the day shows exactly the 24 hours up to now across midnight; «Frühe
   expect(labels[labels.length - 1].slice(0, 10)).toBe(zurichDay(0, rows[rows.length - 1].start * 1000))
   expect(labels.every((l) => /^\d{4}-\d\d-\d\d \d\d:00$/.test(l))).toBe(true)
   // the axis names the real clock hours
-  const ticks = page.locator('section.energy-page figure[data-chart]').first().locator('text.tick').filter({ hasText: /^\d\d:00$/ })
+  const ticks = page.locator('section.report-page figure[data-chart]').first().locator('text.tick').filter({ hasText: /^\d\d:00$/ })
   await expect(ticks.first()).toBeAttached()
   await expect(endDate).toHaveText(localDate.split('-').reverse().join('.'))
 
@@ -2446,7 +2437,7 @@ test('F23 a tariff period just added keeps the proposed date until a 2026 templa
   await energyPage(page)
   await settingsGroup(page)
   // the tariff periods only: the fees and the assignment are fieldsets of the same class without `data-period`
-  const period = page.locator('#energy fieldset.energy-period[data-period]')
+  const period = page.locator('#energy fieldset.schedule-panel[data-period]')
   const dateField = period.locator('[data-field$="/valid_from"] input')
   const choose = async (): Promise<void> => {
     await period.locator('[data-field$="/template/city"] select').selectOption('Winterthur')
@@ -2558,7 +2549,7 @@ test('F24 projected energy is marked in the table and in both charts, and the to
     expect(await amount(page, 'hot_water', 'kwh_projected')).toBeGreaterThan(0)
     expect(await amount(page, 'hot_water', 'chf_projected')).toBeGreaterThan(0)
     await expect(page.locator('table.energy-source-amounts')).toHaveCount(0)
-    const charts = page.locator('section.energy-page figure[data-chart]')
+    const charts = page.locator('section.report-page figure[data-chart]')
     await expect(charts).toHaveCount(2)
     // A second pump may run during this observation. Check the chart against the report for the same range.
     const tableRows = report.consumers.filter(code => code !== 'other' && report.total.consumers[code]).map(code => ({

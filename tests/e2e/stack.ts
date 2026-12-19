@@ -317,6 +317,16 @@ export async function resetView (page: Page, variant: Variant): Promise<void> {
   expect(answer.status(), 'the view is put back').toBe(200)
 }
 
+/** Stores the energy settings through the service, as the form would. */
+export async function storeEnergySettings (page: Page, settings: unknown): Promise<void> {
+  const root = base('postgres')
+  const answer = await page.request.post(`${root}/api/energy/settings`, {
+    headers: { 'x-csrf-token': await csrf(page, root) },
+    data: settings
+  })
+  expect(answer.status()).toBe(200)
+}
+
 /** Saves the standard dashboard with the report-dependent Energy card hidden. */
 export async function saveDashboardWithoutCost (page: Page): Promise<void> {
   const root = base('postgres')

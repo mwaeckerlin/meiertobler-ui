@@ -547,7 +547,7 @@ The crate provides one implementation of reusable interface components. meiertob
 - The application names the key under which the browser keeps the language choice, so two applications on one host keep their own choice. The application decides where the view of a user is stored: on its server or in the browser.
 - The application names its abbreviations and holds the expansion of each in its dictionaries; every text the kit shows writes them out on hover in the current language (F11).
 - The kit carries the version of meiertobler-ui. A change of the kit reaches an application with its next update of the dependency.
-- [crates/ui-kit/README.md](crates/ui-kit/README.md) describes the interface of the crate.
+- The [`mrw-ui` README](https://github.com/mwaeckerlin/lib-rust/tree/v0.1.9/crates/mrw-ui) describes the interface of the crate.
 
 ## F32 Layout fills the window
 

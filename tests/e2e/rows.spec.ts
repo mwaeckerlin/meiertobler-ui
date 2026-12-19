@@ -225,10 +225,10 @@ for (const width of [1280, 390]) {
     const form = page.locator('form.settings-form')
     await expect(form.getByRole('button', { name: 'Speichern', exact: true })).toHaveCount(0)
     await expect(form.getByRole('button', { name: 'Abbrechen', exact: true })).toHaveCount(0)
-    for (const group of await page.locator('.circuit-preferences fieldset, .operating-group, #energy fieldset').all()) {
+    for (const group of await page.locator('.source-preferences fieldset, .operating-group, #energy fieldset').all()) {
       await expect(group).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
     }
-    const panels = await formColumns(page, '.operating-fields, #energy .energy-group, #energy fieldset[data-section]')
+    const panels = await formColumns(page, '.operating-fields, #energy .form-panel, #energy fieldset[data-section]')
     expect(panels.length, 'the operating groups and the panels of the energy costs').toBeGreaterThanOrEqual(3)
     const fees = (await page.locator('#energy fieldset[data-section="fees"]').boundingBox())!
     const assignment = (await page.locator('#energy fieldset[data-section="assignment"]').boundingBox())!

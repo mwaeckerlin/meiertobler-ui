@@ -1983,7 +1983,7 @@ test('F30 «Datenreihen» lists every series with its name and last value; a swi
 /** The pages of the geometry check, each with the state that says it is drawn, and its main section. */
 const WIDE_PAGES: Array<{ path: string, section: string, ready: (page: Page) => Promise<void> }> = [
   { path: '/', section: 'section.overview', ready: async (page) => { await boardDrawn(page, STANDARD.length) } },
-  { path: '/energy', section: 'section.energy-page', ready: async (page) => { await expect(page.locator('.energy-page h1')).toHaveText('Energiekosten', { timeout: 60_000 }) } },
+  { path: '/energy', section: 'section.report-page', ready: async (page) => { await expect(page.locator('.report-page h1')).toHaveText('Energiekosten', { timeout: 60_000 }) } },
   { path: '/settings', section: 'section.operating-page', ready: async (page) => { await expect(page.locator('.operating-field[data-setting]').first()).toBeVisible() } },
   { path: '/system', section: 'section.system', ready: async (page) => { await expect(page.locator('[data-field="serialNumber"]')).toBeVisible() } },
   { path: '/unit/1/1', section: 'section.unit', ready: settled }

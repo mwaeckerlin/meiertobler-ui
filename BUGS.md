@@ -449,3 +449,9 @@ Before the F19 release, the "Ältere" button displayed program text. A compariso
 The expression now uses braces.
 
 Regression: `tests/e2e/changes.spec.ts`: F19 a write through the interface appears in the changes with its user.
+
+## Fixed in 1.0.57
+
+### Recorder compilation
+
+The shared recorder migration omitted the codecs for existing SmartGuard readings and change-log authors. The application retains those codecs and their stored format. The server build and recorder and export tests cover the retained paths.

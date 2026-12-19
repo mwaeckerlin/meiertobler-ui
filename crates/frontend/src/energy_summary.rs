@@ -5,8 +5,10 @@ use crate::energy_history::history_link;
 use crate::format::{number, with_unit};
 use crate::state::t;
 use catalogue::energy::{Consumer, ConsumerCost, Report, ReportRow};
+use leptos::attr::{any_attribute::IntoAnyAttribute, custom::custom_attribute};
 use leptos::prelude::*;
 use ui_kit::pie_chart::rounded_shares;
+use ui_kit::summary::{SummaryRow, SummaryTable, SummaryValue};
 use std::collections::{BTreeMap, BTreeSet};
 
 const FIELDS: [(&str, &str); 4] = [
@@ -72,15 +74,8 @@ fn cells(value: Period, shares: Period, partial: [bool; 2]) -> impl IntoView {
     FIELDS.into_iter().zip([value.kwh, shares.kwh, value.chf, shares.chf]).map(|((field, label), reading)| {
         let incomplete = reading.is_some() && if field.starts_with("kwh") { partial[0] } else { partial[1] };
         view! {
-            <td class="num" data-field=field data-label=t(label) data-value=reading.map(|v| v.to_string())
-                data-state=reading.is_none().then_some("missing") data-partial=incomplete.then_some("true")>
-                <span class="energy-amount">
-                    {match reading {
-                        None => "—".into_any(),
-                        Some(v) => quantity(v, field).into_any(),
-                    }}
-                </span>
-            </td>
+            <SummaryValue field=field label=t(label) value=reading.map(|number| (number, quantity(number, field)))
+                priority=match field { "chf" => Some("first"), "kwh" => Some("second"), _ => None } partial=incomplete />
         }
     }).collect_view()
 }
@@ -209,22 +204,24 @@ pub(super) fn summary(report: &Report) -> AnyView {
             None => name.into_any(),
         };
         view! {
-            <tr data-consumer=code>
-                <th scope="row">{label}</th>
+            <SummaryRow label=label attr:data-consumer=code>
                 {cells(part.amount, Period { kwh, chf }, part.partial)}
-            </tr>
+            </SummaryRow>
         }
     }).collect_view();
     let unrated = !report.heater_hours_without_power.is_empty();
+    let partial = total.partial || unrated;
+    let footer = view! {
+        <SummaryRow label=t("energy.total").into_any() attr:data-consumer="total">
+            {cells(whole, total_shares, [unrated, partial])}
+        </SummaryRow>
+    }.into_any();
+    let attributes = vec![
+        custom_attribute("data-energy", "table").into_any_attr(),
+        custom_attribute("data-range", format!("{} {}", report.from, report.to)).into_any_attr(),
+    ];
     view! {
-        <div class="scroll"><table class="energy-costs energy-grid" aria-labelledby="energy-title" data-energy="table" data-range=format!("{} {}",report.from,report.to)>
-            <thead><tr><th scope="col">{t("energy.consumer")}</th>{FIELDS.into_iter().map(|(_,label)| view!{
-                <th class="num" scope="col">{t(label)}</th>
-            }).collect_view()}</tr></thead>
-            <tbody>{rows}</tbody>
-            <tfoot><tr data-consumer="total"><th scope="row">{t("energy.total")}</th>
-                {cells(whole,total_shares,[unrated,total.partial || unrated])}
-            </tr></tfoot>
-        </table></div>
+        <SummaryTable leading_column=t("energy.consumer") headings=FIELDS.into_iter().map(|(_, label)| t(label)).collect()
+            labelled_by="energy-title" table_class="energy-costs" table_attributes=attributes rows=rows.into_any() footer=Some(footer) />
     }.into_any()
 }

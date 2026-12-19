@@ -1,11 +1,11 @@
 //! Changes to the heating system, newest first, and the last change of a datapoint.
 
 use crate::format::{date_time, datapoint_label, unit_name, value_text};
-use crate::state::{Change, ChangesAnswer, Failure, get, t, tf, url};
+use crate::state::{Change, ChangesAnswer, get, t, tf, url};
 use crate::widgets::ErrorBox;
 use catalogue::{Catalogue, Unit};
+use leptos::attr::{any_attribute::IntoAnyAttribute, custom::custom_attribute};
 use leptos::prelude::*;
-use leptos::task::spawn_local;
 use leptos_router::hooks::use_query_map;
 use serde_json::Value;
 use ui_kit::actions::{ActionLink, Symbol};
@@ -114,8 +114,6 @@ pub fn ChangesPage() -> impl IntoView {
         datapoint: RwSignal::new(String::new()),
         page: RwSignal::new(0i64),
     };
-    let answer = RwSignal::new(None::<Result<ChangesAnswer, Failure>>);
-    let generation = RwSignal::new(0u32);
 
     // A unit-page link preselects a datapoint. Old local addresses open the heating history.
     Effect::new(move |_| {
@@ -127,17 +125,9 @@ pub fn ChangesPage() -> impl IntoView {
         filters.unit.set(if device { unit } else { String::new() });
         filters.page.set(0);
     });
-    Effect::new(move |_| {
-        let text = filters.query();
-        let current = generation.get_untracked() + 1;
-        generation.set(current);
-        spawn_local(async move {
-            let result = get::<ChangesAnswer>(&format!("/api/changes?{text}")).await;
-            // an older request that answers late does not replace the newer one
-            if generation.get_untracked() == current {
-                let _ = answer.try_set(Some(result));
-            }
-        });
+    let answer = ui_kit::live::request_latest(move || {
+        let path = format!("/api/changes?{}", filters.query());
+        async move { get::<ChangesAnswer>(&path).await }
     });
 
     let filter_view = move |a: &ChangesAnswer| {
@@ -168,27 +158,23 @@ pub fn ChangesPage() -> impl IntoView {
         }));
         let first_page = move || filters.page.set(0);
         view! {
-            <div class="filters">
+            <ui_kit::pages::ChangeLogFilters>
                 {select("origin", "changes.filter_origin", filters.origin, origins, first_page)}
                 {select("unit", "changes.filter_unit", filters.unit, unit_options, move || {
                     filters.datapoint.set(String::new());
                     first_page();
                 })}
                 {select("datapoint", "changes.filter_datapoint", filters.datapoint, datapoint_options, first_page)}
-            </div>
+            </ui_kit::pages::ChangeLogFilters>
         }
     };
 
-    let body = move || match answer.get() {
-        None => view! { <p class="message info" role="status">{t("changes.loading")}</p> }.into_any(),
-        Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
-        Some(Ok(a)) if !a.active => {
-            let reason = a.reason.clone().unwrap_or_else(|| "no_database".into());
-            view! { <p class="message info" data-changes="inactive" data-reason=reason.clone()>{t(&format!("changes.{reason}"))}</p> }.into_any()
-        }
-        Some(Ok(a)) => {
-            let pages = ((a.total + a.page_size.max(1) - 1) / a.page_size.max(1)).max(1);
-            let current = a.page;
+    let body = ui_kit::pages::request_view(answer, "changes.loading",
+        |failure| view! { <ErrorBox failure=failure /> }.into_any(),
+        move |a| {
+            if !a.active {
+                return view! { <ui_kit::pages::InactiveChangeLog reason=a.reason /> }.into_any();
+            }
             let rows = a
                 .entries
                 .iter()
@@ -196,54 +182,42 @@ pub fn ChangesPage() -> impl IntoView {
                     let part = unit_label(&c.unit);
                     let name = crate::widgets::editable_datapoint_name(Unit::parse(&c.unit), c.datapoint);
                     let id = c.datapoint.to_string();
+                    let attributes = vec![
+                        custom_attribute("data-unit", c.unit.clone()).into_any_attr(),
+                        custom_attribute("data-datapoint", id.clone()).into_any_attr(),
+                        custom_attribute("data-origin", c.origin.clone()).into_any_attr(),
+                        custom_attribute("data-scope", c.scope.clone()).into_any_attr(),
+                    ];
+                    let change = change_text(c);
+                    let time = change_time(c);
+                    let user = change_user(c);
+                    let sign_in = sign_in_text(c);
                     view! {
-                        <tr
-                            data-unit=c.unit.clone()
-                            data-datapoint=c.datapoint.to_string()
-                            data-origin=c.origin.clone()
-                            data-scope=c.scope.clone()
-                        >
+                        <ui_kit::pages::TableRow attributes=attributes>
                             <ui_kit::pages::ChangeCells name=name id=id part=(part,"changes.unit")
-                                change=change_text(c) time=change_time(c) user=change_user(c) sign_in=sign_in_text(c) />
-                        </tr>
+                                change=change time=time user=user sign_in=sign_in />
+                        </ui_kit::pages::TableRow>
                     }
                 })
                 .collect_view();
             let empty = a.entries.is_empty();
             view! {
-                {filter_view(&a)}
-                {empty.then(|| view! { <p class="message info" data-changes="empty">{t("changes.empty")}</p> })}
-                <ui_kit::pages::ScrollTable kind=ui_kit::pages::ListKind::Changes columns=vec![
-                    ("col-time", "changes.time"),
+                <ui_kit::pages::ChangeLogTable filters=filter_view(&a).into_any() page=filters.page
+                    current=a.page page_size=a.page_size total=a.total empty=empty columns=ui_kit::pages::change_log_columns(&[
                     ("col-part", "changes.unit"),
                     ("col-datapoint", "changes.datapoint"),
-                    ("col-change", "changes.change"),
-                    ("col-user", "changes.user"),
-                ]>
+                ])>
                     {rows}
-                </ui_kit::pages::ScrollTable>
-                <ui_kit::pages::Pagination page=filters.page current=current pages=pages
-                    label=Signal::derive(|| t("changes.title"))
-                    summary=Signal::derive(move || tf("changes.page", &[("page", (current + 1).to_string()), ("pages", pages.to_string()), ("total", a.total.to_string())]))
-                    newer=Signal::derive(|| t("changes.newer")) older=Signal::derive(|| t("changes.older")) />
+                </ui_kit::pages::ChangeLogTable>
             }
             .into_any()
-        }
-    };
+        },
+    );
 
-    let title = Signal::derive(|| t("changes.title"));
     view! {
-        <section class="changes-page">
-            <header class="with-help">
-                <crate::widgets::Help text_key="changes.intro".to_owned() name=title
-                    caption=Some(Callback::new(move |trigger| view! {
-                        <h1 aria-label=move || title.get()>
-                            {ui_kit::help::label_with_help(title, trigger)}
-                        </h1>
-                    }.into_any())) />
-            </header>
+        <ui_kit::pages::ChangeLogFrame heading=ui_kit::pages::change_log_heading(crate::widgets::page_help_links())>
             {body}
-        </section>
+        </ui_kit::pages::ChangeLogFrame>
     }
 }
 

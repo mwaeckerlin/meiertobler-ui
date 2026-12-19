@@ -762,7 +762,7 @@ mod tests {
         let port = closed_port().await;
         let device = Device::new(&format!("http://user:{MARKER}@127.0.0.1:{port}?q={MARKER}"), DeviceTrust::new(None), Duration::from_secs(3), Duration::ZERO).expect("device");
         let error = bounded("the call", device.get_value(&login(), "/datapoints/1")).await.expect_err("nothing listens");
-        let answer = crate::error::ApiError::device(error.clone());
+        let answer = crate::error::device(error.clone());
         let DeviceError::Unreachable { detail } = &error else { panic!("{error:?}") };
         assert!(detail.to_lowercase().contains("refused"), "the cause stays readable: {detail}");
         for text in [format!("{error:?}"), answer.message.clone(), answer.params.to_string()] {

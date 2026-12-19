@@ -10,7 +10,6 @@ ENV CARGO_BUILD_JOBS=2
 
 FROM tools AS lockfile
 COPY --chown=coder:coder Cargo.toml ./
-COPY --chown=coder:coder vendor vendor
 COPY --chown=coder:coder crates crates
 RUN --mount=type=cache,target=/home/coder/.cargo/registry,uid=101,gid=1001 --mount=type=cache,target=/home/coder/.cargo/git,uid=101,gid=1001 cargo generate-lockfile
 
@@ -22,24 +21,22 @@ COPY --from=lockfile /app/Cargo.lock /Cargo.lock
 # sources first, so cargo never takes a stale artefact for a current one.
 FROM tools AS wasm-tools
 COPY --chown=coder:coder Cargo.lock ./
-RUN --mount=type=cache,target=/home/coder/.cargo/registry,uid=101,gid=1001 WBG="$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p;}' Cargo.lock)" && test -n "$WBG" && cargo install wasm-bindgen-cli --version "$WBG" --locked --root /home/coder/tools
+RUN --mount=type=cache,target=/home/coder/.cargo/registry,uid=101,gid=1001 --mount=type=cache,target=/home/coder/.cargo/git,uid=101,gid=1001 WBG="$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p;}' Cargo.lock)" && test -n "$WBG" && cargo install wasm-bindgen-cli --version "$WBG" --locked --root /home/coder/tools
 
 FROM wasm-tools AS build
 COPY --chown=coder:coder Cargo.toml ./
-COPY --chown=coder:coder vendor vendor
 COPY --chown=coder:coder crates crates
 RUN --mount=type=cache,target=/home/coder/.cargo/registry,uid=101,gid=1001 --mount=type=cache,target=/home/coder/.cargo/git,uid=101,gid=1001 --mount=type=cache,target=/app/target,uid=101,gid=1001 find crates -type f -exec touch {} + && cargo build --locked --release -p frontend --target wasm32-unknown-unknown && /home/coder/tools/bin/wasm-bindgen --target web --no-typescript --remove-name-section --out-dir crates/server/web/pkg target/wasm32-unknown-unknown/release/frontend.wasm
-RUN cp crates/frontend/static/* crates/ui-kit/ui-kit.css crates/server/web/
+RUN cp crates/frontend/static/* crates/server/web/
 RUN --mount=type=cache,target=/home/coder/.cargo/registry,uid=101,gid=1001 --mount=type=cache,target=/home/coder/.cargo/git,uid=101,gid=1001 --mount=type=cache,target=/app/target,uid=101,gid=1001 find crates -type f -exec touch {} + && TARGET="$(rustc -vV | sed -n 's/host: //p')" && RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --release --target "$TARGET" -p meiertobler-ui -p smartguard-fake && cp "target/$TARGET/release/meiertobler-ui" "target/$TARGET/release/smartguard-fake" /app/
 RUN mkdir /app/trust /app/data
 
 FROM tools AS test
 COPY --chown=coder:coder Cargo.toml Cargo.lock ./
-COPY --chown=coder:coder vendor vendor
 COPY --chown=coder:coder crates crates
-RUN mkdir -p crates/server/web && cp crates/frontend/static/* crates/ui-kit/ui-kit.css crates/server/web/
-RUN --mount=type=cache,target=/home/coder/.cargo/registry,uid=101,gid=1001 --mount=type=cache,target=/home/coder/.cargo/git,uid=101,gid=1001 --mount=type=cache,target=/app/target,uid=101,gid=1001 find crates -type f -exec touch {} + && cargo check --locked -p frontend -p ui-kit --target wasm32-unknown-unknown
-RUN --mount=type=cache,target=/home/coder/.cargo/registry,uid=101,gid=1001 --mount=type=cache,target=/home/coder/.cargo/git,uid=101,gid=1001 --mount=type=cache,target=/app/target,uid=101,gid=1001 find crates -type f -exec touch {} + && cargo test --locked --no-fail-fast -p catalogue -p i18n -p ui-kit -p live-server -p frontend -p smartguard-fake; first=$?; cargo test --locked --no-fail-fast -p meiertobler-ui --lib --bins --test proxy --test start --test metrics; second=$?; cargo test --locked -p meiertobler-ui --features test-support --test store --no-run; third=$?; test "$first" = 0 && test "$second" = 0 && test "$third" = 0
+RUN mkdir -p crates/server/web && cp crates/frontend/static/* crates/server/web/
+RUN --mount=type=cache,target=/home/coder/.cargo/registry,uid=101,gid=1001 --mount=type=cache,target=/home/coder/.cargo/git,uid=101,gid=1001 --mount=type=cache,target=/app/target,uid=101,gid=1001 find crates -type f -exec touch {} + && cargo check --locked -p frontend --target wasm32-unknown-unknown
+RUN --mount=type=cache,target=/home/coder/.cargo/registry,uid=101,gid=1001 --mount=type=cache,target=/home/coder/.cargo/git,uid=101,gid=1001 --mount=type=cache,target=/app/target,uid=101,gid=1001 find crates -type f -exec touch {} + && cargo test --locked --no-fail-fast -p catalogue -p i18n -p frontend -p smartguard-fake; first=$?; cargo test --locked --no-fail-fast -p meiertobler-ui --lib --bins --test proxy --test start --test metrics; second=$?; cargo test --locked -p meiertobler-ui --features test-support --test store --no-run; third=$?; test "$first" = 0 && test "$second" = 0 && test "$third" = 0
 
 FROM build AS store-build
 RUN --mount=type=cache,target=/home/coder/.cargo/registry,uid=101,gid=1001 --mount=type=cache,target=/home/coder/.cargo/git,uid=101,gid=1001 --mount=type=cache,target=/app/target,uid=101,gid=1001 find crates -type f -exec touch {} + && TARGET="$(rustc -vV | sed -n 's/host: //p')" && RUSTFLAGS="-C target-feature=+crt-static" cargo test --locked --no-run --target "$TARGET" -p meiertobler-ui --features test-support --test store --message-format=json > /app/store-build.json && cp "$(sed -n 's/.*"executable":"\([^"]*\/store-[^"]*\)".*/\1/p' /app/store-build.json | tail -n 1)" /app/store-tests

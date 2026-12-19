@@ -186,7 +186,7 @@ test('F10 F27 a server outage preserves the system identity and locks a pending 
   const status = page.locator('header.top button.status')
   await expect(status).toHaveAttribute('data-state', 'ok', { timeout: 30_000 })
   await openPage(page, 'Temperaturanpassung')
-  const heating = page.locator('section.shift[data-unit="1/1"][data-datapoint="5203"]')
+  const heating = page.locator('section.adjustment[data-unit="1/1"][data-datapoint="5203"]')
   await heating.getByRole('button', { name: '+0.5 K', exact: true }).click()
   const apply = heating.getByRole('button', { name: 'Übernehmen' })
   await expect(apply).toBeEnabled()

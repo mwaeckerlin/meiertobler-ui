@@ -4,7 +4,7 @@ For developers changing the interface, its shared components or stylesheets. The
 
 ## Shared components
 
-Keep reusable markup, styles and behaviour in `crates/ui-kit`. Application pages in `crates/frontend` provide their data, routes and content. Load `ui-kit.css` before the application stylesheet. Extend the existing component for another supported case instead of copying its implementation.
+Keep components, styles and interaction in [lib-rust](https://github.com/mwaeckerlin/lib-rust). Application pages in `crates/frontend` provide their data, routes and content. Add variants to the shared component when a new arrangement is needed.
 
 Use semantic HTML and ordinary document elements. Give fields visible labels, set the document language and provide accessible names for controls and images. Keep structure in markup and presentation in the stylesheet.
 

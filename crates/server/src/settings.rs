@@ -2,6 +2,7 @@
 
 use crate::operating::{FIELDS, Operating};
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -34,7 +35,7 @@ pub struct Settings {
     pub variables: BTreeMap<String, String>,
     /// Whether the settings dialog is on (`SETTINGS_DIALOG`); off, only the variables apply.
     pub settings_dialog: bool,
-    pub login_limit: u32,
+    pub login_limit: NonZeroU32,
     pub login_window: Duration,
     pub client_address_header: Option<String>,
     /// The Docker secrets with the recorder login; where both are set, no sign-in becomes the recorder login.
@@ -61,146 +62,20 @@ pub struct Settings {
     pub metrics: Option<MetricsSettings>,
 }
 
-/// The database as `MYSQL_HOST`, `MYSQL_DATABASE`, `MYSQL_USER` and `MYSQL_PASSWORD` or
-/// `MYSQL_PASSWORD_FILE` name it in the other projects of the family; `POSTGRES_HOST`,
-/// `POSTGRES_DB`, `POSTGRES_USER` and `POSTGRES_PASSWORD` or `POSTGRES_PASSWORD_FILE` name a
-/// PostgreSQL server the same way.
-#[derive(Clone, Debug)]
-pub struct DatabaseVariables {
-    /// `mysql` or `postgres`.
-    pub scheme: &'static str,
-    /// The host name, with `:port` where the port differs from the server's default.
-    pub host: String,
-    pub name: String,
-    pub user: String,
-    pub password: Option<Secret>,
-    pub password_file: Option<PathBuf>,
-}
+pub use live_server::config::SettingsError;
+pub use live_server::database::DatabaseVariables;
+pub use live_server::secrets::Secret;
 
-impl DatabaseVariables {
-    fn from_lookup(get: &impl Fn(&str) -> Option<String>) -> Result<Option<DatabaseVariables>, SettingsError> {
-        let (prefix, scheme, name_variable) = match (get("MYSQL_HOST"), get("POSTGRES_HOST")) {
-            (None, None) => return Ok(None),
-            (Some(_), Some(_)) => return Err(SettingsError("set MYSQL_HOST or POSTGRES_HOST, not both".into())),
-            (Some(_), None) => ("MYSQL", "mysql", "MYSQL_DATABASE"),
-            (None, Some(_)) => ("POSTGRES", "postgres", "POSTGRES_DB"),
-        };
-        let variable = |suffix: &str| get(&format!("{prefix}_{suffix}"));
-        let password = variable("PASSWORD").map(Secret);
-        let password_file = variable("PASSWORD_FILE").map(PathBuf::from);
-        match (&password, &password_file) {
-            (None, None) => {
-                return Err(SettingsError(format!("{prefix}_HOST is set, so {prefix}_PASSWORD or {prefix}_PASSWORD_FILE must be set too")));
-            }
-            (Some(_), Some(_)) => return Err(SettingsError(format!("set {prefix}_PASSWORD or {prefix}_PASSWORD_FILE, not both"))),
-            _ => {}
-        }
-        Ok(Some(DatabaseVariables {
-            scheme,
-            host: variable("HOST").unwrap_or_default().trim().to_owned(),
-            name: get(name_variable).map(|n| n.trim().to_owned()).unwrap_or_else(|| "meiertobler".into()),
-            user: variable("USER").map(|u| u.trim().to_owned()).unwrap_or_else(|| "meiertobler".into()),
-            password,
-            password_file,
-        }))
-    }
+pub use live_server::oidc::OidcSettings;
 
-    /// The address for the driver, with host, port, user, password and name URL-encoded.
-    pub fn address(&self, password: &str) -> Result<String, String> {
-        let prefix = if self.scheme == "mysql" { "MYSQL" } else { "POSTGRES" };
-        let mut url = reqwest::Url::parse(&format!("{}://database/", self.scheme)).expect("a constant address");
-        let (host, port) = match self.host.rsplit_once(':') {
-            Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
-                (host, Some(port.parse::<u16>().map_err(|_| format!("{prefix}_HOST={} names no port", self.host))?))
-            }
-            _ => (self.host.as_str(), None),
-        };
-        url.set_host(Some(host)).map_err(|_| format!("{prefix}_HOST={} is no host name", self.host))?;
-        url.set_port(port).map_err(|_| format!("{prefix}_HOST={} cannot carry a port", self.host))?;
-        url.set_username(&self.user).map_err(|_| format!("{prefix}_USER cannot be part of the database address"))?;
-        url.set_password(Some(password)).map_err(|_| format!("the {prefix} password cannot be part of the database address"))?;
-        url.set_path(&self.name);
-        Ok(url.to_string())
-    }
-}
+pub use live_server::config::normalize_base_path;
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct OidcSettings {
-    pub issuer: String,
-    pub client_id: String,
-    pub client_secret_file: PathBuf,
-    pub scopes: String,
-    pub required_group: Option<String>,
-    /// Members of this group may change the operating settings; `None` lets every signed-in user.
-    pub admin_group: Option<String>,
-    /// The signing keys of the provider from a file, instead of its `jwks_uri`.
-    pub jwks_file: Option<PathBuf>,
-}
+use live_server::config::{base_path_setting, boolean_setting, normalize_public_url, parse_port, validate_public_url};
 
-/// `/`, `/meiertobler/` or `meiertobler` become `/` and `/meiertobler/`.
-pub fn normalize_base_path(text: &str) -> Option<String> {
-    let inner = text.trim().trim_matches('/');
-    let valid = inner.split('/').all(|segment| {
-        !segment.is_empty() && segment != "." && segment != ".." && segment.chars().all(|c| c.is_ascii_alphanumeric() || "-._~".contains(c))
-    });
-    if inner.is_empty() {
-        Some("/".into())
-    } else if valid {
-        Some(format!("/{inner}/"))
-    } else {
-        None
-    }
-}
+pub use live_server::config::parse_duration;
 
-fn parse_bool(text: &str) -> Option<bool> {
-    match text.trim().to_ascii_lowercase().as_str() {
-        "true" | "1" | "yes" | "on" => Some(true),
-        "false" | "0" | "no" | "off" => Some(false),
-        _ => None,
-    }
-}
+pub use live_server::config::MAX_SECONDS;
 
-/// A configuration problem, phrased for the operator who reads the start log.
-#[derive(Debug, PartialEq)]
-pub struct SettingsError(pub String);
-
-impl std::fmt::Display for SettingsError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-/// Parses `250ms`, `10s`, `30m`, `12h`, `30d`, `10y` or a plain number of seconds.
-pub fn parse_duration(text: &str) -> Option<Duration> {
-    let text = text.trim();
-    let split = text.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(text.len());
-    let (number, unit) = text.split_at(split);
-    let number: f64 = number.parse().ok()?;
-    let seconds = match unit.trim() {
-        "ms" => number / 1000.0,
-        "" | "s" => number,
-        "m" => number * 60.0,
-        "h" => number * 3600.0,
-        "d" => number * 86400.0,
-        "y" => number * 365.0 * 86400.0,
-        _ => return None,
-    };
-    // longer than a thousand years is a typing error, and would overflow the time arithmetic
-    (seconds.is_finite() && (0.0..=MAX_SECONDS).contains(&seconds)).then(|| Duration::from_secs_f64(seconds))
-}
-
-/// The longest duration a setting accepts: 1000 years.
-pub const MAX_SECONDS: f64 = 1000.0 * 365.0 * 86400.0;
-
-/// A value that must never reach a log: `Debug` shows only that it is set.
-#[derive(Clone, PartialEq)]
-pub struct Secret(pub String);
-
-impl std::fmt::Debug for Secret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("<redacted>")
-    }
-}
 
 /// Parses a SHA-256 fingerprint written as 64 hex digits, with or without colons.
 pub fn parse_fingerprint(text: &str) -> Option<[u8; 32]> {
@@ -216,30 +91,9 @@ pub fn parse_fingerprint(text: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// An address as a log line may show it: scheme, host, port and path. The user information, the
-/// query and the fragment never appear, and a text that is no address shows as no address.
-pub fn loggable_url(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else { return "<no address>".into() };
-    if scheme.is_empty() || !scheme.chars().all(|c| c.is_ascii_alphabetic()) {
-        return "<no address>".into();
-    }
-    let rest = rest.split(['?', '#']).next().unwrap_or_default();
-    let (authority, path) = rest.find('/').map_or((rest, ""), |i| rest.split_at(i));
-    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
-    format!("{scheme}://{host}{path}")
-}
+pub use live_server::config::loggable_url;
 
-/// The host part of an `https://host[:port][/…]` or `http://host[:port][/…]` address.
-pub fn url_host(url: &str) -> Option<&str> {
-    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
-    let authority = rest.split('/').next()?;
-    let host = if let Some(bracketed) = authority.strip_prefix('[') {
-        bracketed.split(']').next()?
-    } else {
-        authority.rsplit_once(':').map_or(authority, |(host, _)| host)
-    };
-    (!host.is_empty()).then_some(host)
-}
+pub use live_server::config::url_host;
 
 impl Settings {
     pub fn from_env() -> Result<Settings, SettingsError> {
@@ -269,8 +123,8 @@ impl Settings {
             })?),
         };
         let login_limit = match get("LOGIN_RATE_LIMIT") {
-            None => 10,
-            Some(text) => text.trim().parse().ok().filter(|n| *n > 0).ok_or_else(|| {
+            None => NonZeroU32::new(10).expect("the default login limit is positive"),
+            Some(text) => text.trim().parse().map_err(|_| {
                 SettingsError(format!("LOGIN_RATE_LIMIT={text} is no positive number of login attempts"))
             })?,
         };
@@ -297,23 +151,20 @@ impl Settings {
                 )));
             }
         }
-        let variables: BTreeMap<String, String> = FIELDS.iter().filter_map(|f| get(f.name).map(|v| (f.name.to_owned(), v))).collect();
+        let variables = live_server::operating::variables_from_lookup(&FIELDS, &get);
         let mut settings = Settings {
             device_url,
             cert_sha256,
             removed_variables,
             operating: crate::operating::resolve(&variables, &BTreeMap::new())?,
             variables,
-            settings_dialog: match get("SETTINGS_DIALOG") {
-                None => true,
-                Some(text) => parse_bool(&text).ok_or_else(|| SettingsError(format!("SETTINGS_DIALOG={text} is neither true nor false")))?,
-            },
+            settings_dialog: boolean_setting("SETTINGS_DIALOG", get("SETTINGS_DIALOG"), true)?,
             login_limit,
             login_window: duration("LOGIN_RATE_WINDOW", "15m")?,
             client_address_header: get("CLIENT_ADDRESS_HEADER").map(|h| h.trim().to_ascii_lowercase()),
             recorder_username_file,
             recorder_password_file,
-            database: DatabaseVariables::from_lookup(&get)?,
+            database: DatabaseVariables::from_lookup(&get, "meiertobler", "meiertobler").map_err(SettingsError)?,
             trusted_proxies: match get("TRUSTED_PROXIES") {
                 None => 1,
                 Some(text) => text.trim().parse().ok().filter(|n| *n > 0).ok_or_else(|| {
@@ -333,23 +184,14 @@ impl Settings {
                 })?,
             },
             data_dir: PathBuf::from(get("DATA_DIR").unwrap_or_else(|| "/data".into())),
-            base_path: {
-                let text = get("BASE_PATH").unwrap_or_else(|| "/".into());
-                normalize_base_path(&text).ok_or_else(|| {
-                    SettingsError(format!("BASE_PATH={text} is no path prefix; write it like /meiertobler/ with letters, digits, - . _ ~"))
-                })?
-            },
-            cookie_secure: match get("SESSION_COOKIE_SECURE") {
-                None => true,
-                Some(text) => parse_bool(&text)
-                    .ok_or_else(|| SettingsError(format!("SESSION_COOKIE_SECURE={text} is neither true nor false")))?,
-            },
-            public_url: get("PUBLIC_URL").map(|u| u.trim().trim_end_matches('/').to_owned()),
+            base_path: base_path_setting(get("BASE_PATH"), "/meiertobler/")?,
+            cookie_secure: boolean_setting("SESSION_COOKIE_SECURE", get("SESSION_COOKIE_SECURE"), true)?,
+            public_url: get("PUBLIC_URL").map(normalize_public_url),
             oidc: None,
             metrics: match get("METRICS_PORT") {
                 None => None,
                 Some(text) => Some(MetricsSettings {
-                    port: text.trim().parse::<u16>().ok().filter(|port| *port != 0 && *port != WEB_PORT).ok_or_else(|| {
+                    port: parse_port(&text).filter(|port| *port != WEB_PORT).ok_or_else(|| {
                         SettingsError(format!(
                             "METRICS_PORT={text} is no port from 1 to 65535 other than {WEB_PORT}, the port of the interface; the port reserved for the metrics is {RESERVED_METRICS_PORT}"
                         ))
@@ -358,43 +200,18 @@ impl Settings {
                 }),
             },
         };
-        if let Some(url) = &settings.public_url {
-            let scheme_ok = url.starts_with("http://") || url.starts_with("https://");
-            let rest = url.split_once("://").map(|(_, r)| r).unwrap_or_default();
-            if !scheme_ok || rest.is_empty() || rest.contains('/') {
-                return Err(SettingsError(
-                    "PUBLIC_URL must be the origin the browser uses, like https://swarm-01, without a path; the path is BASE_PATH".into(),
-                ));
-            }
-        }
-        if let Some(issuer) = get("OIDC_ISSUER_URL") {
-            let missing: Vec<&str> = [("OIDC_CLIENT_ID", get("OIDC_CLIENT_ID")), ("OIDC_CLIENT_SECRET_FILE", get("OIDC_CLIENT_SECRET_FILE")), ("PUBLIC_URL", settings.public_url.clone())]
-                .into_iter()
-                .filter(|(_, v)| v.is_none())
-                .map(|(name, _)| name)
-                .collect();
-            if !missing.is_empty() {
-                return Err(SettingsError(format!("OIDC_ISSUER_URL is set, so {} must be set too", missing.join(" and "))));
-            }
-            if settings.recorder_username_file.is_none() {
-                return Err(SettingsError(
-                    "with OIDC_ISSUER_URL the service talks to the SmartGuard with one login: set SMARTGUARD_USERNAME_FILE and SMARTGUARD_PASSWORD_FILE"
-                        .into(),
-                ));
-            }
-            if !(issuer.starts_with("http://") || issuer.starts_with("https://")) {
-                return Err(SettingsError(format!("OIDC_ISSUER_URL={issuer} is no http or https address")));
-            }
-            settings.oidc = Some(OidcSettings {
-                issuer: issuer.trim().to_owned(),
-                client_id: get("OIDC_CLIENT_ID").unwrap_or_default(),
-                client_secret_file: PathBuf::from(get("OIDC_CLIENT_SECRET_FILE").unwrap_or_default()),
-                scopes: get("OIDC_SCOPES").unwrap_or_else(|| "openid profile email".into()),
-                required_group: get("OIDC_REQUIRED_GROUP").map(|g| g.trim().to_owned()),
-                admin_group: get("OIDC_ADMIN_GROUP").map(|g| g.trim().to_owned()),
-                jwks_file: get("OIDC_JWKS_FILE").map(PathBuf::from),
-            });
-        }
+        validate_public_url(settings.public_url.as_deref())?;
+        settings.oidc = OidcSettings::from_lookup(
+            &get,
+            settings.public_url.as_deref(),
+            || {
+                if settings.recorder_username_file.is_some() { return Ok(()) }
+                Err(SettingsError(
+                    "with OIDC_ISSUER_URL the service talks to the SmartGuard with one login: set SMARTGUARD_USERNAME_FILE and SMARTGUARD_PASSWORD_FILE".into(),
+                ))
+            },
+            |issuer| SettingsError(format!("OIDC_ISSUER_URL={issuer} is no http or https address")),
+        )?;
         Ok(settings)
     }
 }

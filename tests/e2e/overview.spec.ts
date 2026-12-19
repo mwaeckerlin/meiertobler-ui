@@ -410,16 +410,25 @@ test('F7 F30 each bar of the state timeline starts at the time of its first valu
 
 test('F7 F30 the recorded history starts a few minutes ago, so every bar of the 24 hours stands at the right end of its row', async ({ page }) => {
   await loggedIn(page, 'postgres')
-  // the lock signal changes, and the recorder stores the change before the overview reads the history
-  await fake('values', 'POST', STATE_CHANGES[0])
   const now = Math.floor(Date.now() / 1000)
-  await expect.poll(async () => {
-    const answer = await (await page.request.get(`${base('postgres')}/api/history?series=controller/2053&from=${now - 86400}&to=${now + 3600}`)).json()
-    return (answer.series?.['controller/2053'] ?? []).some((p: { v: number | null }) => p.v === 1)
-  }, { timeout: 60_000 }).toBe(true)
+  for (const value of [true, false]) {
+    await fake('values', 'POST', { ...STATE_CHANGES[0], value })
+    await expect.poll(async () => {
+      const answer = await (await page.request.get(`${base('postgres')}/api/history?series=controller/2053&from=${now - 300}&to=${now + 3600}`)).json()
+      return answer.series?.['controller/2053']?.at(-1)?.v
+    }, { timeout: 60_000 }).toBe(Number(value))
+  }
+  // Use just the recent part of the recorded history, keeping the full chart range.
+  await page.route(url => url.pathname === '/api/history', async route => {
+    const response = await route.fetch()
+    const history = await response.json()
+    for (const series of Object.keys(history.series)) {
+      history.series[series] = history.series[series].filter((point: { t: number }) => point.t >= now - 300)
+    }
+    await route.fulfill({ response, json: history })
+  })
   await page.reload()
   await overviewReady(page)
-  // the row of the lock has a bar before the change and one after it; an earlier case may have changed it before
   await expect(timeline(page).locator('.timeline-row[data-series="controller/2053"] .bar').nth(1)).toBeAttached({ timeout: 60_000 })
   const places = await timeline(page).locator('.timeline-rows .bar').evaluateAll((els) => els.map((e) => {
     const bar = e.getBoundingClientRect()
