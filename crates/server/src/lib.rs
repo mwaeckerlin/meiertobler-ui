@@ -83,11 +83,12 @@ pub async fn build(settings: settings::Settings) -> Result<Arc<app::AppState>, S
     Ok(Arc::new(state))
 }
 
-/// Starts the recorder, where a database is set, and the session sweep beside the given state.
+/// Starts device observations and the session sweep. The recorder also stores them if a database is configured.
 pub fn spawn_background(state: Arc<app::AppState>) {
     if state.store.is_some() {
         tokio::spawn(recorder::run(state.clone()));
     }
+    tokio::spawn(recorder::observe_live(state.clone()));
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
         loop {

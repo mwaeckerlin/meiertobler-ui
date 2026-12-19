@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
-import { base, card, cardRows, chooseLanguage, chooseLevel, csrf, fake, loggedIn, openChartTable, openEditor, overviewReady as cardsReady, reset, resetView, settled, useHttpReadings } from './stack'
+import { base, card, cardRows, chooseLanguage, chooseLevel, csrf, fake, loggedIn, observedDatapoint, openChartTable, openEditor, overviewReady as cardsReady, reset, resetView, settled, useHttpReadings } from './stack'
 import { clippedFindings, contrastFindings, smallestText, tickProblems } from './audit'
 
 test.beforeEach(async () => { await reset() })
@@ -252,6 +252,9 @@ for (const [source, action] of [['grid reading', 'open'], ['grid reading', 'drag
 
 test('F6 an unsupported datapoint is omitted and another refusal has a diagnostic on its row', async ({ page }) => {
   await loggedIn(page, 'live')
+  await expect.poll(() => observedDatapoint(page, 'live', 'controller', 1106)).toMatchObject({
+    status: 502, body: { code: 'device_not_available' }
+  })
   await overviewReady(page)
   // the device refuses 1106 with 416: the card «Stromnetz» has no row for it, and the overview shows no error as a value
   await expect(card(page, 'grid')).toHaveCount(0)

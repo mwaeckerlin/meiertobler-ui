@@ -114,7 +114,7 @@ fn DeviceStatus(config: Option<UnitConfig>, failure: Option<Failure>, #[prop(opt
 pub fn UnitView(unit: Unit) -> impl IntoView {
     let catalogue = Catalogue::embedded();
     let refresh = RwSignal::new(0u32);
-    let config = RwSignal::new(None::<Result<UnitConfig, Failure>>);
+    let config = RwSignal::new(crate::state::cached::<UnitConfig>(&format!("{}/config", unit_path(unit))).map(Ok));
     // a link of a help text leads here with `#dp-<id>`: that row comes into view, marked
     let hash = leptos_router::hooks::use_location().hash;
     Effect::new(move |_| {
@@ -125,13 +125,18 @@ pub fn UnitView(unit: Unit) -> impl IntoView {
     on_connection_restored(move || {
         refresh.update(|n| *n += 1);
     });
-    Effect::new(move |_| {
-        let requested = refresh.get();
+    let updates = crate::live::updates();
+    let config_version = Memo::new(move |_| (refresh.get(), crate::live::metadata(), updates.get().1));
+    Effect::new(move |previous: Option<()>| {
+        let requested = config_version.get();
         spawn_local(async move {
-            let result = get::<UnitConfig>(&format!("{}/config", unit_path(unit))).await;
-            if refresh.try_get_untracked() == Some(requested) {
+            let path = format!("{}/config", unit_path(unit));
+            let request_path = if previous.is_none() { path.clone() } else { format!("{path}?renew=false") };
+            let result = get::<UnitConfig>(&request_path).await;
+            if config_version.try_get_untracked() == Some(requested) {
+                if result.as_ref().is_err_and(crate::state::awaiting_device_snapshot) { return; }
                 if let Ok(current) = &result
-                    && crate::state::cached_path_at(&format!("{}/config", unit_path(unit))).is_none() {
+                    && crate::state::cached_path_at(&path).is_none() {
                     crate::state::update_unit_config(unit, current);
                 }
                 let _ = config.try_set(Some(result));
@@ -139,7 +144,7 @@ pub fn UnitView(unit: Unit) -> impl IntoView {
         });
     });
     // the last change of every setting, read again after each write and each refresh
-    let latest = RwSignal::new(None::<crate::state::ChangesAnswer>);
+    let latest = RwSignal::new(crate::state::cached::<crate::state::ChangesAnswer>(&format!("/api/changes/latest?unit={}", unit.key())));
     let written = RwSignal::new(0u32);
     Effect::new(move |_| {
         written.track();
@@ -243,13 +248,26 @@ pub(crate) fn on_connection_restored(f: impl Fn() + 'static) {
 
 #[component]
 fn Document(title: &'static str, url: &'static str) -> impl IntoView {
-    let answer = RwSignal::new(None::<Result<Value, Failure>>);
-    let load = move || spawn_local(async move {
-        let result = get::<Value>(url).await;
-        let _ = answer.try_set(Some(result));
+    let answer = RwSignal::new(crate::state::cached::<Value>(url).map(Ok));
+    let request = RwSignal::new(0u64);
+    let load = move |renew: bool| {
+        let id = request.get_untracked().wrapping_add(1);
+        request.set(id);
+        spawn_local(async move {
+            let path = if renew { url.to_owned() } else { format!("{url}?renew=false") };
+            let result = get::<Value>(&path).await;
+            if request.try_get_untracked() == Some(id) && !result.as_ref().is_err_and(crate::state::awaiting_device_snapshot) {
+                let _ = answer.try_set(Some(result));
+            }
+        });
+    };
+    let updates = crate::live::updates();
+    let version = Memo::new(move |_| (crate::live::metadata(), updates.get().1));
+    Effect::new(move |previous: Option<()>| {
+        let _ = version.get();
+        load(previous.is_none());
     });
-    load();
-    on_connection_restored(load);
+    on_connection_restored(move || load(false));
     view! {
         <SystemDocument title=Signal::derive(move || t(title)) document=title>
             {move || match answer.get() {
@@ -325,7 +343,7 @@ fn recorder_reading(info: RecorderInfo) -> RecorderReading {
 /// Explains when the installation disables changes to the server settings.
 #[component]
 fn OperatingNotice() -> impl IntoView {
-    let info = RwSignal::new(None::<Result<crate::operating::OperatingAnswer, Failure>>);
+    let info = RwSignal::new(crate::state::cached::<crate::operating::OperatingAnswer>("/api/operating").map(Ok));
     let load = move || spawn_local(async move {
         let result = get::<crate::operating::OperatingAnswer>("/api/operating").await;
         let _ = info.try_set(Some(result));
@@ -345,7 +363,7 @@ fn OperatingNotice() -> impl IntoView {
 #[component]
 pub fn SystemPage() -> impl IntoView {
     load_units(true);
-    let recorded = RwSignal::new(std::collections::BTreeMap::<String, i64>::new());
+    let recorded = RwSignal::new(crate::state::cached::<std::collections::BTreeMap<String, i64>>("/api/units/inactive").unwrap_or_default());
     let inventory_error = RwSignal::new(None::<Failure>);
     let inventory_request = RwSignal::new(0u32);
     let load_inactive = move || {
@@ -361,13 +379,13 @@ pub fn SystemPage() -> impl IntoView {
         });
     };
     let updates = crate::live::updates();
-    let recorder = ui_kit::live::watch(move || {
-        updates.track();
+    let recorder = ui_kit::live::watch_seeded(crate::state::cached::<RecorderInfo>("/api/recorder").map(Ok), move || {
+        let _ = updates.get();
         let _ = crate::state::offline_target();
     }, |initial| get::<RecorderInfo>(if initial { "/api/recorder" } else { "/api/recorder?renew=false" }));
     on_connection_restored(load_inactive);
     Effect::new(move |_| {
-        updates.track();
+        let _ = updates.get();
         load_inactive();
     });
     let catalogue = Catalogue::embedded();
@@ -386,7 +404,7 @@ pub fn SystemPage() -> impl IntoView {
                 for &id in ids {
                     if !crate::state::is_current(session) || probe_round.try_get_untracked().is_none() { return }
                     if crate::state::last_known(unit, id).is_none() && !crate::state::unsupported(unit, id) {
-                        let _ = crate::state::read(unit, id).await;
+                        let _ = crate::state::refresh_reading(unit, id).await;
                     }
                 }
             }

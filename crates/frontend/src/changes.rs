@@ -125,9 +125,10 @@ pub fn ChangesPage() -> impl IntoView {
         filters.unit.set(if device { unit } else { String::new() });
         filters.page.set(0);
     });
-    let answer = ui_kit::live::request_latest(move || {
+    let answer = ui_kit::live::request_latest_seeded(move || {
         let path = format!("/api/changes?{}", filters.query());
-        async move { get::<ChangesAnswer>(&path).await }
+        let cached = crate::state::cached::<ChangesAnswer>(&path).map(Ok);
+        (cached, async move { get::<ChangesAnswer>(&path).await })
     });
 
     let filter_view = move |a: &ChangesAnswer| {

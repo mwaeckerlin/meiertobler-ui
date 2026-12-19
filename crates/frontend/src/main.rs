@@ -101,51 +101,52 @@ fn App() -> impl IntoView {
     let offline = window_event_listener(leptos::ev::offline, |_| state::check_connection());
     on_cleanup(move || { online.remove(); offline.remove(); });
     spawn_local(async move {
-        let mode = get::<ui_kit::session::AuthMode>("/api/auth").await;
-        let oidc = mode.as_ref().is_ok_and(|auth| auth.mode == "oidc");
-        if let Ok(auth) = &mode { set_auth_mode(auth.mode.clone()); }
         let browser = auth::browser();
         let landing = browser.landing();
         let result: Result<SessionInfo, Failure> = get("/api/session").await;
         match result {
             Ok(info) => {
-                if oidc && browser.signed_in(landing.completed) { return; }
+                let mode = match info.auth_mode.clone() {
+                    Some(mode) => Some(mode),
+                    None => get::<ui_kit::session::AuthMode>("/api/auth").await.ok().map(|auth| auth.mode),
+                };
+                if let Some(mode) = mode {
+                    let oidc = mode == "oidc";
+                    set_auth_mode(mode);
+                    if oidc && browser.signed_in(landing.completed) { return; }
+                }
                 set_login_reason(None);
                 set_session(Some(info));
                 load_units(false);
             }
-            Err(Failure::Api { status: 401, body }) if matches!(body.code.as_str(), "session_expired" | "no_session") => {
-                if let Err(failure) = mode {
-                    startup_failure.set(Some(failure));
-                } else if oidc {
-                    if browser.continue_sign_in(landing) { return; }
-                } else if body.code == "session_expired" {
-                    set_login_reason(Some(body.code));
+            Err(Failure::Api { status: 401, body }) if state::SESSION_ENDED.contains(&body.code.as_str()) => {
+                match get::<ui_kit::session::AuthMode>("/api/auth").await {
+                    Err(failure) => startup_failure.set(Some(failure)),
+                    Ok(auth) => {
+                        let oidc = auth.mode == "oidc";
+                        set_auth_mode(auth.mode);
+                        if oidc && body.code == "device_login_refused" {
+                            startup_failure.set(Some(Failure::Api { status: 401, body }));
+                        } else if oidc {
+                            if browser.continue_sign_in(landing) { return; }
+                        } else {
+                            set_login_reason(Some(body.code));
+                        }
+                    }
                 }
             }
             Err(failure) => startup_failure.set(Some(failure)),
         }
         checked.set(true);
     });
-    // the navigation lists the parts in use: the page appears with the first answer of the unit list
-    // (or its failure), so the header does not grow and move the page when that answer arrives
-    let units_arrived = RwSignal::new(false);
     // with each session: the view of the user and the reads of the status of the header; the tasks
     // of an earlier session stop on their own (`state::is_current`)
     ui_kit::session::watch_session(
         || session().is_some(), state::generation,
-        || { userview::load(); status::start(); }, || (),
+        status::start, || (),
     );
-    Effect::new(move |_| {
-        if session().is_none() {
-            units_arrived.set(false);
-        } else if units().is_some() {
-            units_arrived.set(true);
-        }
-    });
-    let view_ready = Memo::new(move |_| ui_kit::view::stored().is_some());
     let opening = ui_kit::startup::while_opening(checked, startup_failure, || session().is_some(),
-        move || units_arrived.get() && view_ready.get(), format::failure_text);
+        || true, format::failure_text);
     let router_base = base().trim_end_matches('/').to_owned();
     view! {
         <Router base=router_base>

@@ -19,7 +19,7 @@ pub struct Credentials {
 }
 
 impl Credentials {
-    fn scope(&self) -> [u8; 32] {
+    pub(crate) fn scope(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
         hash.update(self.username.len().to_be_bytes());
         hash.update(self.username.as_bytes());
@@ -39,28 +39,97 @@ pub(crate) struct Observed {
 struct Connection {
     last: Option<Instant>,
     https_confirmed: bool,
-    outage: Option<(Instant, DeviceError)>,
-    /// A discovery still collecting documents must not restore a snapshot invalidated meanwhile.
-    generation: u64,
-    // The last 32 device logins with successful reads. SSO users share their configured service login.
-    scopes: VecDeque<[u8; 32]>,
-    observations: HashMap<[u8; 32], HashMap<String, Observed>>,
 }
 
-impl Connection {
+#[derive(Default)]
+struct PathObservation {
+    last: Option<Observed>,
+    error: Option<(DeviceError, i64)>,
+}
+
+pub(crate) struct DatapointObservation {
+    pub series: catalogue::graphs::Series,
+    pub reading: Option<Observed>,
+    pub error: Option<(DeviceError, i64)>,
+}
+
+#[derive(Default)]
+struct Snapshot {
+    /// A discovery still collecting documents must not restore a snapshot invalidated meanwhile.
+    generation: u64,
+    serial: Option<u64>,
+    transport_failure: Option<DeviceError>,
+    trust_failure: Option<DeviceError>,
+    // SSO users share their configured service login.
+    scopes: VecDeque<[u8; 32]>,
+    observations: HashMap<[u8; 32], HashMap<String, PathObservation>>,
+    refused: HashMap<[u8; 32], DeviceError>,
+}
+
+impl Snapshot {
     fn observation(&self, path: &str, scope: [u8; 32]) -> Option<&Observed> {
-        self.observations.get(&scope)?.get(path)
+        self.observations.get(&scope)?.get(path)?.last.as_ref()
     }
 
-    fn remember(&mut self, path: String, scope: [u8; 32], observation: Observed) {
+    fn cached(&self, serial: u64, path: &str, scope: [u8; 32]) -> Result<Option<Observed>, DeviceError> {
+        if self.serial != Some(serial) { return Ok(None); }
+        if let Some(error) = self.trust_failure.as_ref().or_else(|| self.refused.get(&scope)) {
+            return Err(error.clone());
+        }
+        let entry = self.observations.get(&scope).and_then(|entries| entries.get(path));
+        let error = entry.and_then(|entry| entry.error.as_ref().map(|(error, _)| error)).or(self.transport_failure.as_ref());
+        match (entry.and_then(|entry| entry.last.as_ref()), error) {
+            (Some(last), None) => Ok(Some(last.clone())),
+            (Some(last), Some(error)) if error.transport_failure() => Ok(Some(Observed { failure: Some(error.clone()), ..last.clone() })),
+            (_, Some(error)) => Err(error.clone()),
+            (None, None) => Ok(None),
+        }
+    }
+
+    fn touch(&mut self, scope: [u8; 32]) {
         self.scopes.retain(|owner| *owner != scope);
         self.scopes.push_back(scope);
         if self.scopes.len() > 32 {
             if let Some(oldest) = self.scopes.pop_front() {
                 self.observations.remove(&oldest);
+                self.refused.remove(&oldest);
             }
         }
-        self.observations.entry(scope).or_default().insert(path, observation);
+    }
+
+    fn path(&mut self, path: &str, scope: [u8; 32]) -> &mut PathObservation {
+        self.touch(scope);
+        self.observations.entry(scope).or_default().entry(path.to_owned()).or_default()
+    }
+
+    fn remember(&mut self, path: &str, scope: [u8; 32], observation: Observed) {
+        *self.path(path, scope) = PathObservation { last: Some(observation), error: None };
+    }
+
+    fn record_failure(&mut self, path: &str, scope: [u8; 32], error: &DeviceError) {
+        match error {
+            DeviceError::Unauthorized => {
+                self.touch(scope);
+                self.observations.remove(&scope);
+                self.refused.insert(scope, error.clone());
+                self.generation += 1;
+            }
+            DeviceError::Trust { .. } => {
+                self.observations.clear();
+                self.trust_failure = Some(error.clone());
+                self.generation += 1;
+            }
+            error => {
+                let invalidate = matches!(error, DeviceError::Forbidden | DeviceError::NotFound | DeviceError::NotAvailable
+                    | DeviceError::NotImplemented | DeviceError::InvalidResponse { .. } | DeviceError::Rejected { status: 410, .. });
+                if invalidate && self.observation(path, scope).is_some() {
+                    self.invalidate_discovery(path, scope);
+                }
+                let entry = self.path(path, scope);
+                if invalidate { entry.last = None; }
+                entry.error = Some((error.clone(), crate::recorder::unix_now()));
+            }
+        }
     }
 
     fn forget_path(&mut self, path: &str, scope: [u8; 32]) {
@@ -71,7 +140,7 @@ impl Connection {
 
     fn invalidate_discovery(&mut self, path: &str, scope: [u8; 32]) {
         if path.ends_with("/config") || path.ends_with("/datapoints/1101") {
-            self.forget_path("discovery", scope);
+            self.forget_path(crate::app::DISCOVERY_PATH, scope);
         }
     }
 }
@@ -131,7 +200,7 @@ pub struct Device {
     /// Wakes the requests that wait out the gap, so a changed gap applies at once.
     timing_changed: tokio::sync::Notify,
     connection: Mutex<Connection>,
-    serial: std::sync::Mutex<Option<u64>>,
+    snapshot: std::sync::Mutex<Snapshot>,
 }
 
 fn trust_detail(error: &(dyn std::error::Error + 'static)) -> Option<String> {
@@ -232,7 +301,7 @@ impl Device {
             timing: std::sync::Mutex::new((timeout, gap)),
             timing_changed: tokio::sync::Notify::new(),
             connection: Mutex::new(Connection::default()),
-            serial: std::sync::Mutex::new(None),
+            snapshot: std::sync::Mutex::new(Snapshot::default()),
         })
     }
 
@@ -325,7 +394,7 @@ impl Device {
         // the requests queue on the lock in the order they come, one at a time to the device; the
         // one in front waits out the gap in effect, and a change of the gap wakes it to check again,
         // so it never waits longer than the current gap
-        if body.is_some() && connection.outage.is_some() {
+        if body.is_some() && self.offline() {
             return Err(DeviceError::OfflineWrite);
         }
         let result = async {
@@ -365,29 +434,25 @@ impl Device {
         }
         .await;
         connection.last = Some(Instant::now());
+        let mut snapshot = self.snapshot.lock().expect("device snapshot lock");
         match &result {
             Ok((status, _)) => {
                 if (200..300).contains(status) {
-                    connection.outage = None;
+                    snapshot.trust_failure = None;
                 }
-                if *status == 401 || *status == 403 {
+                if *status == 401 {
+                    snapshot.record_failure(path, credentials.scope(), &DeviceError::Unauthorized);
+                } else if body.is_some() && (200..300).contains(status) {
                     let scope = credentials.scope();
-                    connection.observations.remove(&scope);
-                    connection.scopes.retain(|owner| *owner != scope);
-                    connection.generation += 1;
-                } else if matches!(*status, 404 | 410 | 416 | 501) || (body.is_some() && (200..300).contains(status)) {
-                    let scope = credentials.scope();
-                    if connection.observation(path, scope).is_some() {
-                        connection.invalidate_discovery(path, scope);
-                    }
-                    connection.forget_path(path, scope);
+                    snapshot.invalidate_discovery(path, scope);
+                    snapshot.forget_path(path, scope);
                 }
             }
-            Err(e) if path == crate::app::IDENTITY_PATH && e.transport_failure() =>
-                connection.outage = Some((Instant::now(), e.clone())),
-            Err(DeviceError::Trust { .. }) => {
-                connection.observations.clear();
-                connection.generation += 1;
+            Err(error) if error.transport_failure() || matches!(error, DeviceError::Trust { .. }) => {
+                if path == crate::app::IDENTITY_PATH && error.transport_failure() {
+                    snapshot.transport_failure = Some(error.clone());
+                }
+                snapshot.record_failure(path, credentials.scope(), error);
             }
             _ => {}
         }
@@ -408,38 +473,16 @@ impl Device {
 
     /// Reads a JSON object from the device.
     pub async fn get(&self, credentials: &Credentials, path: &str) -> Result<Value, DeviceError> {
-        Ok(self.read(credentials, path, false).await?.value)
-    }
-
-    pub(crate) async fn read(&self, credentials: &Credentials, path: &str, allow_cache: bool) -> Result<Observed, DeviceError> {
-        self.read_and_observe(credentials, path, allow_cache, |_| ()).await
+        Ok(self.read_and_observe(credentials, path, |_| ()).await?.value)
     }
 
     /// Observe a fresh read before another request can read the same device path.
     pub(crate) async fn read_and_observe(
-        &self, credentials: &Credentials, path: &str, allow_cache: bool, observe: impl FnOnce(&Value),
+        &self, credentials: &Credentials, path: &str, observe: impl FnOnce(&Value),
     ) -> Result<Observed, DeviceError> {
-        let requested = Instant::now();
         let mut connection = self.connection.lock().await;
         let scope = credentials.scope();
-        // Requests already queued when the identity probe detected an outage share its result.
-        // Later requests, in particular a fresh reachability check, probe the device again.
-        let queued_failure = connection.outage.as_ref().filter(|(since, _)| allow_cache && path != crate::app::IDENTITY_PATH && requested < *since);
-        let response = match queued_failure {
-            Some((_, error)) => Err(error.clone()),
-            None => self.send(&mut connection, credentials, path, None).await,
-        };
-        let (status, text) = match response {
-            Ok(response) => response,
-            Err(error) => {
-                if allow_cache && error.transport_failure() {
-                    if let Some(observation) = connection.observation(path, scope) {
-                        return Ok(Observed { failure: Some(error), ..observation.clone() });
-                    }
-                }
-                return Err(error);
-            }
-        };
+        let (status, text) = self.send(&mut connection, credentials, path, None).await?;
         let parsed = Self::parse_response(status, &text).and_then(|value| {
             if !value.is_object() || (path.contains("/datapoints/") && value.get("value").is_none()) {
                 return Err(DeviceError::InvalidResponse { detail: format!("the device document at {path} is malformed") });
@@ -452,53 +495,92 @@ impl Device {
         let value = match parsed {
             Ok(value) => value,
             Err(error) => {
-                if matches!(error, DeviceError::InvalidResponse { .. }) {
-                    connection.forget_path(path, scope);
-                    connection.invalidate_discovery(path, scope);
+                if error != DeviceError::Unauthorized {
+                    self.snapshot.lock().expect("device snapshot lock").record_failure(path, scope, &error);
                 }
                 return Err(error);
             }
         };
-        if path == crate::app::IDENTITY_PATH {
-            let serial = crate::app::serial_of(&value)?;
-            if self.serial.lock().expect("device identity lock").replace(serial).is_some_and(|previous| previous != serial) {
-                connection.observations.clear();
-                connection.generation += 1;
-            }
-        }
-        if connection.observation(path, scope).is_some_and(|old| old.value != value) {
-            connection.invalidate_discovery(path, scope);
-        }
         let observation = Observed { value, at: crate::recorder::unix_now(), failure: None };
-        connection.remember(path.to_owned(), scope, observation.clone());
+        {
+            let mut snapshot = self.snapshot.lock().expect("device snapshot lock");
+            if path == crate::app::IDENTITY_PATH {
+                let serial = crate::app::serial_of(&observation.value)?;
+                snapshot.transport_failure = None;
+                snapshot.refused.remove(&scope);
+                if snapshot.serial.replace(serial).is_some_and(|previous| previous != serial) {
+                    snapshot.observations.clear();
+                    snapshot.generation += 1;
+                }
+            }
+            if snapshot.observation(path, scope).is_some_and(|old| old.value != observation.value) {
+                snapshot.invalidate_discovery(path, scope);
+            }
+            snapshot.remember(path, scope, observation.clone());
+        }
         observe(&observation.value);
         Ok(observation)
     }
 
-    pub(crate) async fn offline(&self) -> bool {
-        self.connection.lock().await.outage.is_some()
+    pub(crate) fn offline(&self) -> bool {
+        self.snapshot.lock().expect("device snapshot lock").transport_failure.is_some()
     }
 
     pub(crate) fn serial(&self) -> Option<u64> {
-        *self.serial.lock().expect("device identity lock")
+        self.snapshot.lock().expect("device snapshot lock").serial
     }
 
-    pub(crate) async fn discovery_generation(&self) -> u64 {
-        self.connection.lock().await.generation
+    pub(crate) fn access_error(&self, scope: [u8; 32]) -> Option<DeviceError> {
+        let snapshot = self.snapshot.lock().expect("device snapshot lock");
+        snapshot.refused.get(&scope).or(snapshot.trust_failure.as_ref()).cloned()
     }
 
-    pub(crate) async fn remember_discovery(&self, credentials: &Credentials, serial: u64, generation: u64, observation: Observed) {
-        let mut connection = self.connection.lock().await;
-        if self.serial() == Some(serial) && connection.generation == generation {
-            connection.remember("discovery".into(), credentials.scope(), observation);
+    /// Distinguishes a failed address from a device that can no longer be observed in this round.
+    pub(crate) async fn check_observation(&self, credentials: &Credentials, serial: u64, error: Option<&DeviceError>) -> Result<(), DeviceError> {
+        if let Some(error) = error {
+            if error.transport_failure() {
+                self.get(credentials, crate::app::IDENTITY_PATH).await?;
+            } else if error.stops_capture() {
+                return Err(error.clone());
+            }
+        }
+        self.check_serial(serial)
+    }
+
+    fn check_serial(&self, serial: u64) -> Result<(), DeviceError> {
+        if self.serial().is_some_and(|current| current != serial) {
+            return Err(DeviceError::InvalidResponse { detail: "the SmartGuard serial number has changed".into() });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn discovery_generation(&self) -> u64 {
+        self.snapshot.lock().expect("device snapshot lock").generation
+    }
+
+    pub(crate) fn remember_discovery(&self, credentials: &Credentials, serial: u64, generation: u64, observation: Observed) {
+        let mut snapshot = self.snapshot.lock().expect("device snapshot lock");
+        if snapshot.serial == Some(serial) && snapshot.generation == generation {
+            snapshot.remember(crate::app::DISCOVERY_PATH, credentials.scope(), observation);
         }
     }
 
-    pub(crate) async fn last_discovery(&self, credentials: &Credentials, serial: u64, error: &DeviceError) -> Option<Observed> {
-        let connection = self.connection.lock().await;
-        if self.serial() != Some(serial) { return None; }
-        let observation = connection.observation("discovery", credentials.scope())?;
-        Some(Observed { failure: Some(error.clone()), ..observation.clone() })
+    pub(crate) fn cached(&self, credentials: &Credentials, serial: u64, path: &str) -> Result<Option<Observed>, DeviceError> {
+        self.snapshot.lock().expect("device snapshot lock").cached(serial, path, credentials.scope())
+    }
+
+    pub(crate) fn datapoint_observations(&self, credentials: &Credentials, serial: u64) -> Vec<DatapointObservation> {
+        use catalogue::{Unit, graphs::Series};
+        let snapshot = self.snapshot.lock().expect("device snapshot lock");
+        if snapshot.serial != Some(serial) { return Vec::new(); }
+        let prefix = Unit::Controller.device_base(serial);
+        snapshot.observations.get(&credentials.scope()).into_iter().flatten().filter_map(|(path, entry)| {
+            let (unit, id) = path.strip_prefix(&prefix)?.split_once("/datapoints/")?;
+            let unit = if unit.is_empty() { Unit::Controller } else { Unit::parse(unit.strip_prefix('/')?)? };
+            Some(DatapointObservation {
+                series: Series::new(unit, id.parse().ok()?), reading: entry.last.clone(), error: entry.error.clone(),
+            })
+        }).collect()
     }
 
     pub(crate) async fn get_response(&self, credentials: &Credentials, path: &str) -> Result<(u16, String), DeviceError> {
@@ -523,8 +605,10 @@ impl Device {
     }
 
     /// Writes `{"value": …}` to a datapoint; any 2xx status counts as accepted.
-    pub async fn post_value(&self, credentials: &Credentials, path: &str, value: &Value) -> Result<(), DeviceError> {
+    pub async fn post_value(&self, credentials: &Credentials, serial: u64, path: &str, value: &Value) -> Result<(), DeviceError> {
         let mut connection = self.connection.lock().await;
+        self.check_serial(serial)?;
+        if self.access_error(credentials.scope()) == Some(DeviceError::Unauthorized) { return Err(DeviceError::Unauthorized); }
         let (status, text) = self.send(&mut connection, credentials, path, Some(value)).await?;
         if (200..300).contains(&status) {
             Ok(())
@@ -638,6 +722,7 @@ mod tests {
         let device = device(listener.local_addr().unwrap().port());
         let serving = tokio::spawn(async move {
             for answer in [
+                "HTTP/1.1 200 OK\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"serialNumber\":1}",
                 "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"value\":1}",
                 "HTTP/1.1 403 Forbidden\r\nContent-Length: 20\r\nConnection: close\r\n\r\nno",
             ] {
@@ -648,10 +733,11 @@ mod tests {
             }
         });
         let path = "/datapoints/1";
+        device.get(&login(), crate::app::IDENTITY_PATH).await.unwrap();
         assert_eq!(device.get_value(&login(), path).await.unwrap(), 1);
-        assert!(matches!(device.read(&login(), path, true).await, Err(DeviceError::Forbidden)));
+        assert_eq!(device.get_value(&login(), path).await.unwrap_err(), DeviceError::Forbidden);
         serving.await.unwrap();
-        assert!(device.read(&login(), path, true).await.is_err(), "the previous authorized value was removed");
+        assert!(matches!(device.cached(&login(), 1, path), Err(DeviceError::Forbidden)), "the previous authorized value was removed");
     }
 
     #[tokio::test]
@@ -659,7 +745,9 @@ mod tests {
         use axum::http::{HeaderMap, header};
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let device = device(listener.local_addr().unwrap().port());
-        let app = axum::Router::new().route("/config", axum::routing::get(|headers: HeaderMap| async move {
+        let app = axum::Router::new().route(crate::app::IDENTITY_PATH, axum::routing::get(|| async {
+            axum::Json(serde_json::json!({ "serialNumber": 1 }))
+        })).route("/config", axum::routing::get(|headers: HeaderMap| async move {
             let first = headers[header::AUTHORIZATION] == "Basic YTp4"; // a:x
             axum::Json(serde_json::json!({ "label": if first { "first" } else { "second" } }))
         }));
@@ -669,18 +757,20 @@ mod tests {
         });
         let first = Credentials { username: "a".into(), password: "x".into() };
         let second = Credentials { username: "b".into(), password: "x".into() };
+        device.get(&first, crate::app::IDENTITY_PATH).await.unwrap();
         for (login, label) in [(&first, "first"), (&second, "second")] {
             assert_eq!(device.get(login, "/config").await.unwrap()["label"], label);
         }
         stop.send(()).unwrap();
         serving.await.unwrap();
+        assert!(device.get(&first, crate::app::IDENTITY_PATH).await.unwrap_err().transport_failure());
         for (login, label) in [(&first, "first"), (&second, "second")] {
-            let cached = device.read(login, "/config", true).await.unwrap();
+            let cached = device.cached(login, 1, "/config").unwrap().unwrap();
             assert_eq!(cached.value["label"], label);
             assert!(cached.failure.is_some());
         }
         let changed = Credentials { username: first.username, password: "changed".into() };
-        assert!(device.read(&changed, "/config", true).await.is_err());
+        assert!(device.cached(&changed, 1, "/config").is_err());
     }
 
     /// The longest any wait of these tests may last: the retry delay of 0.5 s plus a connection and an
@@ -786,7 +876,7 @@ mod tests {
                 drop(stream);
             }
         });
-        let error = bounded("the call", device(port).post_value(&login(), "/api/v1/1001/1/datapoints/5201", &serde_json::json!(22))).await.expect_err("dropped");
+        let error = bounded("the call", device(port).post_value(&login(), 1, "/api/v1/1001/1/datapoints/5201", &serde_json::json!(22))).await.expect_err("dropped");
         assert!(matches!(error, DeviceError::Unreachable { .. }), "{error:?}");
         assert_eq!(accepted.load(Ordering::SeqCst), 1, "a write that may have reached the device is sent once");
     }

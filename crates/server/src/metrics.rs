@@ -404,7 +404,7 @@ pub fn exposition(snapshot: &Snapshot, login_usable: bool, recorder_interval: f6
     let mut reachable = Family::new("meiertobler_device_reachable", "gauge", "1 when the SmartGuard answered the last recorder round, 0 after no connection, a timeout or a certificate failure.");
     reachable.add_some(vec![], device.map(|d| if matches!(d, DeviceView::Failed { reachable: false }) { 0.0 } else { 1.0 }));
     families.push(reachable);
-    let mut poll = Family::new("meiertobler_last_successful_poll_timestamp_seconds", "gauge", "Unix time of the last recorder round whose device reads succeeded.");
+    let mut poll = Family::new("meiertobler_last_successful_poll_timestamp_seconds", "gauge", "Unix time of the last completed sampling round.");
     poll.add_some(vec![], snapshot.last_poll.map(|t| t as f64));
     families.push(poll);
     let mut poll_errors = Family::new(

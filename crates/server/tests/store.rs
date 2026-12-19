@@ -3082,20 +3082,35 @@ fn round() -> std::collections::BTreeMap<Series, meiertobler_ui::metrics::Observ
 
 #[tokio::test]
 async fn system_lists_only_recorded_unconnected_and_unsupported_points_without_reading_the_device() {
-    use meiertobler_ui::metrics::Observation;
+    use meiertobler_ui::device::DeviceError;
+    use smartguard_fake::{Fault, FaultKind};
+
     let (fake, state, cookie, csrf) = logged_in(&[]).await;
     let requests = format!("http://{}/_fake/requests", fake.control_address);
     let client = reqwest::Client::new();
+    fake.force(Unit::sub(1, 1), 1002, json!(-273.15));
+    fake.force(Unit::sub(1, 2), 1002, Value::Null);
+    fake.add_fault(Fault { kind: FaultKind::NotFound, path: Some("/datapoints/1101".into()), method: None });
+    client.post(format!("http://{}/_fake/status", fake.control_address))
+        .json(&json!({"unit": "1/1", "id": 5804, "status": 416}))
+        .send().await.unwrap().error_for_status().unwrap();
+    let credentials = recorder_login();
+    let serial = 42424242;
+    let before = unix_now();
+    for (unit, id) in [(Unit::Controller, 1115), (Unit::sub(1, 1), 5003), (Unit::sub(1, 1), 1002), (Unit::sub(1, 2), 1002)] {
+        state.device.get_value(&credentials, &unit.datapoint_path(serial, id)).await.unwrap();
+    }
+    assert_eq!(state.device.get_value(&credentials, &Unit::Controller.datapoint_path(serial, 1101)).await.unwrap_err(), DeviceError::NotFound);
+    assert_eq!(state.device.get_value(&credentials, &Unit::sub(1, 1).datapoint_path(serial, 5804)).await.unwrap_err(), DeviceError::NotAvailable);
+    let after = unix_now();
     client.delete(&requests).send().await.unwrap().error_for_status().unwrap();
-    let mut values = round();
-    values.insert(Series::new(Unit::sub(1, 1), 1002), Observation::of(&catalogue::Reading::Missing { raw: json!(-273.15) }));
-    values.insert(Series::new(Unit::sub(1, 2), 1002), Observation::of(&catalogue::Reading::Missing { raw: Value::Null }));
-    values.insert(Series::new(Unit::Controller, 1101), Observation::Failed);
-    values.insert(Series::new(Unit::sub(1, 1), 5804), Observation::Unavailable);
-    state.monitor.round_read(100, values);
+
     let (status, inactive) = call(&state, &cookie, &csrf, "GET", "/api/units/inactive", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(inactive, json!({"1/1/1002": 100, "1/1/5804": 100}));
+    assert_eq!(inactive.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), ["1/1/1002", "1/1/5804"]);
+    for at in inactive.as_object().unwrap().values() {
+        assert!((before..=after).contains(&at.as_i64().unwrap()), "{inactive}");
+    }
     let called: Vec<Value> = client.get(requests).send().await.unwrap().json().await.unwrap();
     assert!(called.is_empty());
 }

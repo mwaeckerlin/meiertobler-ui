@@ -1,4 +1,4 @@
-//! Last successful reads of this signed-in session. Only device data can survive a reload.
+//! Last successful display reads of the verified browser session.
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -14,6 +14,7 @@ pub(super) struct Entry {
 // the number of these entries and the memory used by large history responses.
 const MAX_ENTRIES: usize = 512;
 const MAX_BYTES: usize = 12 * 1024 * 1024;
+const MAX_PERSISTED_ENTRY_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Default)]
 struct Memory {
@@ -57,19 +58,25 @@ pub(super) fn device_path(path: &str) -> bool {
 }
 
 pub(super) fn cacheable(path: &str) -> bool {
-    device_path(path) || matches!(path.split('?').next().unwrap_or(path),
-        "/api/view" | "/api/history" | "/api/recorder" | "/api/energy/report" | "/api/energy/settings" |
+    let path = path.split('?').next().unwrap_or(path);
+    device_path(path) || matches!(path,
+        "/api/view" | "/api/history" | "/api/recorder" | "/api/units/inactive" | "/api/energy/report" | "/api/energy/settings" |
         "/api/operating" | "/api/changes" | "/api/changes/latest" | "/api/problems")
 }
 
-fn storage() -> Option<web_sys::Storage> {
-    web_sys::window()?.session_storage().ok()?
+pub(super) fn key(path: &str) -> &str {
+    path.strip_suffix("?renew=false").or_else(|| path.strip_suffix("&renew=false")).unwrap_or(path)
+}
+
+fn storage() -> impl Iterator<Item = web_sys::Storage> {
+    web_sys::window().into_iter().flat_map(|window| [window.local_storage(), window.session_storage()])
+        .filter_map(|storage| storage.ok().flatten())
 }
 
 fn prefix() -> String { format!("meiertobler-ui:{}:read-cache:", super::base()) }
 
 fn storage_key(path: &str) -> Option<String> {
-    if !device_path(path) { return None; }
+    if !cacheable(path) { return None; }
     let scope = super::SESSION.with(|session| session.with_untracked(|info| info.as_ref()?.cache_scope.clone()))?;
     Some(format!("{}{scope}:{path}", prefix()))
 }
@@ -79,29 +86,49 @@ fn storage_key(path: &str) -> Option<String> {
 pub(super) fn switch(scope: Option<&str>) {
     MEMORY.with(|memory| *memory.borrow_mut() = Memory::default());
     SERVED.with(|served| served.set(HashMap::new()));
-    let Some(storage) = storage() else { return };
     let prefix = prefix();
     let keep = scope.map(|scope| format!("{prefix}{scope}:"));
-    for i in (0..storage.length().unwrap_or_default()).rev() {
-        if let Ok(Some(key)) = storage.key(i)
-            && key.starts_with(&prefix) && !keep.as_ref().is_some_and(|namespace| key.starts_with(namespace)) {
-            let _ = storage.remove_item(&key);
+    for storage in storage() {
+        for i in (0..storage.length().unwrap_or_default()).rev() {
+            if let Ok(Some(key)) = storage.key(i)
+                && key.starts_with(&prefix) && !keep.as_ref().is_some_and(|namespace| key.starts_with(namespace)) {
+                let _ = storage.remove_item(&key);
+            }
         }
     }
 }
 
+fn persist(storage: &web_sys::Storage, key: &str, namespace: &str, json: &str) -> bool {
+    if storage.set_item(key, json).is_ok() { return true; }
+    let mut older = (0..storage.length().unwrap_or_default()).filter_map(|index| {
+        let key = storage.key(index).ok()??;
+        if !key.starts_with(namespace) { return None; }
+        let body = storage.get_item(&key).ok()??;
+        let entry: Entry = serde_json::from_str(&body).ok()?;
+        Some((entry.observed_at, key))
+    }).collect::<Vec<_>>();
+    older.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+    for (_, old_key) in older {
+        let _ = storage.remove_item(&old_key);
+        if storage.set_item(key, json).is_ok() { return true; }
+    }
+    false
+}
+
 pub(super) fn store(path: &str, entry: Entry) {
-    if let Some((key, storage)) = storage_key(path).zip(storage())
-        && let Ok(json) = serde_json::to_string(&entry) {
-        let _ = storage.set_item(&key, &json);
+    if let Some(key) = storage_key(path)
+        && let Ok(json) = serde_json::to_string(&entry)
+        && json.len() <= MAX_PERSISTED_ENTRY_BYTES
+        && let Some(namespace) = key.strip_suffix(path) {
+        let _ = storage().any(|storage| persist(&storage, &key, namespace, &json));
     }
     MEMORY.with(|memory| memory.borrow_mut().insert(path, entry));
 }
 
 pub(super) fn forget(path: &str) {
     MEMORY.with(|memory| memory.borrow_mut().remove(path));
-    if let Some((key, storage)) = storage_key(path).zip(storage()) {
-        let _ = storage.remove_item(&key);
+    if let Some(key) = storage_key(path) {
+        for storage in storage() { let _ = storage.remove_item(&key); }
     }
     served(path, None);
 }
@@ -115,12 +142,20 @@ pub(super) fn get(path: &str) -> Option<Entry> {
     MEMORY.with(|memory| memory.borrow().entries.iter().find(|(key, _)| key == path).map(|(_, v)| v.clone()))
         .or_else(|| {
             let key = storage_key(path)?;
-            let storage = storage()?;
-            let entry = serde_json::from_str::<Entry>(&storage.get_item(&key).ok()??).ok()
-                .filter(|entry| entry.observed_at.is_finite() && entry.observed_at > 0.0);
-            if entry.is_none() { let _ = storage.remove_item(&key); }
-            entry
+            storage().find_map(|storage| {
+                let data = storage.get_item(&key).ok()??;
+                let entry = serde_json::from_str::<Entry>(&data).ok()
+                    .filter(|entry| entry.observed_at.is_finite() && entry.observed_at > 0.0);
+                if entry.is_none() { let _ = storage.remove_item(&key); }
+                entry
+            })
         })
+}
+
+pub(super) fn seed(path: &str, at: f64) {
+    if !MEMORY.with(|memory| memory.borrow().entries.iter().any(|(key, _)| key == path)) {
+        served(path, Some(at));
+    }
 }
 
 pub(super) fn served(path: &str, at: Option<f64>) {
@@ -142,7 +177,7 @@ pub(super) fn cached_at(path: &str) -> Option<f64> {
 mod tests {
     use super::*;
     #[test]
-    fn only_device_reads_persist_and_authentication_is_never_cached() {
+    fn only_display_reads_persist_and_authentication_is_never_cached() {
         for path in ["/api/units", "/api/device/identity", "/api/units/controller/datapoints/1115", "/api/units/1/1/config"] {
             assert!(device_path(path));
         }
@@ -150,6 +185,10 @@ mod tests {
             assert!(!cacheable(path));
         }
         assert!(cacheable("/api/history?series=controller/1115"));
+        assert!(cacheable("/api/view"));
+        assert!(cacheable("/api/units/inactive?renew=false"));
+        assert_eq!(key("/api/history?series=controller/1115&renew=false"), "/api/history?series=controller/1115");
+        assert_eq!(key("/api/recorder?renew=false"), "/api/recorder");
         assert!(!device_path("/api/operating"));
     }
 }

@@ -47,7 +47,7 @@ pub fn login_text(login: &RecorderLogin) -> String {
 /// action of its own, outside the draft of the page.
 #[component]
 fn RecorderLoginPanel(may_configure: bool) -> impl IntoView {
-    let answer = RwSignal::new(None::<Result<RecorderAnswer, Failure>>);
+    let answer = RwSignal::new(crate::state::cached::<RecorderAnswer>("/api/recorder").map(Ok));
     let busy = RwSignal::new(false);
     let failure = RwSignal::new(None::<Failure>);
     let started = generation();
@@ -144,9 +144,13 @@ fn mark_invalid(ids: &[String], marked: StoredValue<Vec<String>>) {
 
 #[component]
 pub fn OperatingPage() -> impl IntoView {
-    let operating = RwSignal::new(None::<Result<OperatingAnswer, Failure>>);
-    let initial_operating = RwSignal::new(None::<Result<OperatingAnswer, Failure>>);
-    let drafts = RwSignal::new(Drafts::new());
+    let initial = crate::state::cached::<OperatingAnswer>("/api/operating").map(|mut answer| {
+        answer.may_configure = false;
+        answer
+    });
+    let drafts = RwSignal::new(initial.as_ref().map_or_else(Drafts::new, |a| drafts_of(&a.fields)));
+    let operating = RwSignal::new(initial.clone().map(Ok));
+    let initial_operating = RwSignal::new(initial.map(Ok));
     let errors = RwSignal::new(BTreeMap::<String, Failure>::new());
     let energy = EnergyForm::load();
     // every input and choice of the form counts as an edit; the energy editor changes its draft
@@ -159,7 +163,10 @@ pub fn OperatingPage() -> impl IntoView {
     // the stored values become the draft again, as after loading the page
     let load_operating = move || async move {
         let started = generation();
-        let result = get::<OperatingAnswer>("/api/operating").await;
+        let result = crate::state::get_observed::<OperatingAnswer>("/api/operating", "/api/operating").await.map(|(mut answer, _, failure)| {
+            if failure.is_some() { answer.may_configure = false; }
+            answer
+        });
         if !is_current(started) {
             return;
         }

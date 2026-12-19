@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
-import { base, card, cardRows, chooseLanguage, chooseLevel, csrf, fake, loggedIn, openChartMenu, openChartTable, openPage, postgresSql as sql, overviewReady, reset, resetView, type Variant } from './stack'
+import { base, card, cardRows, chooseLanguage, chooseLevel, csrf, fake, loggedIn, observedDatapoint, openChartMenu, openChartTable, openPage, postgresSql as sql, overviewReady, reset, resetView, type Variant } from './stack'
 // @ts-expect-error the stack module is plain JavaScript
 import { compose, stackState, waitFor } from '../stack.mjs'
 
@@ -341,8 +341,9 @@ test('F7 F8 an unavailable controller mode appears on the timeline only after a 
   // An active lock marks the historical window even when the controller currently reports an idle lock.
   await sql(`INSERT INTO history_raw (series,t,v) VALUES ('controller/2053',${referenceTime},1);`)
   const refused = async () => {
-    const answer = await page.request.get(`${base('postgres')}/api/units/controller/datapoints/1106`)
-    expect(await answer.json()).toMatchObject({ code: 'device_not_available', params: { status: 416 } })
+    await expect.poll(() => observedDatapoint(page, 'postgres', unit, id)).toMatchObject({
+      status: 502, body: { code: 'device_not_available', params: { status: 416 } }
+    })
   }
   const timeline = chart(page, 'Betriebszustände über die Zeit')
   const mode = timeline.locator('.chart-options .table tbody th', { hasText: 'Betriebsart von SmartGuard' })

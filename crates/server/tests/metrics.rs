@@ -6,7 +6,7 @@ use axum::http::{Request, StatusCode, header};
 use catalogue::{Catalogue, Unit};
 use http_body_util::BodyExt;
 use meiertobler_ui::app::{AppState, discover_units, router};
-use meiertobler_ui::device::Credentials;
+use meiertobler_ui::device::{Credentials, DeviceError};
 use meiertobler_ui::metrics::{self, CONTENT_TYPE, monitored_series};
 use meiertobler_ui::recorder::sample;
 use meiertobler_ui::settings::Settings;
@@ -217,23 +217,80 @@ async fn a_lost_connection_leaves_reachability_0_and_counts_its_cause() {
     let state = with_metrics(&fake).await;
     round(&state).await.expect("a first round");
     fake.drop_connections(1, Some("/datapoints/1115"));
-    let failed = round(&state).await.expect_err("the dropped connection fails the round");
-    assert!(format!("{failed:?}").contains("Unreachable"), "{failed:?}");
+    fake.force(Unit::sub(1, 1), 1001, json!(46.0));
+    round(&state).await.expect("the device identity and other datapoints still answer");
+    let partial = scrape(&state).await;
+    let last_poll = sample_value(&partial, "meiertobler_last_successful_poll_timestamp_seconds");
+    assert!(last_poll.is_some(), "the completed round has a timestamp:\n{partial}");
+    for (series, value) in [
+        ("meiertobler_device_reachable", Some(1.0)),
+        ("meiertobler_device_errors_known", Some(1.0)),
+        ("meiertobler_poll_errors_total{reason=\"unreachable\"}", Some(1.0)),
+        ("meiertobler_recorder_errors_total{source=\"device\"}", Some(0.0)),
+        ("meiertobler_flow_celsius{circuit=\"50\"}", Some(46.0)),
+        ("meiertobler_outdoor_celsius", None),
+        ("meiertobler_reading_missing{unit=\"controller\",datapoint=\"1115\"}", None),
+    ] {
+        assert_eq!(sample_value(&partial, series), value, "{series}:\n{partial}");
+    }
+
+    let credentials = login();
+    let discovery = discover_units(&state, &credentials).await.expect("the device still answers");
+    let series = monitored_series(Catalogue::embedded(), &discovery.enabled());
+    fake.drop_connections(100, None);
+    let failed = sample(&state, &credentials, discovery.serial, &series).await.expect_err("the device stopped answering");
+    assert!(matches!(failed, meiertobler_ui::recorder::RecorderError::Device { error: DeviceError::Unreachable { .. } }), "{failed:?}");
     let text = scrape(&state).await;
     for (series, value) in [
         ("meiertobler_device_reachable", Some(0.0)),
         ("meiertobler_device_errors_known", Some(0.0)),
-        ("meiertobler_poll_errors_total{reason=\"unreachable\"}", Some(1.0)),
+        ("meiertobler_poll_errors_total{reason=\"unreachable\"}", Some(2.0)),
         ("meiertobler_poll_errors_total{reason=\"http\"}", Some(0.0)),
         ("meiertobler_recorder_errors_total{source=\"device\"}", Some(1.0)),
+        ("meiertobler_last_successful_poll_timestamp_seconds", last_poll),
+        ("meiertobler_flow_celsius{circuit=\"50\"}", None),
         ("meiertobler_outdoor_celsius", None),
     ] {
         assert_eq!(sample_value(&text, series), value, "{series}:\n{text}");
     }
-    assert!(text.contains("meiertobler_last_successful_poll_timestamp_seconds "), "the time of the last good round stays:\n{text}");
     assert!(!text.contains("meiertobler_reading_missing"), "{text}");
+    fake.drop_connections(0, None);
     round(&state).await.expect("the device answers again");
-    assert_eq!(sample_value(&scrape(&state).await, "meiertobler_device_reachable"), Some(1.0));
+    let recovered = scrape(&state).await;
+    assert_eq!(sample_value(&recovered, "meiertobler_device_reachable"), Some(1.0));
+    assert!(sample_value(&recovered, "meiertobler_outdoor_celsius").is_some(), "{recovered}");
+}
+
+#[tokio::test]
+async fn a_service_without_a_database_observes_the_device_and_exposes_only_service_metrics() {
+    let fake = start_fake().await;
+    let token = token_file(TOKEN);
+    let directory = token.parent().unwrap();
+    let username = directory.join("device-user");
+    let password = directory.join("device-password");
+    std::fs::write(&username, USER).unwrap();
+    std::fs::write(&password, PASSWORD).unwrap();
+    let state = meiertobler_ui::build(settings(&fake, &[
+        ("METRICS_PORT", "8619"),
+        ("METRICS_TOKEN_FILE", token.to_str().unwrap()),
+        ("SMARTGUARD_USERNAME_FILE", username.to_str().unwrap()),
+        ("SMARTGUARD_PASSWORD_FILE", password.to_str().unwrap()),
+        ("RECORDER_INTERVAL", "1s"),
+    ])).await;
+    std::fs::remove_dir_all(directory).unwrap();
+    let state = state.expect("the service starts");
+    meiertobler_ui::spawn_background(state.clone());
+
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while fake.arrivals().iter().filter(|(method, path)| method == "GET" && path.ends_with("/datapoints/1115")).count() < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("the server observes the device periodically without a browser session");
+    let text = scrape(&state).await;
+    assert_eq!(sample_value(&text, "meiertobler_recorder_login_usable"), Some(0.0));
+    assert_eq!(sample_value(&text, "meiertobler_device_reachable"), None);
+    assert_eq!(sample_value(&text, "meiertobler_outdoor_celsius"), None);
+    assert_eq!(sample_value(&text, "meiertobler_last_successful_poll_timestamp_seconds"), None);
 }
 
 #[tokio::test]

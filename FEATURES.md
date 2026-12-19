@@ -109,7 +109,7 @@ Every recognised part of the installation has a page. «Profi» shows all the pa
 - The page names the part, the label the SmartGuard holds for it and whether it is in use on this installation.
 - Three tables group readings, states and writable settings. Each row shows the datapoint name, value, unit and documented range. At «Profi» the datapoint number appears beside its name (F29).
 - Writable datapoints have a compact «Bearbeiten» action beside the value. It opens the editor and focuses its field when the current display level permits editing. Below the required level, it opens an explanation with «Zu ‹Stufe› wechseln». Only that explicit choice changes the level and opens the same field. Dismissing the explanation preserves the level and value. The adjacent history action remains available when the change log is active (F19).
-- Every row reads its value when the page opens and follows recorder updates over WebSocket. While the recorder does not deliver that datapoint, the row reads it from the SmartGuard at the configured recording interval.
+- Every row shows the browser's last reading for this session when available. It fetches the current server observation when the page opens and follows updates over WebSocket. While the WebSocket does not deliver that datapoint, the row reads the server cache at the configured recording interval.
 - A missing sensor value (−273.15°C) or no value has its own missing-reading message. A boolean supplied for the documented integer point 2053 uses its translated option label without a type warning. Out-of-range values and unknown options keep their value with an explanatory note.
 - A datapoint rejected or not offered by the SmartGuard has no tile or state-timeline row. Status 416 appears as an unavailable, read-only entry on the part’s page at «Profi» and in System diagnostics (F10). Other permanent refusals show unavailable text with technical details. A failed tile shows unavailable text and its cause below the value.
 - A failed read can retain the last successful reading, including a confirmed or differing write read-back, with its cause, actual read time and an age that updates while the page stays open. An unconfirmed requested value never becomes a measurement.
@@ -195,7 +195,11 @@ With usable credentials, the service reads every documented readable datapoint o
 
 ## F9 Live Graphs
 
-With recording enabled, the browser receives each completed recorder round on the signed-in WebSocket connection. The overview updates recorded charts and current readings, the component tables update their displayed readings, and the current energy report and open operating history update in place. These updates share the recorder readings, keep fixed historical periods and pending inputs, and leave the device command to the user. The overview continues its normal refresh when recorder updates stop arriving.
+The server reads the SmartGuard on its recording interval with the configured device login and with each distinct device login of an active session. A login used by the recorder shares that observation, and a configured recorder continues when the browser closes. Ordinary browser reads return the server's observations without sending requests to the SmartGuard. Every signed-in view opens as soon as the application session is verified. Available browser data appears first, then responses from the server and later observations. The startup retry action appears after a failed load.
+
+The browser receives each completed observation round on the signed-in WebSocket connection. The overview updates recorded charts and current readings, the component tables update their displayed readings, and the current energy report and open operating history update in place. These updates keep fixed historical periods and pending inputs. The overview continues to read the server cache when WebSocket updates stop arriving.
+
+The server also observes the parts accessible from System, including inactive parts and the other heat-pump models. It refreshes those observations at the configured settings interval.
 
 Without a database or without a recorder login, nothing is recorded; the overview says «Ohne Aufzeichnung: die Grafiken zeigen die Werte seit dem Öffnen dieser Seite.» and draws the values it read since the page opened.
 

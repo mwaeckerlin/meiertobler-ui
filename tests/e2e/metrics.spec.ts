@@ -38,9 +38,8 @@ async function until (what: string, holds: (text: string) => boolean): Promise<s
 }
 
 /**
- * Resets the fake to the given heat pump model and lets the recorder of app-metrics discover it: every
- * read of the outdoor temperature fails until the recorder reported a failed round, so its next round
- * discovers the installation again.
+ * Resets the fake to the given heat pump model and waits for the recorder to discover it after
+ * losing and recovering the device connection.
  */
 async function useModel (model: 1007 | 1004): Promise<string> {
   await reset()
@@ -48,7 +47,7 @@ async function useModel (model: 1007 | 1004): Promise<string> {
     await fake('values', 'POST', { unit: 'controller', id: 1101, value: 1004 })
     await fake('config', 'POST', { unit: '1004/1', config: { label: 'Wärmepumpe', enabled: true } })
   }
-  await fake('drop', 'POST', { count: 1_000_000, path: '/datapoints/1115' })
+  await fake('drop', 'POST', { count: 1_000_000, path: '/system/device/identity' })
   await until('a failed round', (t) => value(t, 'meiertobler_device_reachable') === 0)
   await fake('drop', 'POST', { count: 0 })
   const marker = model === 1004 ? 'meiertobler_heat_pump_status{heat_pump="1",status="off"} 1' : 'meiertobler_compressor_starts_total{heat_pump="1"} '
@@ -172,7 +171,7 @@ test('F25 with the token /metrics shows the values of the SmartGuard, and Promet
 test('F25 a lost connection to the SmartGuard shows reachability 0 and counts its cause', async () => {
   test.setTimeout(240_000)
   const before = value(await useModel(1007), 'meiertobler_poll_errors_total{reason="unreachable"}') ?? 0
-  await fake('drop', 'POST', { count: 1_000_000, path: '/datapoints/1115' })
+  await fake('drop', 'POST', { count: 1_000_000, path: '/system/device/identity' })
   const lost = await until('a lost connection', (t) => value(t, 'meiertobler_device_reachable') === 0)
   expect(value(lost, 'meiertobler_device_errors_known')).toBe(0)
   expect(value(lost, 'meiertobler_poll_errors_total{reason="unreachable"}')).toBeGreaterThan(before)

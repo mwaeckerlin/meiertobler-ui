@@ -305,6 +305,7 @@ services:
       <<: *pin
       # the only case on this variant lets its session idle out; the environment value may be as short as 1s
       SESSION_IDLE_TIMEOUT: 3s
+      RECORDER_INTERVAL: 1s
     ports:
       - "127.0.0.1:${TEST_PORT_EXPIRY:-18085}:8080"
 

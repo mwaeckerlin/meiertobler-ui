@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { base, chooseLevel, datapointsOf, fake, loggedIn, openPage, requests, reset, settled } from './stack'
+import { base, chooseLevel, entriesOf, fake, loggedIn, openPage, reset, settled, useHttpReadings } from './stack'
 
 test.beforeEach(async () => { await reset() })
 
@@ -67,10 +67,9 @@ test('F4 F8 System updates its inactive datapoints after a recorder round', asyn
     socket.on('framereceived', ({ payload }) => {
       if (typeof payload !== 'string') return
       const frame = JSON.parse(payload)
-      if (frame.readings) liveState = {
-        available: Object.hasOwn(frame.readings, key),
-        unavailable: frame.unavailable?.includes(key) === true
-      }
+      const available = Object.hasOwn(frame.readings ?? {}, key)
+      const unavailable = frame.unavailable?.includes(key) === true
+      if (available || unavailable) liveState = { available, unavailable }
     })
   })
   await loggedIn(page, 'postgres')
@@ -115,17 +114,13 @@ test('F3 expert unit pages show the installed datapoints in the catalogue', asyn
   for (const p of pages) {
     await page.goto(`${base('live')}${p.path}`)
     await expect(page.getByRole('heading', { level: 1, name: p.heading, exact: true })).toBeVisible()
-    await settled(page)
     const rows = page.locator('tr[data-datapoint]')
     const absent = p.unit === 'controller' ? [1106] : p.unit === '1/2' ? [1002, 5804] : p.unit.startsWith('1/') ? [5804] : []
-    await expect(rows).toHaveCount(datapointsOf(p.unit) - absent.length)
-    await expect(page.locator('tr[data-datapoint] .message.error')).toHaveCount(0)
-    const path = `/42424242/${p.unit === 'controller' ? '' : `${p.unit}/`}datapoints/`
-    const read = new Set((await requests()).filter(r => r.method === 'GET' && r.path.includes(path)).map(r => Number(r.path.split('/').at(-1))))
-    const shown = await rows.evaluateAll(elements => elements.map(row => Number(row.getAttribute('data-datapoint'))))
-    expect(read.size).toBe(datapointsOf(p.unit))
-    for (const id of absent) expect(read.delete(id)).toBe(true)
-    expect(new Set(shown)).toEqual(read)
+    const installed = entriesOf(p.unit).map(({ id }) => id).filter(id => !absent.includes(id)).sort((a, b) => a - b)
+    const shown = () => rows.evaluateAll(elements => elements.map(row => Number(row.getAttribute('data-datapoint'))).sort((a, b) => a - b))
+    await expect.poll(shown, { message: `installed catalogue datapoints for ${p.unit}` }).toEqual(installed)
+    await settled(page)
+    await expect(rows.locator('[data-reading-diagnostic="error"]')).toHaveCount(0)
   }
 })
 
@@ -171,6 +166,13 @@ test('F3 values are shown with unit, range and every device quirk as a state', a
 })
 
 test('F4 the system page shows identity, versions and the configuration of every unit', async ({ page }) => {
+  await useHttpReadings(page)
+  let versionReads = 0
+  await page.route(url => url.pathname === '/api/device/versions', route => {
+    versionReads += 1
+    if (versionReads === 1) return route.fulfill({ status: 503, json: { code: 'device_data_pending' } })
+    return route.continue()
+  })
   await fake('faults', 'POST', { kind: 'not_available', path: '/1007/9/config', method: 'GET' })
   await fake('faults', 'POST', { kind: 'service_unavailable', path: '/1007/8/config', method: 'GET' })
   await loggedIn(page, 'live')
@@ -178,6 +180,7 @@ test('F4 the system page shows identity, versions and the configuration of every
   await expect(page.locator('[data-field="serialNumber"]')).toHaveText('42424242')
   await expect(page.locator('[data-field="globalDeviceId"]')).toHaveText('4242')
   await expect(page.locator('[data-field="firmware"]')).toHaveText('1.15.4')
+  expect(versionReads).toBeGreaterThan(1)
   await expect(page.getByText('Wärmepumpen-Subsystem:', { exact: false })).toHaveCount(0)
   const pump = page.locator('table.units.enabled tr[data-unit="1007/1"]')
   await expect(pump.getByRole('link')).toHaveText('Panasonic')

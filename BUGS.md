@@ -455,3 +455,11 @@ Regression: `tests/e2e/changes.spec.ts`: F19 a write through the interface appea
 ### Recorder compilation
 
 The shared recorder migration omitted the codecs for existing SmartGuard readings and change-log authors. The application retains those codecs and their stored format. The server build and recorder and export tests cover the retained paths.
+
+## Fixed in 1.0.58
+
+### The startup screen waited for the SmartGuard and offered a premature retry
+
+The application waited for the device discovery and view preference requests before showing its pages. The server ran device reads for browser GETs, and the startup stylesheet displayed a retry after 12 seconds. Signed-in pages now use their verified browser cache and the server's latest observations. The server refreshes those observations independently, and the startup panel offers a retry after a failed load.
+
+Regression coverage: `tests/e2e/startup.spec.ts` and `crates/server/tests/proxy.rs`.

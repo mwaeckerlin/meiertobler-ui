@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
-import { base, card, cardRows, chooseLevel, deviceValue, fake, loggedIn, openEditor, openMenu, openPage, posts, reset, username, type Variant } from './stack'
+import { base, card, cardRows, chooseLevel, deviceValue, fake, loggedIn, observedDatapoint, openEditor, openMenu, openPage, posts, reset, username, type Variant } from './stack'
 import { clippedFindings, contrastFindings } from './audit'
 
 test.beforeEach(async () => { await reset() })
@@ -152,6 +152,9 @@ test('F21 a shift the device refuses is reported, and the value of the device st
 test('F21 a shift the device does not offer on a circuit has no control', async ({ page }) => {
   await fake('status', 'POST', { unit: '1/2', id: 5204, status: 416 })
   await shiftPage(page, 'live')
+  await expect.poll(() => observedDatapoint(page, 'live', '1/2', 5204)).toMatchObject({
+    status: 502, body: { code: 'device_not_available' }
+  })
   await expect(control(page, '1/2', 5203)).toBeVisible()
   await expect(control(page, '1/2', 5204)).toHaveCount(0)
   await expect(control(page, '1/1', 5204)).toBeVisible()

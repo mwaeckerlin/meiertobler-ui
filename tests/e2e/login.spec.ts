@@ -107,11 +107,11 @@ test('F2 a read that meets the session after the refusal names the refusal', asy
   const browserNow = await page.evaluate(() => Date.now())
   await page.clock.pauseAt(browserNow + 1_000)
   await fake('faults', 'POST', { kind: 'unauthorized' })
-  const first = await page.evaluate(async () => {
+  const reading = () => page.evaluate(async () => {
     const response = await fetch('/api/units/controller/datapoints/1101')
     return { status: response.status, code: (await response.json()).code }
   })
-  expect(first).toEqual({ status: 401, code: 'device_login_refused' })
+  await expect.poll(reading).toEqual({ status: 401, code: 'device_login_refused' })
   await page.clock.resume()
   await expect(page.locator('[data-reason="device_login_refused"]')).toContainText('akzeptiert die Zugangsdaten dieser Sitzung nicht mehr', { timeout: 30_000 })
 })

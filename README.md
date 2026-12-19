@@ -344,6 +344,8 @@ The sample starts the interface and MariaDB. Open `http://localhost:8467`; the s
 
 Sign in once with the SmartGuard account to enable recording. The service stores the username and encrypted password in the database and keeps the encryption key separately in its data volume. Recording then continues after signing out and after a restart. The sample preserves both volumes.
 
+The browser restores its last readings and view after verifying the signed-in session. The server supplies its latest observations while it regularly reads the SmartGuard. Live readings also work without a history database. With a configured device login, the server reads the SmartGuard even with every browser closed.
+
 With an `http://` address on the standard port, the service first checks for a SmartGuard over HTTPS without a proxy or sign-in credentials. If that port refuses the connection, the service can use the configured HTTP address. If `SMARTGUARD_CERT_SHA256` is set, it uses HTTPS and checks the certificate. An `http://` address with a nonstandard port uses HTTP.
 
 ### Configuration
@@ -454,7 +456,7 @@ On first use, the data directory must allow the service to create its key file. 
 
 A successful interface sign-in can still open the overview when its recording credentials cannot be saved. System and the settings page then explain the storage problem: a missing data directory, a key file that could not be created or written, an invalid or unreadable key file, or a failed database save. Fixing the key storage requires a service restart; a later successful SmartGuard sign-in can then supply recording credentials. System also shows the time of the last completed recording round.
 
-Without a configured database, graphs contain only readings collected since the page opened. An earlier measurement on an installation with two circuits, buffers and one heat pump counted 37 datapoints and roughly 10s per round with the default 250ms request gap. The actual number of reads depends on the parts and series being recorded. Browser requests share the same queue. The default recording interval is 60s.
+Without a configured database, graphs contain only readings collected since the page opened. An earlier measurement on an installation with two circuits, buffers and one heat pump counted 37 datapoints and roughly 10s per round with the default 250ms request gap. The actual number of reads depends on the parts and series being recorded. Writes and explicit device captures also use the paced device connection. The default recording interval is 60s.
 
 ### Stop, backup and logs
 
@@ -525,7 +527,7 @@ The names carry the prefix `meiertobler_` and their unit. `circuit` is `50`, `60
 | --- | --- |
 | `meiertobler_ui_build_info{version}` | 1, with the version of the interface |
 | `meiertobler_device_reachable` | 1 when the SmartGuard answered the last round, 0 after no connection, a timeout or a certificate failure |
-| `meiertobler_last_successful_poll_timestamp_seconds` | Unix time of the last round whose device reads succeeded |
+| `meiertobler_last_successful_poll_timestamp_seconds` | Unix time of the last completed sampling round |
 | `meiertobler_poll_errors_total{reason}` | failed device reads of the sampling rounds and discoveries of the recorder by `unreachable`, `timeout`, `tls`, `unauthorized`, `http` or `invalid_response`; status 416 counts as none, the settings rounds are not counted |
 | `meiertobler_recorder_last_write_timestamp_seconds` | Unix time of the last round the database accepted |
 | `meiertobler_recorder_interval_seconds` | the recorder interval in effect |

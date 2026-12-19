@@ -3,7 +3,7 @@
 use crate::changes::LastChange;
 use crate::format::{datapoint_label, is_refused, reading_text, signed_text, unit_name};
 use ui_kit::popover::Popover;
-use crate::state::{ChangesAnswer, DatapointAnswer, Failure, WriteAnswer, get, read, t, tf, units, write};
+use crate::state::{ChangesAnswer, DatapointAnswer, Failure, WriteAnswer, get, read_datapoint, t, tf, units, write};
 use crate::widgets::{ErrorBox, Help, WriteResult, refusal_text, write_feedback_needs_dismissal};
 use ui_kit::adjustments::{Adjustment, AdjustmentPanel, Stepper, StepperAction};
 use catalogue::{Datapoint, Refusal, Unit, shift, validate};
@@ -26,18 +26,24 @@ fn number_of(answer: &Option<Result<DatapointAnswer, Failure>>) -> Option<f64> {
 /// one step up, «Übernehmen» to write the new value; the answer stands in a popover at the button.
 #[component]
 fn ShiftControl(unit: Unit, dp: &'static Datapoint, latest: RwSignal<Option<ChangesAnswer>>, written: RwSignal<u32>) -> impl IntoView {
-    let current = RwSignal::new(None::<Result<DatapointAnswer, Failure>>);
+    let current = RwSignal::new(crate::state::last_known(unit, dp.id).map(|(answer, _)| Ok(answer)));
     let draft = RwSignal::new(None::<f64>);
     let busy = RwSignal::new(false);
     let refusal = RwSignal::new(None::<Refusal>);
     let outcome = RwSignal::new(None::<Result<WriteAnswer, Failure>>);
     let apply_button = NodeRef::<leptos::html::Button>::new();
-    let load = move || spawn_local(async move {
-        let result = read(unit, dp.id).await;
-        let _ = current.try_set(Some(result));
+    let load = move |renew| spawn_local(async move {
+        let result = read_datapoint(unit, dp.id, renew).await;
+        if !result.as_ref().is_err_and(crate::state::awaiting_device_snapshot) { let _ = current.try_set(Some(result)); }
     });
-    load();
-    crate::pages::on_connection_restored(load);
+    let updates = crate::live::updates();
+    Effect::new(move |previous: Option<()>| {
+        let _ = updates.get();
+        if let Some(reading) = crate::live::reading(unit, dp.id) {
+            current.set(Some(Ok(DatapointAnswer { reading, raw: Value::Null })));
+        } else { load(previous.is_none()); }
+    });
+    crate::pages::on_connection_restored(move || load(false));
 
     let reported = move || current.with(number_of);
     // the value between the buttons: the one the user stepped to, else the one the device reports
@@ -45,14 +51,14 @@ fn ShiftControl(unit: Unit, dp: &'static Datapoint, latest: RwSignal<Option<Chan
     let changed = move || matches!((draft.get(), reported()), (Some(d), Some(r)) if (d - r).abs() > 1e-6);
     let at = move |limit: Option<f64>| matches!((shown(), limit), (Some(v), Some(l)) if (v - l).abs() < 1e-6);
     let step = move |steps: i32| {
-        if crate::state::offline_target().is_some() { return }
+        if crate::state::offline_target().is_some() || crate::state::cached_at(unit, dp.id).is_some() { return }
         let Some(value) = draft.get_untracked().or_else(|| current.with_untracked(number_of)) else { return };
         draft.set(Some(shift::stepped(dp, value, steps)));
         refusal.set(None);
         outcome.set(None);
     };
     let apply = move |()| {
-        if crate::state::offline_target().is_some() { return }
+        if crate::state::offline_target().is_some() || crate::state::cached_at(unit, dp.id).is_some() { return }
         let Some(value) = draft.get_untracked() else { return };
         outcome.set(None);
         let valid = match validate(dp, &Value::from(value)) {
@@ -91,7 +97,7 @@ fn ShiftControl(unit: Unit, dp: &'static Datapoint, latest: RwSignal<Option<Chan
     let refused = Memo::new(move |_| matches!(current.get(), Some(Err(failure)) if is_refused(&failure)));
     let known = Memo::new(move |_| reported().is_some());
     let heading = format!("shift-{}-{}", unit.key().replace('/', "-"), dp.id);
-    let busy_or_offline = move || busy.get() || crate::state::offline_target().is_some();
+    let busy_or_offline = move || busy.get() || crate::state::offline_target().is_some() || crate::state::cached_at(unit, dp.id).is_some();
     let decrease = StepperAction {
         label: Signal::derive(move || signed_text(dp, -shift::STEP)),
         disabled: Signal::derive(move || busy_or_offline() || at(dp.min)),
@@ -148,17 +154,20 @@ fn ShiftControl(unit: Unit, dp: &'static Datapoint, latest: RwSignal<Option<Chan
 #[component]
 fn PoolTemperature(unit: Unit) -> impl IntoView {
     let dp = catalogue::Catalogue::embedded().find(unit, 5801).expect("catalogued pool setpoint");
-    let current = RwSignal::new(None::<Result<DatapointAnswer, Failure>>);
-    let has_sensor = RwSignal::new(false);
+    let current = RwSignal::new(crate::state::last_known(unit, dp.id).map(|(answer, _)| Ok(answer)));
+    let has_sensor = RwSignal::new(current.with_untracked(Option::is_some) && crate::state::last_known(unit, 5804).is_none_or(|(sensor, _)| {
+        sensor.reading.number().is_some_and(|n| n > 0.0)
+    }));
     let written = RwSignal::new(0u32);
     let editing = RwSignal::new(false);
     let engaged = RwSignal::new(false);
-    let load = move || spawn_local(async move {
-        let sensor = read(unit, 5804).await;
+    let load = move |renew| spawn_local(async move {
+        let sensor = read_datapoint(unit, 5804, renew).await;
         // Older installations may expose the setpoint without a sensor-presence datapoint.
         let usable = match sensor {
             Ok(answer) => answer.reading.number().is_some_and(|n| n > 0.0),
             Err(error) if error.code() == "device_not_available" => true,
+            Err(error) if crate::state::awaiting_device_snapshot(&error) => return,
             Err(error) => {
                 let _ = has_sensor.try_set(false);
                 let _ = current.try_set(Some(Err(error)));
@@ -167,14 +176,18 @@ fn PoolTemperature(unit: Unit) -> impl IntoView {
         };
         let _ = has_sensor.try_set(usable);
         if usable {
-            let answer = read(unit, dp.id).await;
-            let _ = current.try_set(Some(answer));
+            let answer = read_datapoint(unit, dp.id, renew).await;
+            if !answer.as_ref().is_err_and(crate::state::awaiting_device_snapshot) { let _ = current.try_set(Some(answer)); }
         } else {
             let _ = current.try_set(None);
         }
     });
-    load();
-    crate::pages::on_connection_restored(load);
+    let updates = crate::live::updates();
+    Effect::new(move |previous: Option<()>| {
+        let _ = updates.get();
+        load(previous.is_none());
+    });
+    crate::pages::on_connection_restored(move || load(false));
     let title = Signal::derive(move || datapoint_label(unit, dp));
     let heading = format!("shift-{}", unit.key().replace('/', "-"));
     let header = move || view! {
@@ -191,7 +204,7 @@ fn PoolTemperature(unit: Unit) -> impl IntoView {
                 attr:data-unit=unit.key() attr:data-pool-control="internal">
                 <Adjustment heading=header() attr:data-datapoint=dp.id>
                     <ui_kit::adjustments::EditableValue editing=editing label=Signal::derive(|| t("row.edit_tip"))
-                        blocked=Signal::derive(move || engaged.get() || crate::state::offline_target().is_some())
+                        blocked=Signal::derive(move || engaged.get() || crate::state::offline_target().is_some() || crate::state::cached_at(unit, dp.id).is_some())
                         value=ViewFn::from(move || (move || current.with(|answer| answer.as_ref().and_then(|r| r.as_ref().ok())
                             .map(|a| reading_text(dp, &a.reading).0))).into_any()) />
                     <Show when=move || editing.get()>
@@ -206,7 +219,7 @@ fn PoolTemperature(unit: Unit) -> impl IntoView {
 /// The shifts of one circuit, with the last change of each read again after every write.
 #[component]
 fn CircuitShift(unit: Unit) -> impl IntoView {
-    let latest = RwSignal::new(None::<ChangesAnswer>);
+    let latest = RwSignal::new(crate::state::cached::<ChangesAnswer>(&format!("/api/changes/latest?unit={}", unit.key())));
     let written = RwSignal::new(0u32);
     Effect::new(move |_| {
         written.track();

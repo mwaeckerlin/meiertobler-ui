@@ -10,17 +10,22 @@ const PROTOCOL: &str = "smartguard-live";
 const MINIMUM_ROUND_TIMEOUT_SECONDS: f64 = 30.0;
 
 #[derive(Deserialize)]
-struct Update {
+struct LiveUpdate {
     at: i64,
     readings: BTreeMap<String, Reading>,
     #[serde(default)]
     unavailable: BTreeSet<String>,
+    #[serde(default)]
+    refresh: bool,
 }
 
 thread_local! {
     static SOCKET: Connection = Connection::new();
-    static LATEST: ArcRwSignal<Option<Update>> = ArcRwSignal::new(None);
+    static LATEST: ArcRwSignal<Option<LiveUpdate>> = ArcRwSignal::new(None);
+    static METADATA: ArcRwSignal<u64> = ArcRwSignal::new(0);
 }
+
+pub(crate) fn metadata() -> u64 { METADATA.with(|metadata| metadata.get()) }
 
 /// The latest complete round. Following this signal never reads the SmartGuard.
 pub(crate) fn round() -> Option<i64> {
@@ -62,12 +67,18 @@ pub(crate) fn reading(unit: Unit, id: u32) -> Option<Reading> {
 pub(crate) fn stop() {
     SOCKET.with(|socket| socket.stop());
     LATEST.with(|latest| latest.set(None));
+    METADATA.with(|metadata| metadata.set(0));
 }
 
 pub(crate) fn connect(token: String) {
     let generation = crate::state::generation();
-    SOCKET.with(|socket| socket.connect::<Update>(&crate::state::url("api/live"), PROTOCOL, token, move |update| {
+    SOCKET.with(|socket| socket.connect::<LiveUpdate>(&crate::state::url("api/live"), PROTOCOL, token, move |update| {
         if !crate::state::is_current(generation) { return; }
+        if update.refresh {
+            crate::state::load_units(true);
+            METADATA.with(|metadata| metadata.update(|count| *count = count.wrapping_add(1)));
+        }
+        if update.readings.is_empty() && update.unavailable.is_empty() { return; }
         LATEST.with(|latest| {
             if latest.with_untracked(|previous| previous.as_ref().is_some_and(|previous| previous.at >= update.at)) { return; }
             crate::state::remember_round(update.at, &update.readings, &update.unavailable);

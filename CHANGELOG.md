@@ -1,3 +1,9 @@
+- 2026-12-20 **1.0.58**
+    - Open signed-in pages with the last data available in the browser and apply the server's observations as they arrive.
+    - Refresh SmartGuard readings and configuration in the server, including installations without a history database.
+    - Show the startup retry action after a failed load.
+    - Distinguish a failed reading from a device outage and keep background refreshes from extending idle sessions.
+
 - 2026-12-19 **1.0.57**
     - Share the interface, device settings and recorder with VistaPool and ToDo through lib-rust.
     - Preserve the recorder format for stored readings and change-log authors.

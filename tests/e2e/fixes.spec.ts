@@ -418,21 +418,35 @@ test('F27 F29 at «Einsteiger» a link of a help text that leads to a setting sh
 
 // F28 the stored view
 
-test('F28 F29 while the stored view is late the page waits, stores nothing, and applies the stored level when it arrives', async ({ page }) => {
+test('F28 F29 while the server view is late the page shows the cached level, stores nothing, and applies the server level when it arrives', async ({ page }) => {
   await loggedIn(page, 'postgres')
+  await storeView(page, 'postgres', 'expert')
+  await page.reload()
+  await expect(accountButton(page)).toHaveText('installer · Profi')
   await storeView(page, 'postgres', 'beginner')
   const stores = viewStores(page)
   const { held } = await holdView(page, 'GET')
   await page.reload()
   const answer = await held
-  await expect(page.locator('#startup').getByRole('status')).toHaveText('SmartGuard wird geladen …')
-  await expect(page.locator('#startup')).toBeVisible()
-  await expect(page.locator('header.top')).toHaveCount(0)
+  await expect(page.locator('#startup')).toBeHidden()
+  await expect(accountButton(page)).toHaveText('installer · Profi')
+  const outdoor = card(page, 'outdoor')
+  const add = page.locator('[data-board-action="add"]')
+  const rename = outdoor.locator('[data-board-action="rename"]')
+  await expect(outdoor).toBeVisible()
+  await expect(add).toBeDisabled()
+  await expect(rename).toBeDisabled()
+  await expect(outdoor.locator('[data-chart-grip]')).toBeDisabled()
+  const menu = await cardMenu(outdoor)
+  await expect(menu.locator('[data-board-action="configure"]')).toBeDisabled()
+  await expect(menu.locator('[data-board-action="remove"]')).toBeDisabled()
   await handled(page)
-  await expect(page.locator('header.top')).toHaveCount(0)
+  await expect(accountButton(page)).toHaveText('installer · Profi')
   expect(stores(), 'nothing is stored before the view is known').toBe(0)
   await answer.continue()
   await expect(accountButton(page)).toHaveText('installer · Einsteiger')
+  await expect(add).toBeEnabled()
+  await expect(rename).toBeEnabled()
   expect(await topLevel(page)).toEqual(BEGINNER_PAGES)
   await expect(viewNote(page)).toHaveCount(0)
   expect(stores(), 'the stored view is not written back').toBe(0)
@@ -447,6 +461,10 @@ test('F28 F29 a failed read of the stored view shows the default view with the r
     else await route.continue()
   })
   const stores = viewStores(page)
+  await page.evaluate(() => {
+    const keys = Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
+    for (const key of keys) if (key?.includes(':read-cache:') && key.endsWith(':/api/view')) localStorage.removeItem(key)
+  })
   await page.reload()
   await boardDrawn(page)
   const note = viewNote(page)
@@ -576,8 +594,8 @@ test('F28 an answer of the stored view that arrives after a new sign-in leaves t
   const { held } = await holdView(page, 'GET')
   await page.reload()
   const stale = await held
-  await expect(page.locator('#startup').getByRole('status')).toHaveText('SmartGuard wird geladen …')
-  await expect(page.locator('#startup')).toBeVisible()
+  await expect(page.locator('header.top')).toBeVisible()
+  await expect(page.locator('#startup')).toBeHidden()
   // the session ends at the service; the next read of the page meets its end and shows the login
   const ended = await page.request.post(`${base('postgres')}/api/logout`, { headers: { 'x-csrf-token': await csrf(page, base('postgres')) }, data: {} })
   expect(ended.ok(), 'the session ends').toBe(true)
@@ -599,8 +617,8 @@ test('F2 F28 a session end answered to a request of the earlier session leaves t
   const { held } = await holdView(page, 'GET')
   await page.reload()
   const stale = await held
-  await expect(page.locator('#startup').getByRole('status')).toHaveText('SmartGuard wird geladen …')
-  await expect(page.locator('#startup')).toBeVisible()
+  await expect(page.locator('header.top')).toBeVisible()
+  await expect(page.locator('#startup')).toBeHidden()
   const ended = await page.request.post(`${base('postgres')}/api/logout`, { headers: { 'x-csrf-token': await csrf(page, base('postgres')) }, data: {} })
   expect(ended.ok(), 'the session ends').toBe(true)
   await expect(page.getByRole('button', { name: 'Anmelden' })).toBeVisible({ timeout: 60_000 })

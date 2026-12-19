@@ -125,6 +125,12 @@ export const requests = async (): Promise<Received[]> => fake('requests')
 export const posts = async (): Promise<Received[]> => (await requests()).filter((r) => r.method === 'POST')
 export const deviceValue = async (unit: string, id: number): Promise<unknown> => (await fake(`values/${unit.replace('/', '-')}/${id}`)).value
 
+/** Read the server's observation without counting the request as user activity. */
+export async function observedDatapoint (page: Page, variant: Variant, unit: string, id: number) {
+  const response = await page.request.get(`${base(variant)}/api/units/${unit}/datapoints/${id}?renew=false`)
+  return { status: response.status(), body: await response.json() }
+}
+
 export async function login (page: Page, variant: Variant, secret = password()): Promise<void> {
   const url = base(variant)
   const name = page.getByLabel('Benutzername')
@@ -402,7 +408,7 @@ export async function csrf (page: Page, service: string): Promise<string> {
 
 type Entry = { kind: string, subsystem: number | null, instances: string, id: number, access: string, path: string, page: number, type: string }
 
-function entriesOf (unit: string): Entry[] {
+export function entriesOf (unit: string): Entry[] {
   const catalogue: Entry[] = JSON.parse(readFileSync('crates/catalogue/datapoints.json', 'utf8')).filter((e: Entry) => e.kind === 'datapoint')
   if (unit === 'controller') return catalogue.filter((d) => d.subsystem === null)
   const [subsystem, instance] = unit.split('/').map(Number)

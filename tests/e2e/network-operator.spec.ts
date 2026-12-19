@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { base, chooseLanguage, csrf, fake, loggedIn, reset, useHttpReadings, waitForSettingsSave } from './stack'
+import { base, chooseLanguage, csrf, fake, loggedIn, observedDatapoint, reset, useHttpReadings, waitForSettingsSave } from './stack'
 
 type Language = 'de' | 'en' | 'fr' | 'it'
 type Sheet = { city: string, utility: string, tariff_profile: string, products: Array<{ name: string }> }
@@ -15,6 +15,8 @@ test('F35 the selected current tariff supplies sourced guidance in four language
   await useHttpReadings(page)
   await loggedIn(page, 'postgres')
   const root = base('postgres')
+  const blockingSignal = () => observedDatapoint(page, 'postgres', 'controller', 2053)
+  await expect.poll(blockingSignal).toMatchObject({ status: 200, body: { reading: { value: true } } })
   const openStatusPanel = async () => {
     const button = page.locator('header.top button.status')
     await button.press('Enter')
@@ -107,10 +109,10 @@ test('F35 the selected current tariff supplies sourced guidance in four language
     const refreshed = page.waitForRequest((request) => saving && request.url() === `${root}/api/recorder` && request.method() === 'GET').then(async (request) => await request.response())
     await waitForSettingsSave(page)
     expect((await (await refreshed)!.json()).network_operator).toBeNull()
-    const blockingSignal = page.waitForResponse(response => new URL(response.url()).pathname === '/api/units/controller/datapoints/2053')
     releaseOld()
     await expect.poll(() => releasedResponses).toBe(heldResponses)
-    expect((await (await blockingSignal).json()).reading.value).toBe(true)
+    expect(await blockingSignal()).toMatchObject({ status: 200, body: { reading: { value: true } } })
+    await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
     await expect(page.locator('header.top .status-area button.command').first()).toBeVisible()
     const panel = await openStatusPanel()
     await expect(panel).not.toContainText('Netzbetreiber laut gewähltem Tarif: Stadtwerk Winterthur.')

@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-mrw-assets = { git = "https://github.com/mwaeckerlin/lib-rust.git", tag = "v0.1.9" }
+mrw-assets = { git = "https://github.com/mwaeckerlin/lib-rust.git", tag = "v0.1.11" }
 serde_json.workspace = true
 
 [dev-dependencies]

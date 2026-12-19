@@ -19,6 +19,7 @@ thread_local! {
     static SESSION: Session<SessionInfo> = Session::default();
     static UNITS: ArcRwSignal<Option<Result<Discovery, Failure>>> = ArcRwSignal::new(None);
     static UNITS_LOADING: ArcRwSignal<bool> = ArcRwSignal::new(false);
+    static UNITS_REFRESH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub use ui_kit::session::{auth_mode, base, set_auth_mode, url};
@@ -41,6 +42,8 @@ pub struct SessionInfo {
     pub csrf: String,
     pub username: String,
     #[serde(default)]
+    pub auth_mode: Option<String>,
+    #[serde(default)]
     pub cache_scope: Option<String>,
 }
 
@@ -60,6 +63,7 @@ pub fn is_current(generation: u64) -> bool {
 }
 
 pub fn set_session(info: Option<SessionInfo>) {
+    if let Some(mode) = info.as_ref().and_then(|info| info.auth_mode.clone()) { set_auth_mode(mode); }
     let changed = SESSION.with(|session| session.changed(&info));
     let connect = changed.then(|| info.as_ref().map(|info| info.csrf.clone())).flatten();
     if changed {
@@ -67,6 +71,7 @@ pub fn set_session(info: Option<SessionInfo>) {
         SESSION.with(Session::advance);
         UNITS.with(|u| u.set(None));
         UNITS_LOADING.with(|loading| loading.set(false));
+        UNITS_REFRESH.with(|refresh| refresh.set(false));
         KNOWN.with(|k| k.borrow_mut().clear());
         VALID.with(|k| k.borrow_mut().clear());
         UNSUPPORTED.with(|u| u.borrow_mut().clear());
@@ -80,7 +85,10 @@ pub fn set_session(info: Option<SessionInfo>) {
         read_cache::switch(info.as_ref().and_then(|s| s.cache_scope.as_deref()));
     }
     SESSION.with(|session| session.publish(info));
-    if let Some(token) = connect { crate::live::connect(token); }
+    if let Some(token) = connect {
+        crate::userview::load();
+        crate::live::connect(token);
+    }
 }
 
 pub fn set_login_reason(code: Option<String>) {
@@ -96,8 +104,12 @@ fn invalidates_cache(failure: &Failure) -> bool {
 pub use ui_kit::request::{ErrorBody, Failure, OfflineTarget};
 use ui_kit::request::RETRY_AFTER_MS;
 
+pub(crate) fn awaiting_device_snapshot(failure: &Failure) -> bool {
+    matches!(failure, Failure::Api { body, .. } if body.code == "device_data_pending")
+}
+
 /// Codes after which the session is gone and the login page shows again with the reason.
-const SESSION_ENDED: [&str; 3] = ["no_session", "session_expired", "device_login_refused"];
+pub(crate) const SESSION_ENDED: [&str; 3] = ["no_session", "session_expired", "device_login_refused"];
 
 fn with_timeout(request: RequestBuilder) -> RequestBuilder {
     ui_kit::request::with_timeout(request, CALL_TIMEOUT_MS)
@@ -138,13 +150,41 @@ fn reachability(target: OfflineTarget, offline: bool, order: u64) {
     });
 }
 
-pub fn cached_path_at(path: &str) -> Option<f64> { read_cache::cached_at(path) }
-pub fn last_path_at(path: &str) -> Option<f64> { read_cache::last_at(path) }
+pub fn cached_path_at(path: &str) -> Option<f64> { read_cache::cached_at(read_cache::key(path)) }
+pub fn last_path_at(path: &str) -> Option<f64> { read_cache::last_at(read_cache::key(path)) }
 pub fn cached_at(unit: Unit, id: u32) -> Option<f64> { cached_path_at(&format!("{}/datapoints/{id}", unit_path(unit))) }
+
+fn cached_observation<T: DeserializeOwned>(path: &str) -> Option<(T, f64)> {
+    let path = read_cache::key(path);
+    let entry = read_cache::get(path)?;
+    match serde_json::from_str(&entry.body) {
+        Ok(value) => Some((value, entry.observed_at)),
+        Err(_) => {
+            read_cache::forget(path);
+            None
+        }
+    }
+}
+
+pub(crate) fn cached<T: DeserializeOwned>(path: &str) -> Option<T> {
+    cached_observation(path).map(|(value, at)| {
+        read_cache::seed(read_cache::key(path), at);
+        value
+    })
+}
+
+pub(crate) fn cache_confirmed(path: &str, answer: &impl serde::Serialize) {
+    if let Ok(body) = serde_json::to_string(answer) {
+        let path = read_cache::key(path);
+        read_cache::served(path, None);
+        read_cache::store(path, read_cache::Entry { body, observed_at: js_sys::Date::now() / 1000.0 });
+    }
+}
 
 struct Wire {
     body: String,
     observed_at: f64,
+    device_timestamp: bool,
     cached: Option<Failure>,
     device_live: bool,
 }
@@ -185,12 +225,13 @@ async fn receive(request: Result<gloo_net::http::Request, gloo_net::Error>, star
         return Ok(Wire {
             body: if text.is_empty() { "null".into() } else { text },
             observed_at: observed.unwrap_or_else(|| js_sys::Date::now() / 1000.0),
+            device_timestamp: observed.is_some(),
             cached,
             device_live: source.as_deref() == Some("live"),
         });
     }
     let body = ErrorBody::from_response(status, &text);
-    if is_current(started) && matches!(body.code.as_str(), "tls_trust" | "device_forbidden") {
+    if is_current(started) && body.code == "tls_trust" {
         read_cache::switch(None);
         KNOWN.with(|k| k.borrow_mut().clear());
         VALID.with(|k| k.borrow_mut().clear());
@@ -232,7 +273,7 @@ fn verify_connection(started: u64) {
         loop {
             if REACHABILITY.with(|r| r.get_untracked().backend_offline) {
                 let order = next_request();
-                let confirmed = receive(with_timeout(Request::get(&url("/api/session"))).build(), started).await;
+                let confirmed = receive(with_timeout(Request::get(&url("/api/session?renew=false"))).build(), started).await;
                 if !is_current(started) { return; }
                 observe("/api/session", &confirmed, started, order);
                 match confirmed {
@@ -254,7 +295,7 @@ fn verify_connection(started: u64) {
                 }
             }
             let order = next_request();
-            let result = receive(with_timeout(Request::get(&url(IDENTITY))).build(), started).await;
+            let result = receive(with_timeout(Request::get(&url(&format!("{IDENTITY}?renew=false")))).build(), started).await;
             if !is_current(started) { return; }
             observe(IDENTITY, &result, started, order);
             if result.as_ref().is_ok_and(|wire| wire.cached.is_none()) {
@@ -296,8 +337,9 @@ pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, Failure> {
     get_observed(path, path).await.map(|(value, _, _)| value)
 }
 
-async fn get_observed<T: DeserializeOwned>(path: &str, request_path: &str) -> Result<(T, f64, Option<Failure>), Failure> {
+pub(crate) async fn get_observed<T: DeserializeOwned>(path: &str, request_path: &str) -> Result<(T, f64, Option<Failure>), Failure> {
     let started = generation();
+    let requested_at = js_sys::Date::now() / 1000.0;
     let request = || receive(with_timeout(Request::get(&url(request_path))).build(), started);
     let mut order = next_request();
     let mut result = request().await;
@@ -313,11 +355,12 @@ async fn get_observed<T: DeserializeOwned>(path: &str, request_path: &str) -> Re
             status: 401, body: ErrorBody { code: "session_expired".into(), message: String::new(), params: Value::Null }
         }));
     }
+    let path = read_cache::key(path);
     track(path, &result, started, order);
     let eligible = is_current(started) && SESSION.with(|s| s.with_untracked(Option::is_some)) && read_cache::cacheable(path);
     let (entry, failure) = match result {
-        Ok(wire) => (read_cache::Entry { body: wire.body, observed_at: wire.observed_at }, wire.cached),
-        Err(failure) if eligible && failure.is_connection_loss() => {
+        Ok(wire) => (read_cache::Entry { body: wire.body, observed_at: if wire.device_timestamp { wire.observed_at } else { requested_at } }, wire.cached),
+        Err(failure) if eligible && (failure.is_connection_loss() || awaiting_device_snapshot(&failure)) => {
             let Some(entry) = read_cache::get(path) else { return Err(failure) };
             let value = serde_json::from_str(&entry.body).map_err(|e| {
                 read_cache::forget(path);
@@ -333,9 +376,10 @@ async fn get_observed<T: DeserializeOwned>(path: &str, request_path: &str) -> Re
             return Err(failure);
         }
     };
-    let entry = if eligible && failure.is_some() && read_cache::last_at(path).is_some_and(|at| at > entry.observed_at) {
-        read_cache::get(path).unwrap_or(entry)
-    } else { entry };
+    if eligible && read_cache::last_at(path).is_some_and(|at| at > entry.observed_at)
+        && let Some((value, at)) = cached_observation(path) {
+        return Ok((value, at, failure));
+    }
     let value = serde_json::from_str(&entry.body).map_err(|e| {
         if eligible { read_cache::forget(path); }
         invalid_body(e.to_string())
@@ -437,20 +481,31 @@ pub fn update_unit_config(unit: Unit, config: &UnitConfig) {
 
 /// Refreshes the existing discovery in place. A new session starts without the old discovery.
 pub fn load_units(force: bool) {
-    if UNITS_LOADING.with(|loading| loading.get_untracked()) || (!force && UNITS.with(|u| u.with_untracked(Option::is_some))) {
+    if UNITS_LOADING.with(|loading| loading.get_untracked()) {
+        if force { UNITS_REFRESH.with(|refresh| refresh.set(true)); }
         return;
     }
+    if !force && UNITS.with(|u| u.with_untracked(Option::is_some)) {
+        return;
+    }
+    UNITS.with(|units| {
+        if units.with_untracked(Option::is_none) && let Some(discovery) = cached("/api/units") {
+            units.set(Some(Ok(discovery)));
+        }
+    });
     UNITS_LOADING.with(|loading| loading.set(true));
     let started = generation();
     leptos::task::spawn_local(async move {
-        let result = get::<Discovery>("/api/units").await;
+        let result = get::<Discovery>("/api/units?renew=false").await;
         if is_current(started) && session().is_some() {
             UNITS_LOADING.with(|loading| loading.set(false));
             UNITS.with(|u| u.maybe_update(|previous| {
+                if result.as_ref().is_err_and(awaiting_device_snapshot) { return false; }
                 if previous.as_ref() == Some(&result) { return false; }
                 *previous = Some(result);
                 true
             }));
+            if UNITS_REFRESH.with(|refresh| refresh.replace(false)) { load_units(true); }
         }
     });
 }
@@ -480,7 +535,13 @@ fn known_key(unit: Unit, id: u32) -> String {
 
 /// The last value read from a datapoint in this session, with the time of the read in seconds.
 pub fn last_known(unit: Unit, id: u32) -> Option<(DatapointAnswer, f64)> {
-    KNOWN.with(|k| k.borrow().get(&known_key(unit, id)).cloned())
+    KNOWN.with(|k| k.borrow().get(&known_key(unit, id)).cloned()).or_else(|| {
+        let path = format!("{}/datapoints/{id}", unit_path(unit));
+        let (answer, at) = cached_observation::<DatapointAnswer>(&path)?;
+        read_cache::seed(&path, at);
+        remember(unit, id, answer.clone(), at, false);
+        Some((answer, at))
+    })
 }
 
 pub(crate) fn last_valid(unit: Unit, id: u32) -> Option<(DatapointAnswer, f64)> {
@@ -498,23 +559,35 @@ fn remember_valid(key: &str, answer: &DatapointAnswer, at: f64) {
     }
 }
 
-/// A recorder observation updates the same in-memory reading cache, without extending the
-/// per-user connection status or replacing a newer direct reading or write confirmation.
+/// A recorder observation also becomes the cached reading for the next start.
 pub(crate) fn remember_round(at: i64, readings: &BTreeMap<String, Reading>, unavailable: &BTreeSet<String>) {
     let at = at as f64;
     KNOWN.with(|known| {
         let mut known = known.borrow_mut();
         for (key, reading) in readings {
             if !remember_available(key, at) { continue; }
+            let Some(series) = catalogue::graphs::Series::parse(key) else { continue };
+            let path = format!("{}/datapoints/{}", unit_path(series.unit), series.id);
+            let cached_at = read_cache::last_at(&path);
+            if cached_at.is_some_and(|cached_at| cached_at > at) { continue; }
             if known.get(key).is_none_or(|(_, previous)| *previous < at) {
                 let answer = DatapointAnswer { reading: reading.clone(), raw: Value::Null };
                 remember_valid(key, &answer, at);
                 known.insert(key.clone(), (answer, at));
             }
+            read_cache::served(&path, None);
+            if cached_at.is_none_or(|cached_at| cached_at < at) {
+                let body = serde_json::json!({"reading": reading, "raw": null}).to_string();
+                read_cache::store(&path, read_cache::Entry { body, observed_at: at });
+            }
         }
     });
     for key in unavailable {
         remember_unavailable(key, at);
+        if let Some(series) = catalogue::graphs::Series::parse(key) {
+            let path = format!("{}/datapoints/{}", unit_path(series.unit), series.id);
+            if read_cache::last_at(&path).is_some_and(|cached_at| cached_at <= at) { read_cache::forget(&path); }
+        }
     }
     // A confirmed device answer supersedes a failed HTTP read of the same point.
     FAILED.with(|failed| {
@@ -620,7 +693,7 @@ pub(crate) async fn refresh_reading(unit: Unit, id: u32) -> Result<DatapointAnsw
     read_datapoint(unit, id, false).await
 }
 
-async fn read_datapoint(unit: Unit, id: u32, renew: bool) -> Result<DatapointAnswer, Failure> {
+pub(crate) async fn read_datapoint(unit: Unit, id: u32, renew: bool) -> Result<DatapointAnswer, Failure> {
     let started = generation();
     let path = format!("{}/datapoints/{id}", unit_path(unit));
     let request_path = if renew { path.clone() } else { format!("{path}?renew=false") };
@@ -633,7 +706,7 @@ async fn read_datapoint(unit: Unit, id: u32, renew: bool) -> Result<DatapointAns
         Ok((answer, at, failure)) => {
             remember(unit, id, answer.clone(), *at, failure.is_none());
             FAILED.with(|f| {
-                if let Some(failure) = failure {
+                if let Some(failure) = failure.as_ref().filter(|failure| !awaiting_device_snapshot(failure)) {
                     let now = js_sys::Date::now() / 1000.0;
                     f.update(|f| { f.insert(key.clone(), (failure.clone(), now)); });
                 } else if f.with_untracked(|f| f.contains_key(&key)) {
@@ -643,6 +716,7 @@ async fn read_datapoint(unit: Unit, id: u32, renew: bool) -> Result<DatapointAns
                 }
             });
         }
+        Err(failure) if awaiting_device_snapshot(failure) => (),
         // a datapoint the installation does not offer is no failed read: it has no value to miss
         Err(failure) if failure.code() == "device_not_available" => {
             remember_unavailable(&key, js_sys::Date::now() / 1000.0);

@@ -731,15 +731,25 @@ pub fn EnergyPage() -> impl IntoView {
             let json = serde_json::to_string(&inputs).expect("finite circuit temperatures");
             path.push_str(&format!("&simulation={}", js_sys::encode_uri_component(&json)));
         }
-        (path, follows_live)
+        let cache_key = if matches!((selected, window), (Span::Day, DayEnd::Today(_))) {
+            path.split('&').skip(1).fold(String::from("/api/energy/report?rolling=day"), |mut key, parameter| {
+                key.push('&');
+                key.push_str(parameter);
+                key
+            })
+        } else { path.clone() };
+        (path, cache_key, follows_live)
     };
-    let load = move |path: String, recorded_at: Option<i64>| {
+    let load = move |path: String, cache_key: String, recorded_at: Option<i64>| {
         requested_round.set_value(recorded_at);
         let id = generation.get_untracked() + 1;
         generation.set(id);
+        if let Some(cached) = crate::state::cached::<ReportAnswer>(&cache_key) && answer.with_untracked(Option::is_none) {
+            answer.set(Some(Ok(cached)));
+        }
         loading.set(true);
         spawn_local(async move {
-            let result = get::<ReportAnswer>(&path).await;
+            let result = crate::state::get_observed::<ReportAnswer>(&cache_key, &path).await.map(|(answer, _, _)| answer);
             if generation.try_get_untracked() == Some(id) {
                 let _ = answer.try_set(Some(result));
                 let _ = loading.try_set(false);
@@ -749,14 +759,14 @@ pub fn EnergyPage() -> impl IntoView {
     Effect::new(move |_| {
         // The fresh discovery also updates the server's circuit classification.
         crate::state::track_units();
-        let (path, follows_live) = report_path();
-        load(path, follows_live.then(|| latest_at.get_untracked()).flatten());
+        let (path, key, follows_live) = report_path();
+        load(path, key, follows_live.then(|| latest_at.get_untracked()).flatten());
     });
     Effect::new(move |_| {
         let Some(at) = latest_at.get() else { return; };
         if loading.get() || requested_round.get_value() == Some(at) { return; }
-        let (path, follows_live) = untrack(report_path);
-        if follows_live { load(path, Some(at)); }
+        let (path, key, follows_live) = untrack(report_path);
+        if follows_live { load(path, key, Some(at)); }
     });
 
     let choose_day = move |day: i64| {
@@ -820,7 +830,7 @@ pub fn EnergyPage() -> impl IntoView {
     let label_interaction = ui_kit::labels::LabelInteraction::watch();
     let displayed = Memo::new_owning(move |previous| {
         answer.track();
-        labels.track();
+        labels.with(|_| {});
         let pressing = chart_interaction.defer_redraw();
         let editing = label_interaction.defer_redraw();
         if (editing || pressing) && let Some(previous) = previous {
@@ -1623,10 +1633,15 @@ pub fn unreadable_numbers(settings: &EnergySettings) -> Vec<(String, String)> {
 impl EnergyForm {
     /// Reads the settings; a later reading replaces the draft with the stored settings.
     pub fn load() -> EnergyForm {
+        let cached = crate::state::cached::<SettingsAnswer>("/api/energy/settings").map(|mut answer| {
+            answer.may_configure = false;
+            answer
+        });
+        let initial = cached.as_ref().map_or_else(EnergySettings::default, |a| editable(a.settings.clone()));
         let form = EnergyForm {
-            answer: RwSignal::new(None),
-            baseline: RwSignal::new(EnergySettings::default()),
-            draft: RwSignal::new(EnergySettings::default()),
+            answer: RwSignal::new(cached.map(Ok)),
+            baseline: RwSignal::new(initial.clone()),
+            draft: RwSignal::new(initial),
             shape: RwSignal::new(0),
             refused: RwSignal::new(Vec::new()),
             newer: RwSignal::new(None),
@@ -1661,7 +1676,11 @@ impl EnergyForm {
     /// Reads the stored settings again; they become the draft.
     pub async fn refresh(self) {
         let started = crate::state::generation();
-        let result = get::<SettingsAnswer>("/api/energy/settings").await;
+        let path = "/api/energy/settings";
+        let result = crate::state::get_observed::<SettingsAnswer>(path, path).await.map(|(mut answer, _, failure)| {
+            if failure.is_some() { answer.may_configure = false; }
+            answer
+        });
         if !crate::state::is_current(started) {
             return;
         }

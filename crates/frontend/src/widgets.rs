@@ -173,12 +173,12 @@ pub fn Editor(
     });
 
     let save = Callback::new(move |_: ()| {
-        if offline_target().is_some() { return }
+        if offline_target().is_some() || cached_at(unit, dp.id).is_some() { return }
         let value = draft_value(dp, &draft.get_untracked(), checked.get_untracked());
         flow.prepare(|| validate(dp, &value));
     });
     let confirm = Callback::new(move |_: ()| {
-        if offline_target().is_some() { return }
+        if offline_target().is_some() || cached_at(unit, dp.id).is_some() { return }
         let Some(value) = flow.begin() else { return };
         spawn_local(async move {
             let result = write(unit, dp.id, value).await;
@@ -217,7 +217,7 @@ pub fn Editor(
         <WriteEditor
             field_id=control_id label=label question=question busy=flow.busy.into() unchanged=unchanged
             feedback_visible=flow.feedback_visible() explicit_dismiss=write_feedback_needs_dismissal(refusal, outcome)
-            blocked=Signal::derive(|| offline_target().is_some()) engaged=engaged
+            blocked=Signal::derive(move || offline_target().is_some() || cached_at(unit, dp.id).is_some()) engaged=engaged
             on_save=save on_confirm=confirm on_cancel=Callback::new(move |_: ()| flow.cancel())
             on_dismiss_feedback=Callback::new(move |_: ()| flow.dismiss())
             feedback=flow.feedback(refusal_text, move |result| view! { <WriteResult dp=dp result=result /> }.into_any())
@@ -501,7 +501,7 @@ pub fn DatapointRow(
     latest: RwSignal<Option<crate::state::ChangesAnswer>>,
     written: RwSignal<u32>,
 ) -> impl IntoView {
-    let current = RwSignal::new(None::<Result<DatapointAnswer, Failure>>);
+    let current = RwSignal::new(last_known(unit, dp.id).map(|(answer, _)| Ok(answer)));
     let read_failed_at = RwSignal::new(None::<f64>);
     let reading_pending = RwSignal::new(false);
     Effect::new(move |previous: Option<u32>| {
@@ -517,7 +517,7 @@ pub fn DatapointRow(
             let result = if interactive { read(unit, dp.id).await } else { refresh_reading(unit, dp.id).await };
             if refresh.try_get_untracked() == Some(requested) {
                 let _ = reading_pending.try_set(false);
-                read_failed_at.set(result.is_err().then(crate::format::now_seconds));
+                read_failed_at.set(result.as_ref().is_err_and(|error| !crate::state::awaiting_device_snapshot(error)).then(crate::format::now_seconds));
                 let _ = current.try_set(Some(result));
             }
         });
@@ -537,25 +537,28 @@ pub fn DatapointRow(
         last_known(unit, dp.id).filter(|(_, at)| *at > failed_at).map(|(answer, _)| answer.reading)
     });
     let value = move || {
-        if let Some(reading) = live_reading.get() { return device_reading(unit, dp, &reading); }
         let direct = current.get();
+        if offline_target().is_some() {
+            let _ = crate::live::round();
+            return match crate::state::last_valid(unit, dp.id) {
+                Some((answer, at)) => stale_reading(dp, answer, at, None),
+                None => view! { <UnavailableReading text=t("value.no_reading") /> }.into_any(),
+            };
+        }
+        if let Some(reading) = live_reading.get() { return device_reading(unit, dp, &reading); }
         match direct {
             None => view! { <LoadingReading text=t("value.loading") /> }.into_any(),
+            Some(Err(ref failure)) if crate::state::awaiting_device_snapshot(failure) => view! { <LoadingReading text=t("value.loading") /> }.into_any(),
         Some(Ok(answer)) => {
-            let offline = offline_target().is_some();
-            if (offline || cached_at(unit, dp.id).is_some()) && let Some((last, at)) = crate::state::last_valid(unit, dp.id) {
-                let problem = read_failure(unit, dp.id).filter(|_| !offline).map(|(failure, _)| ReadingProblem::failure(&failure));
+            if cached_at(unit, dp.id).is_some() && let Some((last, at)) = crate::state::last_valid(unit, dp.id) {
+                let problem = read_failure(unit, dp.id).map(|(failure, _)| ReadingProblem::failure(&failure));
                 return stale_reading(dp, last, at, problem);
             }
             device_reading(unit, dp, &answer.reading)
         }
         // a read that fails while an earlier one of this datapoint succeeded keeps that value, with its age
         Some(Err(failure)) => match crate::state::last_valid(unit, dp.id) {
-            Some((answer, at)) => {
-                let problem = (!failure.is_connection_loss() || offline_target().is_none()).then(|| ReadingProblem::failure(&failure));
-                stale_reading(dp, answer, at, problem)
-            }
-            None if failure.is_connection_loss() && offline_target().is_some() => view! { <ErrorBox failure=failure /> }.into_any(),
+            Some((answer, at)) => stale_reading(dp, answer, at, Some(ReadingProblem::failure(&failure))),
             None => ReadingProblem::failure(&failure).render(),
         },
         }

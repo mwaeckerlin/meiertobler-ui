@@ -1,17 +1,17 @@
 //! The view of the signed-in user for ui-kit: the display level and his overview, stored by the
 //! service per sign-in, or in this browser where the service has no database.
 
-use crate::state::{Failure, base, generation, get, is_current, post, session, t};
+use crate::state::{Failure, base, cached, generation, get_observed, is_current, post, session, t};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ui_kit::view::{Done, Layout, Level, Stored, install, install_reload, loaded, local_load, local_save};
 
 /// The old unscoped item has no record of its original user and is left untouched.
 const LOCAL_KEY: &str = "meiertobler-ui.view";
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 struct ViewAnswer {
     stored: bool,
     user: String,
@@ -71,47 +71,58 @@ fn save(level: Level, layout: &Layout, done: Done) {
     spawn_local(async move {
         let result: Result<ViewAnswer, Failure> = post("/api/view", &body).await;
         if is_current(started) {
+            if let Ok(answer) = &result { crate::state::cache_confirmed("/api/view", answer); }
             done(result.map(|_| ()).map_err(|f| crate::format::failure_text(&f)));
         }
     });
 }
 
-/// Reads the view of the signed-in user once per session and hands it to ui-kit. Only a service
-/// that answers `stored: false` (no database) leaves the view to this browser. A failed read
-/// shows the default view with the reason and «Erneut versuchen», and stores no change, so the
-/// stored view is never replaced by the default.
+fn stored_view(a: ViewAnswer, user: String, started: u64) -> Stored {
+    set_together_k(a.together_k);
+    LOCAL_PROFILE.with(|p| *p.borrow_mut() = None);
+    if a.stored {
+        return Stored {
+            on_server: true,
+            user: a.user,
+            level: a.level.as_deref().and_then(Level::parse),
+            layout: serde_json::from_value(a.layout).unwrap_or_default(),
+            load_error: None,
+        };
+    }
+    match a.browser_scope.filter(|scope| !scope.is_empty()) {
+        Some(scope) => {
+            let key = format!("{LOCAL_KEY}:{}:{scope}", base());
+            let (level, layout) = local_load(&key).unwrap_or_default();
+            LOCAL_PROFILE.with(|p| *p.borrow_mut() = Some((started, key)));
+            Stored { on_server: false, user, level, layout, load_error: None }
+        }
+        None => Stored { on_server: false, user, level: None, layout: Layout::default(), load_error: Some(t("ui.view.browser_failed")) },
+    }
+}
+
+/// Shows the cached account view while the server confirms its current layout and display level.
 pub fn load() {
     install(save);
     install_reload(load);
     let started = generation();
     LOCAL_PROFILE.with(|p| *p.borrow_mut() = None);
+    let user = session().map(|s| s.username).unwrap_or_default();
+    let previous = cached::<ViewAnswer>("/api/view").map_or_else(
+        || Stored { user: user.clone(), ..Stored::default() },
+        |answer| stored_view(answer, user.clone(), started),
+    );
+    ui_kit::view::preview(previous, t("value.loading"));
     spawn_local(async move {
-        let answer: Result<ViewAnswer, Failure> = get("/api/view").await;
+        let answer = get_observed::<ViewAnswer>("/api/view", "/api/view").await;
         if !is_current(started) || session().is_none() {
             return;
         }
-        let user = session().map(|s| s.username).unwrap_or_default();
         let stored = match answer {
-            Ok(a) if a.stored => {
-                set_together_k(a.together_k);
-                Stored {
-                    on_server: true,
-                    user: a.user,
-                    level: a.level.as_deref().and_then(Level::parse),
-                    layout: serde_json::from_value(a.layout).unwrap_or_default(),
-                    load_error: None,
-                }
+            Ok((a, _, failure)) => {
+                let mut view = stored_view(a, user, started);
+                if let Some(failure) = failure { view.load_error = Some(crate::format::failure_text(&failure)); }
+                view
             }
-            Ok(a) => match a.browser_scope {
-                Some(scope) if !scope.is_empty() => {
-                    set_together_k(a.together_k);
-                    let key = format!("{LOCAL_KEY}:{}:{scope}", base());
-                    let (level, layout) = local_load(&key).unwrap_or_default();
-                    LOCAL_PROFILE.with(|p| *p.borrow_mut() = Some((started, key)));
-                    Stored { on_server: false, user, level, layout, load_error: None }
-                }
-                _ => Stored { on_server: false, user, level: None, layout: Layout::default(), load_error: Some(t("ui.view.browser_failed")) },
-            },
             Err(failure) => {
                 Stored { on_server: true, user, level: None, layout: Layout::default(), load_error: Some(crate::format::failure_text(&failure)) }
             }

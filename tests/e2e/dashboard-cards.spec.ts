@@ -400,7 +400,7 @@ test('F28 dropping in the free end of a board row inserts after its last card an
   await expect.poll(() => order(page)).toEqual(moved)
 })
 
-/** Delay the real discovery request after the first cached unit list triggers a device probe. */
+/** Hold the refresh after delivering the first available server snapshot as stale. */
 async function duringDiscovery(
   page: Page,
   run: (start: () => Promise<void>, finish: () => Promise<void>) => Promise<void>,
@@ -412,8 +412,12 @@ async function duringDiscovery(
   let refreshStarted!: () => void, finishRefresh!: () => void
   const refreshing = new Promise<void>(done => { refreshStarted = done })
   const receiveRefresh = new Promise<void>(done => { finishRefresh = done })
-  await page.route('**/api/units', async route => {
+  await page.route(url => url.pathname === '/api/units', async route => {
     const response = await route.fetch()
+    if (!response.ok()) {
+      await route.fulfill({ response })
+      return
+    }
     if (++discovery === 1) {
       await route.fulfill({ response, headers: { ...response.headers(), 'x-smartguard-source': 'cache',
         'x-smartguard-observed-at': String(Math.floor(Date.now() / 1000) - 120), 'x-smartguard-error': 'device_unreachable' } })
@@ -423,7 +427,7 @@ async function duringDiscovery(
       await route.fulfill({ response })
     }
   })
-  await page.route('**/api/device/identity', async route => {
+  await page.route(url => url.pathname === '/api/device/identity', async route => {
     const response = await route.fetch()
     await held
     await route.fulfill({ response })
@@ -540,7 +544,7 @@ test('F28 a held reading follows the pointer within its group through a live upd
   const neighbor = card(page, 'cost')
   const grip = source.locator('[data-chart-grip]')
   await expect(source.locator('.metric-number')).toHaveText('7.4')
-  const reading = '**/api/units/controller/datapoints/1115'
+  const reading = (url: URL) => url.pathname === '/api/units/controller/datapoints/1115'
   let release!: () => void
   let loaded!: () => void
   const blocked = new Promise<void>(done => { release = done })

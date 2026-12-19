@@ -4,11 +4,11 @@
 //! keepalive; every reader holds a stored value as `Timing::held_until` says.
 //! The SQL is the same for every server except the placeholder style.
 
-use crate::app::{AppState, discover_units};
+use crate::app::{AppState, Discovery, IDENTITY_PATH, VERSIONS_PATH, discover, serial_of};
 use crate::device::{Credentials, DeviceError};
 use crate::metrics::{Observation, monitored_series};
 use catalogue::graphs::{CoveredRun, Series, Timing, Timings, buckets, held_points, recorded_series};
-use catalogue::{Catalogue, Unit, interpret};
+use catalogue::{Catalogue, FIXED_UNITS, HEAT_PUMP_INSTANCES, Unit, interpret};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{AnyConnection, AnyPool, AssertSqlSafe, Row};
@@ -1273,6 +1273,10 @@ pub use live_server::secrets::read_secret;
 /// changed or its keepalive is reached. The readings and failures go to the snapshot of the
 /// metrics. Returns the number of values read.
 pub async fn sample(state: &AppState, credentials: &Credentials, serial: u64, series: &[Series]) -> Result<usize, RecorderError> {
+    collect_samples(state, credentials, serial, series, true).await
+}
+
+async fn collect_samples(state: &AppState, credentials: &Credentials, serial: u64, series: &[Series], record: bool) -> Result<usize, RecorderError> {
     let catalogue = Catalogue::embedded();
     let t = unix_now();
     let mut samples = Vec::with_capacity(series.len());
@@ -1281,24 +1285,25 @@ pub async fn sample(state: &AppState, credentials: &Credentials, serial: u64, se
     let mut unavailable = BTreeSet::new();
     for s in series {
         let Some(dp) = catalogue.find(s.unit, s.id) else { continue };
-        let observation = match state.device.get_value(credentials, &s.unit.datapoint_path(serial, s.id)).await {
+        let result = state.device.get_value(credentials, &s.unit.datapoint_path(serial, s.id)).await;
+        if let Err(error) = state.device.check_observation(credentials, serial, result.as_ref().err()).await {
+            if record { state.monitor.round_failed(&error); }
+            return Err(RecorderError::Device { error });
+        }
+        let observation = match result {
             Ok(raw) => {
                 let reading = interpret(dp, &raw);
-                if matches!(reading, catalogue::Reading::Invalid { .. }) {
+                if record && matches!(reading, catalogue::Reading::Invalid { .. }) {
                     state.monitor.invalid_answer();
                 }
                 let observation = Observation::of(&reading);
-                if state.store.is_some() { live.insert(s.key(), reading); }
+                live.insert(s.key(), reading);
                 observation
             }
-            Err(error @ (DeviceError::Unauthorized | DeviceError::Unreachable { .. } | DeviceError::Trust { .. } | DeviceError::Timeout { .. })) => {
-                state.monitor.round_failed(&error);
-                return Err(RecorderError::Device { error });
-            }
             Err(error) => {
-                state.monitor.read_failed(&error);
+                if record { state.monitor.read_failed(&error); }
                 if error == DeviceError::NotAvailable {
-                    if state.store.is_some() { unavailable.insert(s.key()); }
+                    unavailable.insert(s.key());
                     Observation::Unavailable
                 } else {
                     Observation::Failed
@@ -1308,16 +1313,122 @@ pub async fn sample(state: &AppState, credentials: &Credentials, serial: u64, se
         samples.push((s.key(), observation.value()));
         observed.insert(*s, observation);
     }
-    state.monitor.round_read(t, observed);
-    if let Some(store) = &state.store {
+    if record { state.monitor.round_read(t, observed); }
+    if record && let Some(store) = &state.store {
         if let Err(error) = store.insert_changed(t, &samples, &state.operating().timing()).await {
             state.monitor.write_failed();
             return Err(RecorderError::Database { message: error.message });
         }
         state.monitor.written(t);
-        state.live.send_replace(Some(Arc::new(crate::live::Update { serial, at: t, readings: live, unavailable })));
     }
+    state.live.publish(credentials.scope(), crate::live::Update { serial, at: t, refresh: true, readings: live, unavailable });
     Ok(samples.len())
+}
+
+/// The System page also links to inactive parts and to the other documented heat-pump models.
+async fn refresh_inactive_parts(state: &AppState, credentials: &Credentials, discovery: &Discovery) {
+    let catalogue = Catalogue::embedded();
+    let active = discovery.enabled();
+    let discovered: BTreeSet<_> = discovery.units.iter().filter_map(|unit| Unit::parse(&unit.key)).collect();
+    let parts: Vec<_> = {
+        let models = catalogue.heat_pump_subsystems();
+        let heat_pumps = HEAT_PUMP_INSTANCES.flat_map(|instance| {
+            models.iter().copied().map(move |model| Unit::sub(model, instance))
+        });
+        FIXED_UNITS.into_iter().chain(heat_pumps)
+            .filter(|part| catalogue.knows(*part) && !active.contains(part))
+            .collect()
+    };
+    let read = async |path: String| {
+        let answer = state.device.get(credentials, &path).await;
+        let result = state.device.check_observation(credentials, discovery.serial, answer.as_ref().err()).await;
+        if let Err(error) = &result { state.note_recorder_refusal(credentials, error); }
+        result
+    };
+    for part in parts {
+        if !discovered.contains(&part) && read(part.config_path(discovery.serial)).await.is_err() { return; }
+        for datapoint in catalogue.datapoints_of(part) {
+            if read(part.datapoint_path(discovery.serial, datapoint.id)).await.is_err() { return; }
+            // Leave the request slot open for the next active observation or write.
+            tokio::time::sleep(state.device.timing().1.saturating_mul(2)).await;
+        }
+    }
+}
+
+type InactiveRound = (tokio::time::Instant, tokio::task::JoinHandle<()>);
+
+fn schedule_inactive_parts(state: &Arc<AppState>, credentials: &Credentials, discovery: &Discovery, previous: &mut Option<InactiveRound>) {
+    if previous.as_ref().is_some_and(|(at, task)| !task.is_finished() || at.elapsed() < state.operating().settings_interval) { return; }
+    let (state, credentials, discovery) = (state.clone(), credentials.clone(), discovery.clone());
+    let task = tokio::spawn(async move { refresh_inactive_parts(&state, &credentials, &discovery).await; });
+    *previous = Some((tokio::time::Instant::now(), task));
+}
+
+/// Updates the device metadata before reading the longer list of datapoints.
+async fn refresh_device(state: &AppState, credentials: &Credentials) -> Result<Discovery, DeviceError> {
+    let serial = serial_of(&state.device.get(credentials, IDENTITY_PATH).await?)?;
+    let discovery = discover(state, credentials, serial).await?;
+    if let Err(error) = state.device.get(credentials, VERSIONS_PATH).await
+        && matches!(error, DeviceError::Unauthorized | DeviceError::Trust { .. }) {
+        return Err(error);
+    }
+    state.live.publish(credentials.scope(), crate::live::Update {
+        serial, at: unix_now(), refresh: true, readings: BTreeMap::new(), unavailable: BTreeSet::new(),
+    });
+    Ok(discovery)
+}
+
+/// Collects live observations for the service login without a store and for sessions outside the recorder.
+pub(crate) async fn observe_live(state: Arc<AppState>) {
+    let mut last_round = BTreeMap::new();
+    let mut inactive: BTreeMap<_, Option<InactiveRound>> = BTreeMap::new();
+    loop {
+        let wake = state.observations_wake.notified();
+        let operating_changed = state.operating_changed.notified();
+        let recorded = state.recorder_credentials().map(|credentials| credentials.scope());
+        let service_login = state.device_login.iter().filter(|_| state.store.is_none()).cloned();
+        let scopes: BTreeMap<_, _> = state.sessions.active().into_iter()
+            .filter(|session| state.device.serial() == Some(session.serial))
+            .map(|session| session.credentials)
+            .chain(service_login)
+            .map(|credentials| (credentials.scope(), credentials))
+            .filter(|(scope, _)| Some(*scope) != recorded)
+            .collect();
+        last_round.retain(|scope, _| scopes.contains_key(scope));
+        inactive.retain(|scope, round| {
+            if scopes.contains_key(scope) { return true; }
+            if let Some((_, task)) = round { task.abort(); }
+            false
+        });
+        let interval = state.operating().recorder_interval;
+        let mut due = tokio::time::Instant::now() + interval;
+        for (scope, credentials) in scopes {
+            let now = tokio::time::Instant::now();
+            let next = last_round.get(&scope).map_or(now, |previous| *previous + interval);
+            if now >= next {
+                last_round.insert(scope, now);
+                match refresh_device(&state, &credentials).await {
+                    Ok(discovery) => {
+                        let series = recorded_series(Catalogue::embedded(), &discovery.enabled());
+                        match collect_samples(&state, &credentials, discovery.serial, &series, false).await {
+                            Ok(_) => schedule_inactive_parts(&state, &credentials, &discovery, inactive.entry(scope).or_default()),
+                            Err(RecorderError::Device { error }) => state.note_recorder_refusal(&credentials, &error),
+                            Err(_) => {}
+                        }
+                    }
+                    Err(error) => state.note_recorder_refusal(&credentials, &error),
+                }
+                due = due.min(now + interval);
+            } else {
+                due = due.min(next);
+            }
+        }
+        tokio::select! {
+            _ = tokio::time::sleep_until(due) => {}
+            _ = wake => {}
+            _ = operating_changed => {}
+        }
+    }
 }
 
 /// The parts whose settings the recorder reads: the controller and every enabled part.
@@ -1427,7 +1538,6 @@ fn start_maintenance(state: &Arc<AppState>, maintained: &mut Option<tokio::time:
 /// `state.recorder_login`; without one, or while the SmartGuard refuses the stored one, it only
 /// maintains the database and waits until a login is taken over.
 pub async fn run(state: Arc<AppState>) {
-    let mut plan: Option<(u64, Vec<Series>, tokio::time::Instant)> = None;
     let mut maintained: Option<tokio::time::Instant> = None;
     let mut maintenance: Option<tokio::task::JoinHandle<()>> = None;
     let mut settings_read: Option<tokio::time::Instant> = None;
@@ -1435,6 +1545,7 @@ pub async fn run(state: Arc<AppState>) {
     let mut settings_round: Option<tokio::task::JoinHandle<bool>> = None;
     let mut enabled: Vec<Unit> = Vec::new();
     let mut started: Option<tokio::time::Instant> = None;
+    let mut inactive: Option<InactiveRound> = None;
     let mut energy_upgrade_started = false;
     // the timing in effect, and before it the one of the samples of an older version, is recorded
     // before the first maintenance reads a sample
@@ -1447,8 +1558,8 @@ pub async fn run(state: Arc<AppState>) {
     }
     loop {
         if state.recorder_credentials().is_none() {
-            plan = None;
             started = None;
+            if let Some((_, task)) = inactive.take() { task.abort(); }
             state.monitor.forget_device();
             // the retentions do not need the login
             if maintained.is_none_or(|at| at.elapsed() > MAINTENANCE_INTERVAL) {
@@ -1482,56 +1593,52 @@ pub async fn run(state: Arc<AppState>) {
                 settings_read = None;
             }
         }
-        if plan.as_ref().is_none_or(|(_, _, at)| at.elapsed() > MAINTENANCE_INTERVAL) {
-            match discover_units(&state, &credentials).await {
-                Ok(discovery) => {
-                    enabled = discovery.enabled();
-                    if let Some(store) = &state.store {
-                        let units: Vec<Unit> = discovery.units.iter()
-                            .filter(|unit| match unit.kind {
-                                catalogue::UnitKind::Circuit => unit.config.as_ref().is_none_or(|config| config.enabled),
-                                catalogue::UnitKind::HeatPump => unit.config.as_ref().is_some_and(|config| config.enabled),
-                                _ => false,
-                            })
-                            .filter_map(|unit| Unit::parse(&unit.key)).collect();
-                        store.note_energy_units(&units);
-                    }
-                    // Metrics add any required observations to the complete recording selection.
-                    let series = if state.settings.metrics.is_some() {
-                        monitored_series(Catalogue::embedded(), &enabled)
-                    } else {
-                        recorded_series(Catalogue::embedded(), &enabled)
-                    };
-                    state.recorder_status.lock().expect("status lock").series = series.iter().map(Series::key).collect();
-                    plan = Some((discovery.serial, series, tokio::time::Instant::now()));
-                }
-                Err(error) => {
-                    tracing::warn!(?error, "recorder cannot read the configuration of the SmartGuard");
-                    state.monitor.round_failed(&error);
-                    state.note_recorder_refusal(&credentials, &error);
-                    state.recorder_status.lock().expect("status lock").last_error = Some(RecorderError::Device { error });
-                    unresolved_energy_topology(&state, &enabled);
-                    start_maintenance(&state, &mut maintained, &mut maintenance);
-                    continue;
-                }
+        let discovery = match refresh_device(&state, &credentials).await {
+            Ok(discovery) => discovery,
+            Err(error) => {
+                tracing::warn!(?error, "recorder cannot read the configuration of the SmartGuard");
+                state.monitor.round_failed(&error);
+                state.note_recorder_refusal(&credentials, &error);
+                state.recorder_status.lock().expect("status lock").last_error = Some(RecorderError::Device { error });
+                unresolved_energy_topology(&state, &enabled);
+                start_maintenance(&state, &mut maintained, &mut maintenance);
+                continue;
             }
+        };
+        enabled = discovery.enabled();
+        if let Some(store) = &state.store {
+            let units: Vec<Unit> = discovery.units.iter()
+                .filter(|unit| match unit.kind {
+                    catalogue::UnitKind::Circuit => unit.config.as_ref().is_none_or(|config| config.enabled),
+                    catalogue::UnitKind::HeatPump => unit.config.as_ref().is_some_and(|config| config.enabled),
+                    _ => false,
+                })
+                .filter_map(|unit| Unit::parse(&unit.key)).collect();
+            store.note_energy_units(&units);
         }
+        let series = if state.settings.metrics.is_some() {
+            monitored_series(Catalogue::embedded(), &enabled)
+        } else {
+            recorded_series(Catalogue::embedded(), &enabled)
+        };
+        state.recorder_status.lock().expect("status lock").series = series.iter().map(Series::key).collect();
         if !energy_upgrade_started {
             upgrade_energy(&state);
             energy_upgrade_started = true;
         }
         // Energy maintenance follows discovery; an existing maintenance is never started twice.
         start_maintenance(&state, &mut maintained, &mut maintenance);
-        let (serial, series, _) = plan.as_ref().expect("plan exists after discovery");
-        let result = sample(&state, &credentials, *serial, series).await;
+        let serial = discovery.serial;
+        let result = sample(&state, &credentials, serial, &series).await;
         if result.is_ok()
             && state.store.is_some()
             && settings_round.is_none()
             && settings_read.is_none_or(|at| at.elapsed() >= state.operating().settings_interval)
         {
-            let (worker, login, serial, units) = (state.clone(), credentials.clone(), *serial, settings_units(&enabled));
+            let (worker, login, units) = (state.clone(), credentials.clone(), settings_units(&enabled));
             settings_round = Some(tokio::spawn(async move {
                 let result = read_settings(&worker, &login, serial, &units).await;
+                if let Err(RecorderError::Device { error }) = &result { worker.note_recorder_refusal(&login, error); }
                 let mut status = worker.recorder_status.lock().expect("status lock");
                 match result {
                     Ok(_) => {
@@ -1557,11 +1664,13 @@ pub async fn run(state: Arc<AppState>) {
                 Err(error) => status.last_error = Some(error.clone()),
             }
         }
+        if result.is_ok() {
+            schedule_inactive_parts(&state, &credentials, &discovery, &mut inactive);
+        }
         if let Err(error) = result {
             tracing::warn!(?error, "recorder round failed");
             if let RecorderError::Device { error } = &error {
                 state.note_recorder_refusal(&credentials, error);
-                plan = None;
             }
         }
     }

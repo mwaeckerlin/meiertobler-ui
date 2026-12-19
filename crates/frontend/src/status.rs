@@ -173,7 +173,7 @@ async fn lock_start() -> Lookup {
 /// changes nothing.
 pub fn start() {
     let started = generation();
-    RECORDER.with(|r| r.set(None));
+    RECORDER.with(|r| r.set(crate::state::cached::<RecorderInfo>("/api/recorder").map(Ok)));
     LOCK_SINCE.with(|l| l.set(None));
     spawn_local(async move {
         let mut lock_was_active = false;
@@ -183,6 +183,9 @@ pub fn start() {
         loop {
             if !live() {
                 return;
+            }
+            if units().is_none() || !crate::live::is_fresh(2.0 * interval()) {
+                crate::state::load_units(true);
             }
             refresh_recorder("/api/recorder?renew=false").await;
             if !live() {
@@ -230,7 +233,8 @@ pub fn start() {
             // A missing reading leaves the last observed lock state in effect.
             lock_was_active = active.unwrap_or(lock_was_active);
             TICK.with(|t| t.update(|n| *n += 1));
-            gloo_timers::future::TimeoutFuture::new((interval() * 1000.0) as u32).await;
+            let wait = if units().is_none() { ui_kit::request::RETRY_AFTER_MS } else { (interval() * 1000.0) as u32 };
+            gloo_timers::future::TimeoutFuture::new(wait).await;
         }
     });
 }

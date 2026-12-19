@@ -27,7 +27,7 @@ struct ProblemsAnswer {
 #[component]
 pub fn ErrorsPage() -> impl IntoView {
     let updates = crate::live::updates();
-    let answer = ui_kit::live::watch(move || updates.track(), |initial| {
+    let answer = ui_kit::live::watch_seeded(crate::state::cached::<ProblemsAnswer>("/api/problems").map(Ok), move || { let _ = updates.get(); }, |initial| {
         get::<ProblemsAnswer>(if initial { "/api/problems" } else { "/api/problems?renew=false" })
     });
     let body = ui_kit::pages::request_view(answer, "value.loading",

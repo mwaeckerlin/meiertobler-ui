@@ -49,15 +49,31 @@ struct HistoryAnswer {
     series: BTreeMap<String, Vec<HistoryPoint>>,
 }
 
-async fn read_history(series: &[String], from: i64, to: i64, whole_intervals: bool) -> Result<HistoryAnswer, Failure> {
-    let mut history = HistoryAnswer { resolution: String::from("raw"), explicit_gaps: true, series: BTreeMap::new() };
-    for batch in series.chunks(200) {
+fn history_paths(series: &[String], from: i64, to: i64, whole_intervals: bool, rolling: bool) -> impl Iterator<Item = (String, String)> + '_ {
+    series.chunks(200).map(move |batch| {
         let boundary = if whole_intervals { "&whole_intervals=true" } else { "" };
-        let url = format!("/api/history?series={}&from={from}&to={to}{boundary}", batch.join(","));
-        let answer = get::<HistoryAnswer>(&url).await?;
-        history.explicit_gaps &= answer.explicit_gaps;
-        history.resolution = answer.resolution;
-        history.series.extend(answer.series);
+        let series = batch.join(",");
+        let path = format!("/api/history?series={series}&from={from}&to={to}{boundary}");
+        let key = if rolling { format!("/api/history?series={series}&duration={}{boundary}", to - from) } else { path.clone() };
+        (key, path)
+    })
+}
+
+fn merge_history(history: &mut HistoryAnswer, answer: HistoryAnswer) {
+    history.explicit_gaps &= answer.explicit_gaps;
+    history.resolution = answer.resolution;
+    history.series.extend(answer.series);
+}
+
+fn empty_history() -> HistoryAnswer {
+    HistoryAnswer { resolution: String::from("raw"), explicit_gaps: true, series: BTreeMap::new() }
+}
+
+async fn read_history(series: &[String], from: i64, to: i64, whole_intervals: bool, rolling: bool) -> Result<HistoryAnswer, Failure> {
+    let mut history = empty_history();
+    for (key, path) in history_paths(series, from, to, whole_intervals, rolling) {
+        let (answer, _, _) = crate::state::get_observed(&key, &path).await?;
+        merge_history(&mut history, answer);
     }
     Ok(history)
 }
@@ -1828,11 +1844,16 @@ fn Alarm() -> impl IntoView {
 
 #[component]
 pub fn Overview() -> impl IntoView {
-    let recorder = RwSignal::new(None::<Result<RecorderInfo, Failure>>);
+    let recorder = RwSignal::new(crate::state::cached::<RecorderInfo>("/api/recorder").map(Ok));
     let live = RwSignal::new((Points::new(), Gaps::new()));
     let first_live_round = RwSignal::new(true);
-    let latest = RwSignal::new(Latest::new());
-    let inactive = RwSignal::new(BTreeMap::<String, i64>::new());
+    let latest = RwSignal::new(units().and_then(Result::ok).map(|discovery| {
+        let catalogue = Catalogue::embedded();
+        discovery.enabled().into_iter().flat_map(|unit| catalogue.datapoints_of(unit).filter_map(move |dp| {
+            crate::state::last_known(unit, dp.id).map(|(answer, _)| (Series::new(unit, dp.id).key(), Ok(answer.reading)))
+        })).collect::<Latest>()
+    }).unwrap_or_default());
+    let inactive = RwSignal::new(crate::state::cached::<BTreeMap<String, i64>>("/api/units/inactive").unwrap_or_default());
     let inventory_pending = StoredValue::new(false);
     let refresh_inactive = move || {
         if inventory_pending.try_get_value() != Some(false) { return; }
@@ -1930,13 +1951,24 @@ pub fn Overview() -> impl IntoView {
         past.get_untracked().map(|(end, _)| end), now_seconds() as i64);
     let fetch_history = move |series: Vec<String>, (start, end): (i64, i64)| {
         let span = (end - start) as f64;
+        let rolling = past.get_untracked().is_none();
         let today = zurich::local_day(now_seconds() as i64);
         if current_day.get_untracked() != today { current_day.set(today); }
         let Some(id) = generation.try_get_untracked().map(|g| g + 1) else { return };
         let _ = generation.try_set(id);
+        if history.with_untracked(Option::is_none) {
+            let mut previous = empty_history();
+            for (key, _) in history_paths(&series, start, end, false, rolling) {
+                if let Some(batch) = crate::state::cached(&key) { merge_history(&mut previous, batch); }
+            }
+            if !previous.series.is_empty() {
+                displayed_window.set_value(Some((span, end as f64)));
+                history.set(Some(Ok(previous)));
+            }
+        }
         history_busy.set(true);
         spawn_local(async move {
-            let answer = read_history(&series, start, end, false).await;
+            let answer = read_history(&series, start, end, false, rolling).await;
             if generation.try_get_untracked() == Some(id) {
                 let _ = history_busy.try_set(false);
                 if displayed_window.get_value().is_some_and(|(last_span, _)| last_span == span) && matches!(&answer, Err(error) if error.is_connection_loss()) &&
@@ -1956,11 +1988,19 @@ pub fn Overview() -> impl IntoView {
         let Some(request) = cost_generation.try_get_untracked().map(|n| n + 1) else { return };
         cost_generation.set(request);
         cost_busy.set(true);
+        let step = if end - start <= 25 * 3600 { "hour" } else { "day" };
+        let path = format!("/api/energy/report?since={start}&until={end}&step={step}");
+        let key = if past.get_untracked().is_none() {
+            format!("/api/energy/report?duration={}&step={step}", end - start)
+        } else { path.clone() };
+        if cost.with_untracked(Option::is_none)
+            && let Some(ReportAnswer { active: true, report: Some(previous) }) = crate::state::cached(&key) {
+            cost.set(Some(Ok(period_cost(&previous, start, end, now_seconds()))));
+            report.set(Some(previous));
+        }
         spawn_local(async move {
             let now = now_seconds();
-            let step = if end - start <= 25 * 3600 { "hour" } else { "day" };
-            let path = format!("/api/energy/report?since={start}&until={end}&step={step}");
-            let result = get::<ReportAnswer>(&path).await;
+            let result = crate::state::get_observed::<ReportAnswer>(&key, &path).await.map(|(answer, _, _)| answer);
             if cost_generation.try_get_untracked() != Some(request) { return; }
             let _ = cost_busy.try_set(false);
             match result {
@@ -2019,26 +2059,27 @@ pub fn Overview() -> impl IntoView {
     });
 
     Effect::new(move |_| {
-        let (Some(Ok(discovery)), Some(Ok(info))) = (units(), recorder.get()) else { return };
+        let (Some(Ok(_)), Some(Ok(_))) = (units(), recorder.get()) else { return };
         if started.get_untracked() {
             return;
         }
         started.set(true);
-        let recorded = recorded_series(Catalogue::embedded(), &discovery.enabled());
-        let keys: Vec<String> = recorded.iter().map(Series::key).collect();
-        // with a recorder, the charts come from the history; only the cards are read live
-        let charted: Vec<Series> = if info.active { Vec::new() } else { recorded };
-        let interval = (info.interval_seconds.max(1.0) * 1000.0) as u32;
         let mut round_number = 0u32;
         spawn_local(async move {
             loop {
                 if started.try_get_untracked() != Some(true) {
                     return;
                 }
+                let (Some(Ok(discovery)), Some(Ok(info))) = (untrack(units), recorder.get_untracked()) else {
+                    gloo_timers::future::TimeoutFuture::new((crate::status::interval() * 1000.0) as u32).await;
+                    continue;
+                };
+                let recorded = recorded_series(Catalogue::embedded(), &discovery.enabled());
+                let interval = (info.interval_seconds.max(1.0) * 1000.0) as u32;
                 let window = selected_interval();
                 let streaming = || info.active && crate::live::is_fresh(2.0 * info.interval_seconds.max(1.0));
                 if info.active && !streaming() && !history_busy.get_untracked() {
-                    fetch_history(keys.clone(), window);
+                    fetch_history(recorded.iter().map(Series::key).collect(), window);
                     if round_number > 0 { refresh_inactive(); }
                 }
                 // With a stream, a new archived round refreshes the card and its charts together.
@@ -2046,7 +2087,7 @@ pub fn Overview() -> impl IntoView {
                     fetch_costs(window);
                 }
                 round_number = round_number.wrapping_add(1);
-                let mut series = charted.clone();
+                let mut series = if info.active { Vec::new() } else { recorded };
                 for s in card_series(&discovery).into_iter().chain(graphs::CONTROLLER_FAULTS.iter().map(|id| Series::new(Unit::Controller, *id))).chain(extra_readings.get_untracked()) {
                     if !series.contains(&s) && dp_of(s.unit, s.id).is_some() {
                         series.push(s);
@@ -2109,26 +2150,6 @@ pub fn Overview() -> impl IntoView {
         choose((end - zurich::midnight(from)) as f64, Some((end, now_seconds() as i64)));
     };
 
-    // what the page still waits for (`Some(None)`) or failed on (`Some(Some(…))`): the parts, the
-    // recorder and, with a recorder, the history; `None` when it can show its values
-    let blocked = Memo::new(move |_| {
-        match units() {
-            None => return Some(None),
-            Some(Err(failure)) => return Some(Some(failure)),
-            Some(Ok(_)) => {}
-        }
-        match recorder.get() {
-            None => Some(None),
-            Some(Err(failure)) => Some(Some(failure)),
-            Some(Ok(info)) if info.active => history.with(|h| match h {
-                Some(Err(failure)) if failure.is_connection_loss() => None,
-                Some(Err(failure)) => Some(Some(failure.clone())),
-                _ => None,
-            }),
-            Some(Ok(_)) => None,
-        }
-    });
-
     // the points of the charts and where they come from
     let data = Memo::new(move |_| {
         let (Some(Ok(info)), Some(Ok(discovery))) = (recorder.get(), units()) else { return None };
@@ -2137,7 +2158,8 @@ pub fn Overview() -> impl IntoView {
             let answer = match history.get() {
                 Some(Ok(answer)) => answer,
                 Some(Err(failure)) if failure.is_connection_loss() => return Some((None, t("value.no_reading"))),
-                _ => return Some((None, t("overview.history_loading"))),
+                Some(Err(failure)) => return Some((None, crate::format::failure_text(&failure))),
+                None => return Some((None, t("overview.history_loading"))),
             };
             let mut bounds = Bounds::new();
             let mut gaps = Gaps::new();
@@ -2196,7 +2218,7 @@ pub fn Overview() -> impl IntoView {
             (saved.feature_value, saved.feature_labels), saved.card_sums, saved.labels, level())
     });
     let templates = Memo::new_owning(move |_| {
-        charts_config.track();
+        charts_config.with(|_| {});
         let _ = ui_kit::text::language();
         let Some(Ok(discovery)) = units() else { return (Vec::new(), true) };
         let cost_in_kwh = if untrack(layout).card_display("cost") == CardDisplay::Distribution {
@@ -2227,7 +2249,7 @@ pub fn Overview() -> impl IntoView {
     // from this index; its ResizeObserver independently measures the space available.
     let drawings = Memo::new_owning(move |previous| {
         let _ = level();
-        charts_config.track();
+        charts_config.with(|_| {});
         let _ = ui_kit::text::language();
         let _ = crate::userview::together_k();
         data.track();
@@ -2364,7 +2386,7 @@ pub fn Overview() -> impl IntoView {
             generation.track();
             spawn_local(async move {
                 let keys = keys.into_iter().collect::<Vec<_>>();
-                let answer = read_history(&keys, from, to, true).await;
+                let answer = read_history(&keys, from, to, true, false).await;
                 if extrema_request.try_get_value() == Some(id) {
                     let bounds = answer.map(|answer| recorded_extrema(&answer, from as f64, to as f64)).unwrap_or_default();
                     let _ = daily.try_set(bounds);
@@ -2427,10 +2449,12 @@ pub fn Overview() -> impl IntoView {
     let source = move || data.with(|value| value.as_ref().map(|(_, label)| label.clone()).filter(|label| !label.is_empty()));
     let active = move || matches!(recorder.get(), Some(Ok(info)) if info.active);
 
-    let body = move || match blocked.get() {
-        Some(None) => view! { <ui_kit::pages::LoadingMessage text=Signal::derive(|| t("overview.loading")) /> }.into_any(),
-        Some(Some(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
-        None => view! {
+    let discovery_ready = Memo::new(move |_| units().map(|units| units.map(drop)));
+    let body = move || match discovery_ready.get() {
+        None => view! { <ui_kit::pages::LoadingMessage text=Signal::derive(|| t("overview.loading")) /> }.into_any(),
+        Some(Err(failure)) => view! { <ErrorBox failure=failure /> }.into_any(),
+        Some(Ok(())) => view! {
+            {move || recorder.get().and_then(Result::err).map(|failure| view! { <ErrorBox failure=failure /> })}
             <Board rows=Signal::derive(rows) cards=cards.into() defaults=default_keys adding=adding series=options value_series=value_options on_preview=preview gap_image=crate::state::url("heat-pump.png")
                 distribution=Callback::new(|_: String| true)
                 distribution_available=distribution_available

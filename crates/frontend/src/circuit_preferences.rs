@@ -203,7 +203,7 @@ fn preferences_for(unit: Unit) -> impl IntoView {
         ("internal".into(), Signal::derive(|| t("circuit.internal"))),
     ];
     view! {
-        <ui_kit::preferences::PreferenceGroup title=title attributes=vec![
+        <ui_kit::preferences::PreferenceGroup title=title disabled=Signal::derive(|| !ui_kit::view::layout_editable()) attributes=vec![
             custom_attribute("data-circuit-preference", (unit.kind() == UnitKind::Circuit).then(|| unit.key())).into_any_attr(),
         ]>
             <ui_kit::preferences::DeviceNameField key=unit.key() value=Signal::derive(move || name(unit).unwrap_or_default())

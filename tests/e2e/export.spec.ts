@@ -106,10 +106,17 @@ async function clickWhileLoading (page: Page, scenario: 'healthy' | 'fault' | 'c
   if (fault) await fake('values', 'POST', { unit: 'controller', id: 1004, value: true })
   let release!: () => void
   const held = new Promise<void>(resolve => { release = resolve })
-  // The device can finish reading its first alarm while the installer is already on System.
-  // Hold the real answer in the browser so the device stays free to answer the other reads.
+  let observed!: () => void
+  const alarmReady = new Promise<void>(resolve => { observed = resolve })
+  // Hold the actual observation in the browser once the server has collected it.
   await page.route(url => url.pathname === '/api/units/controller/datapoints/1004', async route => {
-    const response = await route.fetch()
+    let response = await route.fetch()
+    await expect.poll(async () => {
+      if (response.ok() && (await response.json()).reading?.value === fault) return true
+      response = await route.fetch()
+      return false
+    }).toBe(true)
+    observed()
     await held
     await route.fulfill({ response })
   })
@@ -135,6 +142,7 @@ async function clickWhileLoading (page: Page, scenario: 'healthy' | 'fault' | 'c
     await choose(page, 'log')
     await expect(button).toBeEnabled()
     await expect(page.locator('.system .document:not(.recorder) [role="status"]')).toHaveCount(2)
+    await alarmReady
     const status = page.locator('header.top .status')
     await expect(status).toHaveAttribute('data-state', 'loading')
     await expect(status).toHaveAccessibleName(/Wird gelesen/)

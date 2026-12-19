@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
-import { base, card, chooseLevel, csrf, fake, loggedIn, openChartMenu, openChartTable, overviewReady, reset, resetView } from './stack'
+import { base, card, chooseLevel, csrf, fake, loggedIn, observedDatapoint, openChartMenu, openChartTable, overviewReady, reset, resetView } from './stack'
 
 const add = (page: Page) => page.locator('button[data-board-action="add"]')
 const editor = (page: Page) => page.getByRole('dialog')
@@ -22,18 +22,11 @@ test.afterEach(async ({ page }) => { if (page.url().startsWith(base('postgres'))
 
 test('F28 a split compressor hour counter keeps the combined value when switching its large display', async ({ page }) => {
   const root = base('postgres'), unit = '1002/1', key = unit + '/hours', tileKey = 'chart:hours:' + unit
+  await fake('values', 'POST', { unit: 'controller', id: 1101, value: 1002 })
   await fake('config', 'POST', { unit, config: { enabled: true, label: 'Wärmepumpe' } })
   await fake('values', 'POST', { unit, id: 1034, value: 17 })
   await fake('values', 'POST', { unit, id: 1036, value: 2 })
-  // The stack simulates a different pump model by default. Expose the split counter
-  // model in discovery while keeping the simulator's real register reads and profile.
-  await page.route(url => url.pathname === '/api/units', async route => {
-    const response = await route.fetch(), discovery = await response.json()
-    discovery.units = discovery.units.filter((part: { key: string }) => part.key !== unit)
-    discovery.units.push({ key: unit, kind: discovery.units.find((u: {key: string}) => u.key === '1007/1').kind,
-      config: { enabled: true, label: 'Wärmepumpe' }, error: null })
-    await route.fulfill({response, json: discovery})
-  })
+  await expect.poll(async () => (await (await page.request.get(root + '/api/units')).json()).heat_pump).toBe(1002)
   expect((await page.request.post(root + '/api/view', { headers: { 'x-csrf-token': await csrf(page, root) },
     data: { level: 'expert', layout: { chosen: true, added: [tileKey], display: { [tileKey]: 'values' } } } })).ok()).toBe(true)
   await page.reload()
@@ -282,8 +275,9 @@ test('current selections distinguish a resting signal and an unsupported sensor 
     if (entry.value === null) await fake('status', 'POST', { unit: entry.unit, id: entry.id, status: 416 })
     else await fake('values', 'POST', { unit: entry.unit, id: entry.id, value: entry.value })
   }
-  const unavailable = await page.request.get(base('postgres') + '/api/units/1/1/datapoints/1002')
-  expect((await unavailable.json()).code).toBe('device_not_available')
+  await expect.poll(() => observedDatapoint(page, 'postgres', '1/1', 1002)).toMatchObject({
+    status: 502, body: { code: 'device_not_available' }
+  })
   const inventory = page.waitForResponse(response => new URL(response.url()).pathname === '/api/units/inactive')
   await page.reload()
   expect(await (await inventory).json()).toHaveProperty(['1/1/1002'])

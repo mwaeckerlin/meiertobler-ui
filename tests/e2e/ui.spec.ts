@@ -1,6 +1,6 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { accountMenu, amountField, base, card, chooseLanguage, chooseLevel, closeAccountMenu, fake, loggedIn, navigation, openEditor, openMenu, openPage, overviewReady, posts, reset, settled } from './stack'
+import { accountMenu, amountField, base, card, chooseLanguage, chooseLevel, closeAccountMenu, fake, loggedIn, navigation, observedDatapoint, openEditor, openMenu, openPage, overviewReady, posts, reset, settled } from './stack'
 import { clippedFindings, contrastFindings, overlapFindings } from './audit'
 import { helpBlocks, helpParts, helpTokens } from './help'
 
@@ -504,6 +504,9 @@ test('F10 the tab «Fehler» lists the datapoints the device did not answer, wit
   // 1106 of the controller answers 416 in the simulator; a second point does as well
   await fake('status', 'POST', { unit: '2/1', id: 3191, status: 416 })
   await loggedIn(page, 'live')
+  await expect.poll(() => observedDatapoint(page, 'live', '2/1', 3191)).toMatchObject({
+    status: 502, body: { code: 'device_not_available' }
+  })
   await page.goto(`${base('live')}/unit/2/1`)
   await settled(page)
   // not supported: the point has no row at all on its page
@@ -556,6 +559,7 @@ test('F3 every datapoint with a help text has an (i) button that opens it in the
   // the simulator answers 1106 with 416, which takes its row away; here the device offers it
   await chooseLevel(page, 'expert')
   await fake('status', 'POST', { unit: 'controller', id: 1106 })
+  await expect.poll(async () => (await observedDatapoint(page, 'live', 'controller', 1106)).status).toBe(200)
   const opened = new Set<string>()
   for (const { path, kind } of helpPages) {
     await page.goto(`${base('live')}${path}`)
@@ -660,6 +664,9 @@ test('F3 a help text names a setting the installation does not offer without a l
   const name = (await page.locator('tr[data-datapoint="5203"] th .name').textContent())?.trim() ?? ''
   // the device answers 5203 with 416: its row leaves the page, the help names it as text
   await fake('status', 'POST', { unit: '1/1', id: 5203, status: 416 })
+  await expect.poll(() => observedDatapoint(page, 'live', '1/1', 5203)).toMatchObject({
+    status: 502, body: { code: 'device_not_available' }
+  })
   await page.reload()
   await settled(page)
   await expect(page.locator('tr[data-datapoint="5203"]')).toHaveCount(0)

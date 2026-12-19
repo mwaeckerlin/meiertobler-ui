@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
-import { amountField, base, chooseLevel, deviceValue, fake, loggedIn, openEditor, posts, reset, settled } from './stack'
+import { amountField, base, chooseLevel, deviceValue, fake, loggedIn, observedDatapoint, openEditor, posts, reset, settled } from './stack'
 
 test.beforeEach(async () => { await reset() })
 
@@ -103,6 +103,7 @@ test('F5 an option the device answers as false or true is selected, Save waits, 
     await reset()
     // the device answers the integer datapoint 5004 with a boolean
     await fake('panel', 'POST', { unit: '1/1', id: 5004, value: answer })
+    await expect.poll(() => observedDatapoint(page, 'live', '1/1', 5004)).toMatchObject({ status: 200, body: { raw: answer } })
     await page.goto(`${base('live')}/unit/1/1`)
     await settled(page)
     const row = page.locator('tr[data-datapoint="5004"]')

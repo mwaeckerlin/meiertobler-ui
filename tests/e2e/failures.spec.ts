@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { base, chooseLevel, editButton, fake, loggedIn, openPage, posts, reset, settled } from './stack'
+import { base, chooseLevel, editButton, fake, loggedIn, observedDatapoint, openPage, posts, reset, settled } from './stack'
 
 test.beforeEach(async () => { await reset() })
 
@@ -127,10 +127,14 @@ test('F10 F27 the controller goes offline while the server stays reachable; read
   // then reports a read error without having supplied a new value in between.
   await fake('status', 'POST', { unit: 'controller', id: 3003, status: 416 })
   await loggedIn(page, 'live')
-  const absent = await page.request.get(`${base('live')}/api/units/controller/datapoints/3003`)
-  expect(absent.status()).toBe(502)
-  expect(await absent.json()).toMatchObject({ code: 'device_not_available', params: { status: 416 } })
+  const readSensor = () => observedDatapoint(page, 'live', 'controller', 3003)
+  await expect.poll(readSensor, { timeout: 30_000 }).toMatchObject({
+    status: 502, body: { code: 'device_not_available', params: { status: 416 } }
+  })
   await fake('status', 'POST', { unit: 'controller', id: 3003, status: 503 })
+  await expect.poll(readSensor, { timeout: 30_000 }).toMatchObject({
+    status: 502, body: { code: 'device_status', params: { status: 503 } }
+  })
   await page.goto(`${base('live')}/controller`)
   await settled(page)
   const row = page.locator('tr[data-datapoint="1115"]')

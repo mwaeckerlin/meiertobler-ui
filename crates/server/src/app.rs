@@ -29,6 +29,7 @@ use std::sync::{Arc, Mutex};
 
 pub const IDENTITY_PATH: &str = "/api/v1/system/device/identity";
 pub const VERSIONS_PATH: &str = "/api/v1/system/device/versions";
+pub(crate) const DISCOVERY_PATH: &str = "discovery";
 pub const SESSION_COOKIE: &str = "sid";
 pub const FLOW_COOKIE: &str = "oidc_flow";
 pub const CSRF_HEADER: &str = "x-csrf-token";
@@ -72,6 +73,7 @@ pub struct AppState {
     login_not_stored: Mutex<bool>,
     /// Wakes the recorder when its login changes.
     pub recorder_wake: tokio::sync::Notify,
+    pub(crate) observations_wake: tokio::sync::Notify,
     /// One takeover or removal of the stored login at a time.
     login_change: tokio::sync::Mutex<()>,
     /// The operating settings in effect: the dialog, then the variables, then the defaults.
@@ -80,8 +82,6 @@ pub struct AppState {
     dialog: Mutex<BTreeMap<String, String>>,
     /// Wakes the recorder when the dialog changes a setting.
     pub operating_changed: tokio::sync::Notify,
-    /// The datapoints whose last read failed, by part and number, for the page «Fehler».
-    problems: Mutex<BTreeMap<(String, u32), Value>>,
     /// The last recorder round and the failure counters, for `/metrics`.
     pub monitor: crate::metrics::Monitor,
     /// The bearer token of `/metrics`, from `METRICS_TOKEN_FILE`; set whenever `METRICS_PORT` is.
@@ -104,7 +104,7 @@ impl AppState {
             device,
             store,
             recorder_status: Mutex::new(RecorderStatus::default()),
-            live: crate::live::Updates::new(None),
+            live: Default::default(),
             oidc: None,
             device_login: None,
             recorder_login: Mutex::new(None),
@@ -112,32 +112,15 @@ impl AppState {
             vault_problem: None,
             login_not_stored: Mutex::new(false),
             recorder_wake: tokio::sync::Notify::new(),
+            observations_wake: tokio::sync::Notify::new(),
             login_change: tokio::sync::Mutex::new(()),
             operating: Mutex::new(operating),
             dialog: Mutex::new(BTreeMap::new()),
             operating_changed: tokio::sync::Notify::new(),
-            problems: Mutex::new(BTreeMap::new()),
             monitor: crate::metrics::Monitor::default(),
             metrics_token: None,
             export_slots: Arc::new(tokio::sync::Semaphore::new(crate::export::MAX_RUNNING)),
             export_jobs: Default::default(),
-        }
-    }
-
-    /// Notes that a datapoint could not be read, or forgets the note after a successful read.
-    fn note_read(&self, unit: Unit, id: u32, failure: Option<&ApiError>) {
-        let mut problems = self.problems.lock().expect("problems lock");
-        match failure {
-            Some(error) if error.code != "device_login_refused" => {
-                problems.insert(
-                    (unit.key(), id),
-                    json!({ "unit": unit.key(), "id": id, "code": error.code, "params": error.params, "at": unix_now() }),
-                );
-            }
-            Some(_) => {}
-            None => {
-                problems.remove(&(unit.key(), id));
-            }
         }
     }
 
@@ -178,6 +161,7 @@ impl AppState {
         if *error != DeviceError::Unauthorized {
             return;
         }
+        self.refuse_sessions(credentials);
         let mut login = self.recorder_login.lock().expect("login lock");
         if let Some(l) = login.as_mut() {
             let same = l.credentials.username == credentials.username && l.credentials.password == credentials.password;
@@ -185,6 +169,13 @@ impl AppState {
                 l.refused = true;
                 tracing::warn!(user = %l.credentials.username, "the SmartGuard refused the stored login of the recorder; the recording pauses until the next sign-in");
             }
+        }
+    }
+
+    fn refuse_sessions(&self, credentials: &Credentials) {
+        let scope = credentials.scope();
+        for session in self.sessions.active().into_iter().filter(|session| session.credentials.scope() == scope) {
+            self.sessions.refuse(&session.id);
         }
     }
 
@@ -348,11 +339,6 @@ pub struct Discovery {
 }
 
 impl Discovery {
-    fn cacheable(&self) -> bool {
-        self.units.iter().filter_map(|unit| unit.error.as_ref()).chain(self.heat_pump_error.as_ref())
-            .all(|error| matches!(error.code, "device_not_found" | "device_not_available" | "device_not_implemented"))
-    }
-
     pub fn enabled(&self) -> Vec<Unit> {
         self.units
             .iter()
@@ -362,40 +348,42 @@ impl Discovery {
     }
 }
 
-/// The recorder reports individual unit errors. Exports and browser reads also stop on connection failures.
+/// A discovery reports individual unit errors and stops when the connection or login fails.
 #[derive(Clone, Copy)]
 enum DiscoveryUse {
     Recorder,
     Export,
-    Display,
 }
 
-impl DiscoveryUse {
-    fn aborts(self, error: &DeviceError) -> bool {
-        match self {
-            Self::Recorder => *error == DeviceError::Unauthorized,
-            Self::Export => error.stops_capture(),
-            Self::Display => error.stops_capture() || matches!(error, DeviceError::Forbidden | DeviceError::InvalidResponse { .. }),
-        }
+async fn check_discovery_connection(state: &AppState, credentials: &Credentials, serial: u64, error: &DeviceError, usage: DiscoveryUse) -> Result<(), DeviceError> {
+    if matches!(usage, DiscoveryUse::Recorder) {
+        state.device.check_observation(credentials, serial, Some(error)).await?;
+    } else if error.stops_capture() {
+        return Err(error.clone());
     }
+    Ok(())
 }
 
 async fn unit_state(state: &AppState, credentials: &Credentials, serial: u64, unit: Unit, usage: DiscoveryUse) -> Result<UnitState, DeviceError> {
     let capture_label = !matches!(usage, DiscoveryUse::Export);
-    let (config, error) = match read_config(state, credentials, serial, unit, false, capture_label).await {
+    let (config, error) = match read_config(state, credentials, serial, unit, capture_label).await {
         Ok(observation) => (Some(parse_config(observation.value)), None),
-        Err(e) if usage.aborts(&e) => return Err(e),
-        Err(e) => (None, Some(ErrorBody::from(crate::error::device(e)))),
+        Err(error) => {
+            check_discovery_connection(state, credentials, serial, &error, usage).await?;
+            let previous = state.device.cached(credentials, serial, &unit.config_path(serial));
+            let config = previous.ok().flatten().map(|observation| parse_config(observation.value));
+            (config, Some(ErrorBody::from(crate::error::device(error))))
+        }
     };
     Ok(UnitState { key: unit.key(), kind: unit.kind(), config, error })
 }
 
 pub async fn discover(state: &AppState, credentials: &Credentials, serial: u64) -> Result<Discovery, DeviceError> {
-    let generation = state.device.discovery_generation().await;
+    let generation = state.device.discovery_generation();
     let discovery = discover_with(state, credentials, serial, DiscoveryUse::Recorder).await?;
-    if discovery.cacheable() {
-        state.device.remember_discovery(credentials, serial, generation, Observed { value: json!(&discovery), at: unix_now(), failure: None }).await;
-    }
+    state.device.remember_discovery(credentials, serial, generation, Observed {
+        value: json!(&discovery), at: unix_now(), failure: None,
+    });
     Ok(discovery)
 }
 
@@ -410,19 +398,18 @@ async fn discover_with(state: &AppState, credentials: &Credentials, serial: u64,
         units.push(unit_state(state, credentials, serial, unit, usage).await?);
     }
     let identification = catalogue.find(Unit::Controller, HEAT_PUMP_IDENTIFICATION).expect("1101 is in the catalogue");
-    let (heat_pump, heat_pump_reading, heat_pump_error) =
-        match state.device.get_value(credentials, &Unit::Controller.datapoint_path(serial, HEAT_PUMP_IDENTIFICATION)).await {
-            Ok(raw) => {
-                let reading = interpret(identification, &raw);
-                let subsystem = reading
-                    .number()
-                    .map(|n| n as u32)
-                    .filter(|s| catalogue.heat_pump_subsystems().contains(s));
-                (subsystem, Some(reading), None)
-            }
-            Err(e) if usage.aborts(&e) => return Err(e),
-            Err(e) => (None, None, Some(ErrorBody::from(crate::error::device(e)))),
-        };
+    let model_path = Unit::Controller.datapoint_path(serial, HEAT_PUMP_IDENTIFICATION);
+    let (heat_pump_reading, heat_pump_error) = match state.device.get_value(credentials, &model_path).await {
+        Ok(raw) => (Some(interpret(identification, &raw)), None),
+        Err(error) => {
+            check_discovery_connection(state, credentials, serial, &error, usage).await?;
+            let previous = state.device.cached(credentials, serial, &model_path).ok().flatten();
+            let reading = previous.map(|observation| interpret(identification, &observation.value["value"]));
+            (reading, Some(ErrorBody::from(crate::error::device(error))))
+        }
+    };
+    let heat_pump = heat_pump_reading.as_ref().and_then(Reading::number)
+        .map(|number| number as u32).filter(|subsystem| catalogue.heat_pump_subsystems().contains(subsystem));
     if let Some(subsystem) = heat_pump {
         for instance in HEAT_PUMP_INSTANCES {
             units.push(unit_state(state, credentials, serial, Unit::sub(subsystem, instance), usage).await?);
@@ -475,6 +462,9 @@ pub(crate) fn session_activity(state: &AppState, headers: &HeaderMap, activity: 
         Lookup::Revoked(()) => crate::error::device(DeviceError::Unauthorized),
     })?;
     check_installation(state, &active)?;
+    if let Some(DeviceError::Unauthorized) = state.device.access_error(active.credentials.scope()) {
+        return Err(in_session(state, &active, DeviceError::Unauthorized));
+    }
     Ok(active)
 }
 
@@ -511,7 +501,7 @@ pub(crate) use live_server::constant_time_equal;
 /// A device error inside a session; a 401 ends the session, because its login no longer works.
 pub(crate) fn in_session(state: &AppState, active: &Active, error: DeviceError) -> ApiError {
     if error == DeviceError::Unauthorized {
-        state.sessions.refuse(&active.id);
+        state.refuse_sessions(&active.credentials);
     }
     crate::error::device(error)
 }
@@ -523,7 +513,11 @@ pub struct Login {
 }
 
 async fn auth_mode(State(state): State<Shared>) -> Json<Value> {
-    Json(json!({ "mode": if state.oidc.is_some() { "oidc" } else { "device" } }))
+    Json(json!({ "mode": authentication_mode(&state) }))
+}
+
+fn authentication_mode(state: &AppState) -> &'static str {
+    if state.oidc.is_some() { "oidc" } else { "device" }
 }
 
 async fn login(State(state): State<Shared>, client: ClientAddress, Json(login): Json<Login>) -> Result<Response, ApiError> {
@@ -553,8 +547,9 @@ async fn login(State(state): State<Shared>, client: ClientAddress, Json(login): 
     let user = credentials.username.clone();
     state.adopt_recorder_login(&credentials).await;
     let active = state.sessions.create(credentials, serial, user, None, true);
+    state.observations_wake.notify_one();
     tracing::info!(client = %client.0, "login");
-    let body = Json(json!({ "csrf": active.csrf, "username": active.user, "serial": active.serial, "identity": identity, "may_configure": active.may_configure, "cache_scope": cache_scope(&active) }));
+    let body = Json(json!({ "csrf": active.csrf, "username": active.user, "serial": active.serial, "identity": identity, "may_configure": active.may_configure, "cache_scope": cache_scope(&active), "auth_mode": authentication_mode(&state) }));
     Ok(([(header::SET_COOKIE, state.cookie(SESSION_COOKIE, &active.id, "Strict", None))], body).into_response())
 }
 
@@ -569,9 +564,9 @@ async fn logout(State(state): State<Shared>, headers: HeaderMap) -> Result<Respo
     Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "logout_url": logout_url }))).into_response())
 }
 
-async fn session_info(State(state): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
-    let active = session(&state, &headers)?;
-    Ok(Json(json!({ "csrf": active.csrf, "username": active.user, "serial": active.serial, "may_configure": active.may_configure, "cache_scope": cache_scope(&active) })))
+async fn session_info(State(state): State<Shared>, headers: HeaderMap, Query(query): Query<ReadQuery>) -> Result<Json<Value>, ApiError> {
+    let active = query.authorize(&state, &headers)?;
+    Ok(Json(json!({ "csrf": active.csrf, "username": active.user, "serial": active.serial, "may_configure": active.may_configure, "cache_scope": cache_scope(&active), "auth_mode": authentication_mode(&state) })))
 }
 
 fn cache_scope(active: &Active) -> String {
@@ -625,6 +620,7 @@ async fn oidc_callback(
         Err(error) => return login_error(&state, crate::error::device(error).code),
     };
     let active = state.sessions.create_for(credentials, serial, identity.name.clone(), Some(identity.subject.clone()), Some(identity.id_token), identity.may_configure);
+    state.observations_wake.notify_one();
     tracing::info!(user = %identity.name, "OpenID Connect sign-in");
     let target = format!("{}?oidc_complete=1", state.settings.base_path);
     continue_to(
@@ -652,43 +648,30 @@ fn device_reply<T>(observation: &Observed, body: T) -> DeviceReply<T> {
     (headers, Json(body))
 }
 
-async fn device_document(state: &Shared, headers: &HeaderMap, path: &str) -> Result<DeviceReply<Value>, ApiError> {
-    let active = session(state, headers)?;
-    let observation = state.device.read(&active.credentials, path, true).await.map_err(|e| in_session(state, &active, e))?;
-    check_installation(state, &active)?;
+fn cached_document(state: &AppState, active: &Active, path: &str) -> Result<Observed, ApiError> {
+    let observation = state.device.cached(&active.credentials, active.serial, path);
+    check_installation(state, active)?;
+    observation.map_err(|error| in_session(state, active, error))?.ok_or_else(|| ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE, "device_data_pending", "the server is collecting the first SmartGuard readings", json!({}),
+    ))
+}
+
+fn device_document(state: &Shared, headers: &HeaderMap, query: &ReadQuery, path: &str) -> Result<DeviceReply<Value>, ApiError> {
+    let active = query.authorize(state, headers)?;
+    let observation = cached_document(state, &active, path)?;
     Ok(device_reply(&observation, observation.value.clone()))
 }
 
-async fn identity(State(state): State<Shared>, headers: HeaderMap) -> Result<DeviceReply<Value>, ApiError> {
-    device_document(&state, &headers, IDENTITY_PATH).await
+async fn identity(State(state): State<Shared>, headers: HeaderMap, Query(query): Query<ReadQuery>) -> Result<DeviceReply<Value>, ApiError> {
+    device_document(&state, &headers, &query, IDENTITY_PATH)
 }
 
-async fn versions(State(state): State<Shared>, headers: HeaderMap) -> Result<DeviceReply<Value>, ApiError> {
-    device_document(&state, &headers, VERSIONS_PATH).await
+async fn versions(State(state): State<Shared>, headers: HeaderMap, Query(query): Query<ReadQuery>) -> Result<DeviceReply<Value>, ApiError> {
+    device_document(&state, &headers, &query, VERSIONS_PATH)
 }
 
-async fn units(State(state): State<Shared>, headers: HeaderMap) -> Result<DeviceReply<Value>, ApiError> {
-    let active = session(&state, &headers)?;
-    let generation = state.device.discovery_generation().await;
-    let observation = match discover_with(&state, &active.credentials, active.serial, DiscoveryUse::Display).await {
-        Ok(discovery) => {
-            check_installation(&state, &active)?;
-            let observation = Observed { value: json!(&discovery), at: unix_now(), failure: None };
-            if discovery.cacheable() {
-                state.device.remember_discovery(&active.credentials, active.serial, generation, observation.clone()).await;
-            }
-            observation
-        }
-        Err(error) => {
-            if error.transport_failure() {
-                if let Some(observation) = state.device.last_discovery(&active.credentials, active.serial, &error).await {
-                    return Ok(device_reply(&observation, observation.value.clone()));
-                }
-            }
-            return Err(in_session(&state, &active, error));
-        }
-    };
-    Ok(device_reply(&observation, observation.value.clone()))
+async fn units(State(state): State<Shared>, headers: HeaderMap, Query(query): Query<ReadQuery>) -> Result<DeviceReply<Value>, ApiError> {
+    device_document(&state, &headers, &query, DISCOVERY_PATH)
 }
 
 fn known_unit(unit: Unit) -> Result<Unit, ApiError> {
@@ -699,20 +682,18 @@ fn known_unit(unit: Unit) -> Result<Unit, ApiError> {
     }
 }
 
-async fn config_of(state: Shared, headers: HeaderMap, unit: Unit) -> Result<DeviceReply<UnitConfig>, ApiError> {
+async fn config_of(state: Shared, headers: HeaderMap, query: ReadQuery, unit: Unit) -> Result<DeviceReply<UnitConfig>, ApiError> {
     let unit = known_unit(unit)?;
-    let active = session(&state, &headers)?;
-    let observation = read_config(&state, &active.credentials, active.serial, unit, true, true).await
-        .map_err(|e| in_session(&state, &active, e))?;
-    check_installation(&state, &active)?;
+    let active = query.authorize(&state, &headers)?;
+    let observation = cached_document(&state, &active, &unit.config_path(active.serial))?;
     Ok(device_reply(&observation, parse_config(observation.value.clone())))
 }
 
 async fn read_config(
-    state: &AppState, credentials: &Credentials, serial: u64, unit: Unit, allow_cache: bool, capture_label: bool,
+    state: &AppState, credentials: &Credentials, serial: u64, unit: Unit, capture_label: bool,
 ) -> Result<Observed, DeviceError> {
     let path = unit.config_path(serial);
-    state.device.read_and_observe(credentials, &path, allow_cache, |raw| {
+    state.device.read_and_observe(credentials, &path, |raw| {
         if capture_label && unit.kind() == catalogue::UnitKind::Circuit
             && state.device.serial() == Some(serial) && let Some(store) = &state.store {
             let config = parse_config(raw.clone());
@@ -721,16 +702,17 @@ async fn read_config(
     }).await
 }
 
-async fn controller_config(State(state): State<Shared>, headers: HeaderMap) -> Result<DeviceReply<UnitConfig>, ApiError> {
-    config_of(state, headers, Unit::Controller).await
+async fn controller_config(State(state): State<Shared>, headers: HeaderMap, Query(query): Query<ReadQuery>) -> Result<DeviceReply<UnitConfig>, ApiError> {
+    config_of(state, headers, query, Unit::Controller).await
 }
 
 async fn unit_config(
     State(state): State<Shared>,
     Path((subsystem, instance)): Path<(u32, u32)>,
     headers: HeaderMap,
+    Query(query): Query<ReadQuery>,
 ) -> Result<DeviceReply<UnitConfig>, ApiError> {
-    config_of(state, headers, Unit::sub(subsystem, instance)).await
+    config_of(state, headers, query, Unit::sub(subsystem, instance)).await
 }
 
 #[derive(Serialize)]
@@ -744,52 +726,44 @@ struct DatapointAnswer {
 async fn read_datapoint(state: Shared, headers: HeaderMap, query: ReadQuery, unit: Unit, id: u32) -> Result<DeviceReply<DatapointAnswer>, ApiError> {
     let dp = Catalogue::embedded().find(unit, id).ok_or_else(|| crate::error::unknown_datapoint(&unit.key(), id))?;
     let active = query.authorize(&state, &headers)?;
-    let observation = match state.device.read(&active.credentials, &unit.datapoint_path(active.serial, id), true).await {
-        Ok(observation) => observation,
-        Err(e) => {
-            let error = in_session(&state, &active, e);
-            state.note_read(unit, id, Some(&error));
-            return Err(error);
-        }
-    };
-    let failure = observation.failure.clone().map(crate::error::device);
-    state.note_read(unit, id, failure.as_ref());
+    let observation = cached_document(&state, &active, &unit.datapoint_path(active.serial, id))?;
     let raw = observation.value["value"].clone();
     Ok(device_reply(&observation, DatapointAnswer { unit: unit.key(), id, reading: interpret(dp, &raw), raw }))
 }
 
-/// The inactive datapoints known from the recording round and subsequent interactive reads.
+/// The inactive datapoints observed through the active session's device login.
 async fn inactive_datapoints(State(state): State<Shared>, headers: HeaderMap, Query(query): Query<ReadQuery>) -> Result<Json<BTreeMap<String, i64>>, ApiError> {
-    query.authorize(&state, &headers)?;
-    use crate::metrics::{DeviceView, Observation};
-    let snapshot = state.monitor.snapshot();
+    let active = query.authorize(&state, &headers)?;
     let mut inactive = BTreeMap::new();
-    let observed = match &snapshot.device { Some(DeviceView::Read(series)) => Some(series), _ => None };
-    if let Some(series) = observed {
-        for (key, value) in series {
-            if matches!(value, Observation::Unconnected | Observation::Unavailable)
-                || matches!(value, Observation::Value(number) if *number == 0.0 && (
-                    (key.unit == Unit::Controller && matches!(key.id, 2053 | 2703))
-                    || (key.unit.kind() == catalogue::UnitKind::Circuit && key.id == 5804))) {
-                inactive.insert(key.key(), snapshot.last_poll.unwrap_or_default());
+    for item in state.device.datapoint_observations(&active.credentials, active.serial) {
+        let key = item.series;
+        if let Some((DeviceError::NotAvailable, at)) = item.error {
+            inactive.insert(key.key(), at);
+        } else if let Some(observed) = item.reading
+            && let Some(datapoint) = Catalogue::embedded().find(key.unit, key.id) {
+            let reading = interpret(datapoint, &observed.value["value"]);
+            let zero_means_inactive = (key.unit == Unit::Controller && matches!(key.id, 2053 | 2703))
+                || (key.unit.kind() == catalogue::UnitKind::Circuit && key.id == 5804);
+            if reading.unconnected_sensor() || (zero_means_inactive && reading.number() == Some(0.0)) {
+                inactive.insert(key.key(), observed.at);
             }
         }
-    }
-    for ((unit, id), problem) in state.problems.lock().expect("problems lock").iter() {
-        if problem["code"] != "device_not_available" { continue }
-        let at = problem["at"].as_i64().unwrap_or_default();
-        let key = format!("{unit}/{id}");
-        let newer_round = snapshot.last_poll.is_some_and(|poll| poll > at)
-            && Series::parse(&key).is_some_and(|series| observed.is_some_and(|items| items.contains_key(&series)));
-        if !newer_round { inactive.insert(key, at); }
     }
     Ok(Json(inactive))
 }
 
 /// The datapoints the device did not answer at their last read, with the reason.
 async fn problems(State(state): State<Shared>, headers: HeaderMap, Query(query): Query<ReadQuery>) -> Result<Json<Value>, ApiError> {
-    query.authorize(&state, &headers)?;
-    let list: Vec<Value> = state.problems.lock().expect("problems lock").values().cloned().collect();
+    let active = query.authorize(&state, &headers)?;
+    let items = state.device.datapoint_observations(&active.credentials, active.serial);
+    let list: BTreeMap<_, _> = items.into_iter().filter_map(|item| {
+        let (error, at) = item.error?;
+        let error = crate::error::device(error);
+        let unit = item.series.unit.key();
+        let id = item.series.id;
+        Some(((unit.clone(), id), json!({ "unit": unit, "id": id, "code": error.code, "params": error.params, "at": at })))
+    }).collect();
+    let list: Vec<_> = list.into_values().collect();
     Ok(Json(json!({ "problems": list })))
 }
 
@@ -826,7 +800,7 @@ async fn write_datapoint(state: Shared, headers: HeaderMap, unit: Unit, id: u32,
     let dp = Catalogue::embedded().find(unit, id).ok_or_else(|| crate::error::unknown_datapoint(&unit.key(), id))?;
     let active = session_with_csrf(&state, &headers)?;
     let value = validate(dp, &body.value).map_err(crate::error::validation)?;
-    if state.device.offline().await {
+    if state.device.offline() {
         return Err(crate::error::write(DeviceError::OfflineWrite));
     }
     let path = unit.datapoint_path(active.serial, id);
@@ -853,7 +827,8 @@ async fn write_datapoint(state: Shared, headers: HeaderMap, unit: Unit, id: u32,
             Err(error) => tracing::warn!(?error, unit = %unit.key(), id, "the value before a write cannot be read"),
         }
     }
-    state.device.post_value(&active.credentials, &path, &value).await.map_err(|e| {
+    state.device.post_value(&active.credentials, active.serial, &path, &value).await.map_err(|e| {
+        if let Err(expired) = check_installation(&state, &active) { return expired; }
         if e == DeviceError::Unauthorized {
             in_session(&state, &active, e)
         } else {

@@ -1777,6 +1777,7 @@ test('F30 a live reading keeps the focused table button ready for the next key a
 for (const width of [1280, 320]) {
   test(`F30 arriving readings preserve a native table press at ${width} CSS pixels`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
+    await useHttpReadings(page)
     let hold = false
     let resume!: () => void
     const held = new Promise<void>(resolve => { resume = resolve })
@@ -1787,7 +1788,7 @@ for (const width of [1280, 320]) {
     const nextSetpoint = new Promise<void>(resolve => { releaseNextSetpoint = resolve })
     await page.route(url => url.pathname === '/api/units/1/1/datapoints/5201', async route => {
       const response = await route.fetch()
-      if (hold && (await response.json()).reading.value === 21) { received(); await held }
+      if (hold && response.ok() && (await response.json()).reading.value === 21) { received(); await held }
       await route.fulfill({ response })
     })
     await page.route(url => url.pathname === '/api/units/1/1/datapoints/5202', async route => {
@@ -1993,6 +1994,12 @@ test('F32 the 1720px dashboard keeps legacy small tiles and their loading labels
   await page.setViewportSize({ width: 1720, height: 1440 })
   await activateGrid()
   await useHttpReadings(page)
+  let resume!: () => void
+  const hold = new Promise<void>(done => { resume = done })
+  await page.route(url => url.pathname === '/api/units/1007/1/datapoints/1049', async route => {
+    await hold
+    await route.continue()
+  })
   await loggedIn(page, 'postgres')
   await page.goto(base('postgres') + '/system')
   await expect(page.locator('[data-field="serialNumber"]')).toBeVisible()
@@ -2009,12 +2016,6 @@ test('F32 the 1720px dashboard keeps legacy small tiles and their loading labels
     headers: { 'x-csrf-token': await csrf(page, base('postgres')) }, data: { level: 'standard', layout }
   })
   expect(save.ok()).toBe(true)
-  let resume!: () => void
-  const hold = new Promise<void>(done => { resume = done })
-  await page.route(url => url.pathname === '/api/units/1007/1/datapoints/1049', async route => {
-    await hold
-    await route.continue()
-  })
   const measure = async (phase: string) => {
     const tiles = await page.locator('.plot-grid > .slot').evaluateAll(slots => slots.map(slot => {
       const title = slot.querySelector('h3')
