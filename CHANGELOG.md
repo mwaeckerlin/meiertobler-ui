@@ -1,3 +1,7 @@
+- 2026-12-20 **1.0.67**
+    - Use the current shared stylesheet and inline value editor.
+    - Build WebAssembly in a separate CI job before bundling the tested images.
+
 - 2026-12-20 **1.0.66**
     - Wait for the heating curve's measured limits before opening its menu in the browser check.
     - Wait for the reset temperature adjustment in the recorded change-log check.

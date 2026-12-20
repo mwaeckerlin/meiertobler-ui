@@ -274,7 +274,7 @@ checksum = "bbbad30e4b4c14a39e3cc8aed085a12a327257c316619c93581e017bc52be591"
 
 [[package]]
 name = "catalogue"
-version = "1.0.66"
+version = "1.0.67"
 dependencies = [
  "mrw-time",
  "serde",
@@ -751,7 +751,7 @@ dependencies = [
 
 [[package]]
 name = "frontend"
-version = "1.0.66"
+version = "1.0.67"
 dependencies = [
  "catalogue",
  "gloo-net",
@@ -1179,7 +1179,7 @@ dependencies = [
 
 [[package]]
 name = "i18n"
-version = "1.0.66"
+version = "1.0.67"
 dependencies = [
  "catalogue",
  "mrw-assets",
@@ -1653,7 +1653,7 @@ dependencies = [
 
 [[package]]
 name = "meiertobler-ui"
-version = "1.0.66"
+version = "1.0.67"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1716,21 +1716,21 @@ dependencies = [
 
 [[package]]
 name = "mrw-assets"
-version = "0.1.17"
-source = "git+https://github.com/mwaeckerlin/lib-rust.git?tag=v0.1.17#f927e99120f9db37be14d215c208fcf2aad2854f"
+version = "0.1.18"
+source = "git+https://github.com/mwaeckerlin/lib-rust.git?tag=v0.1.18#888c5f6d72b0c63e3f7b6883f33dd1d903d6dd62"
 
 [[package]]
 name = "mrw-time"
-version = "0.1.17"
-source = "git+https://github.com/mwaeckerlin/lib-rust.git?tag=v0.1.17#f927e99120f9db37be14d215c208fcf2aad2854f"
+version = "0.1.18"
+source = "git+https://github.com/mwaeckerlin/lib-rust.git?tag=v0.1.18#888c5f6d72b0c63e3f7b6883f33dd1d903d6dd62"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "mrw-ui"
-version = "0.1.17"
-source = "git+https://github.com/mwaeckerlin/lib-rust.git?tag=v0.1.17#f927e99120f9db37be14d215c208fcf2aad2854f"
+version = "0.1.18"
+source = "git+https://github.com/mwaeckerlin/lib-rust.git?tag=v0.1.18#888c5f6d72b0c63e3f7b6883f33dd1d903d6dd62"
 dependencies = [
  "futures-util",
  "gloo-net",
@@ -1747,8 +1747,8 @@ dependencies = [
 
 [[package]]
 name = "mrw-web"
-version = "0.1.17"
-source = "git+https://github.com/mwaeckerlin/lib-rust.git?tag=v0.1.17#f927e99120f9db37be14d215c208fcf2aad2854f"
+version = "0.1.18"
+source = "git+https://github.com/mwaeckerlin/lib-rust.git?tag=v0.1.18#888c5f6d72b0c63e3f7b6883f33dd1d903d6dd62"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1900,7 +1900,7 @@ dependencies = [
 [[package]]
 name = "paste"
 version = "1.0.15+pastey.0.2.3"
-source = "git+https://github.com/mwaeckerlin/lib-rust.git?tag=v0.1.17#f927e99120f9db37be14d215c208fcf2aad2854f"
+source = "git+https://github.com/mwaeckerlin/lib-rust.git?tag=v0.1.18#888c5f6d72b0c63e3f7b6883f33dd1d903d6dd62"
 
 [[package]]
 name = "pathdiff"
@@ -2813,7 +2813,7 @@ dependencies = [
 
 [[package]]
 name = "smartguard-fake"
-version = "1.0.66"
+version = "1.0.67"
 dependencies = [
  "axum",
  "base64 0.22.1",

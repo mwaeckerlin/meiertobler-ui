@@ -1,5 +1,4 @@
 //! SmartGuard display endpoints and the namespace of their browser cache.
-use leptos::prelude::*;
 use ui_kit::read_cache::ReadCache;
 pub(super) use ui_kit::read_cache::Entry;
 

@@ -23,11 +23,13 @@ FROM tools AS wasm-tools
 COPY --chown=coder:coder Cargo.lock ./
 RUN --mount=type=cache,target=/home/coder/.cargo/registry,uid=101,gid=1001 --mount=type=cache,target=/home/coder/.cargo/git,uid=101,gid=1001 WBG="$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p;}' Cargo.lock)" && test -n "$WBG" && cargo install wasm-bindgen-cli --version "$WBG" --locked --root /home/coder/tools
 
-FROM wasm-tools AS build
+FROM wasm-tools AS frontend-build
 COPY --chown=coder:coder Cargo.toml ./
 COPY --chown=coder:coder crates crates
 RUN --mount=type=cache,target=/home/coder/.cargo/registry,uid=101,gid=1001 --mount=type=cache,target=/home/coder/.cargo/git,uid=101,gid=1001 --mount=type=cache,target=/app/target,uid=101,gid=1001 find crates -type f -exec touch {} + && cargo build --locked --release -p frontend --target wasm32-unknown-unknown && /home/coder/tools/bin/wasm-bindgen --target web --no-typescript --remove-name-section --out-dir crates/server/web/pkg target/wasm32-unknown-unknown/release/frontend.wasm
 RUN cp crates/frontend/static/* crates/server/web/
+
+FROM frontend-build AS build
 RUN --mount=type=cache,target=/home/coder/.cargo/registry,uid=101,gid=1001 --mount=type=cache,target=/home/coder/.cargo/git,uid=101,gid=1001 --mount=type=cache,target=/app/target,uid=101,gid=1001 find crates -type f -exec touch {} + && TARGET="$(rustc -vV | sed -n 's/host: //p')" && RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --release --target "$TARGET" -p meiertobler-ui -p smartguard-fake && cp "target/$TARGET/release/meiertobler-ui" "target/$TARGET/release/smartguard-fake" /app/
 RUN mkdir /app/trust /app/data
 

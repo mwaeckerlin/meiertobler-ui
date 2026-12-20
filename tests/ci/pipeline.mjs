@@ -3,7 +3,7 @@ import { createReadStream, mkdirSync, readFileSync, writeFileSync, readdirSync, 
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { architectures, imageNames, sha, readJson, sourceFingerprint, browserMatrix, browserRanges, selectBrowserRange, validateBundle, verifyArchive, verifyJobs, verifyReceipts } from './protocol.mjs'
+import { architectures, imageNames, sha, readJson, sourceFingerprint, browserMatrix, browserRanges, selectBrowserRange, validateBundle, verifyArchive, verifyBuildCache, verifyJobs, verifyReceipts } from './protocol.mjs'
 import { publishArchitecture } from './publication.mjs'
 
 const root = process.cwd()
@@ -67,13 +67,19 @@ async function loadBundle(plan) {
   return manifest
 }
 
-function cacheEnvironment(plan) {
-  const manifest = readJson(path.join(out, 'compiler', 'compiler.json'))
-  const expected = identity()
-  for (const key of ['revision', 'source', 'arch']) if (manifest[key] !== expected[key]) throw new Error(`the compiler cache has a different ${key}`)
-  const cache = path.join(out, 'compiler', 'cache')
-  if (sha(readFileSync(path.join(cache, 'index.json'))) !== manifest.indexSha256 || plan.source !== manifest.source) throw new Error('the compiler cache index differs')
+const cacheFolder = (stage) => path.join(out, stage, 'cache')
+const cacheManifest = (stage) => path.join(out, stage, stage + '.json')
+
+function cacheEnvironment(plan, stage = 'compiler') {
+  const manifest = readJson(cacheManifest(stage))
+  const cache = cacheFolder(stage)
+  verifyBuildCache(manifest, { stage, revision: plan.revision, source: plan.source, arch }, sha(readFileSync(path.join(cache, 'index.json'))))
   return { TEST_BUILD_CACHE: cache, TEST_BUILD_ARGS_JSON: JSON.stringify(buildParents(plan).args) }
+}
+
+function recordCache(stage) {
+  const index = readFileSync(path.join(cacheFolder(stage), 'index.json'))
+  save(cacheManifest(stage), { ...identity(), stage, indexSha256: sha(index) })
 }
 
 mkdirSync(out, { recursive: true })
@@ -97,13 +103,24 @@ if (mode === 'plan') {
     docker(['pull', '--quiet', pinned])
     if (pinned !== reference) docker(['tag', pinned, reference])
   }
-  const cache = path.join(out, 'compiler', 'cache')
+  const cache = cacheFolder('compiler')
   mkdirSync(path.dirname(cache), { recursive: true })
   docker(['buildx', 'build', ...inputs.args, '--target', 'wasm-tools', '--cache-to', `type=local,dest=${cache},mode=max`, '--load', '--tag', tag('compiler'), '.'])
-  save(path.join(out, 'compiler', 'compiler.json'), { ...identity(), indexSha256: sha(readFileSync(path.join(cache, 'index.json'))) })
+  recordCache('compiler')
+} else if (mode === 'frontend') {
+  native()
+  const plan = currentPlan()
+  const compilerCache = cacheEnvironment(plan).TEST_BUILD_CACHE
+  const inputs = buildParents(plan)
+  verifyDependencies(inputs)
+  const cache = cacheFolder('frontend')
+  mkdirSync(path.dirname(cache), { recursive: true })
+  docker(['buildx', 'build', ...inputs.args, '--target', 'frontend-build', '--cache-from', `type=local,src=${compilerCache}`,
+    '--cache-to', `type=local,dest=${cache},mode=max`, '--output', 'type=cacheonly', '.'])
+  recordCache('frontend')
 } else if (mode === 'bundle') {
   native()
-  const plan = currentPlan(), cache = cacheEnvironment(plan).TEST_BUILD_CACHE
+  const plan = currentPlan(), cache = cacheEnvironment(plan, 'frontend').TEST_BUILD_CACHE
   const inputs = buildParents(plan)
   const labels = { ...plan.record, 'org.mwaeckerlin.built': plan.built, 'org.opencontainers.image.revision': plan.revision, 'org.mwaeckerlin.source': plan.source }
   const labelArgs = Object.entries(labels).flatMap(([key, value]) => ['--label', `${key}=${value}`])

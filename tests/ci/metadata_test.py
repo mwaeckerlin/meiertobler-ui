@@ -95,7 +95,8 @@ class MetadataTest(unittest.TestCase):
         dockerfile = '''ARG BASE=example/base
 FROM ${BASE} AS compiler
 COPY --from=example/assets /files /files
-FROM compiler AS build
+FROM compiler AS frontend-build
+FROM frontend-build AS build
 COPY --from=0 /files /files
 FROM scratch
 COPY --from=build /app /app

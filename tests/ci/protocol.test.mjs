@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { browserMatrix, browserRanges, selectBrowserRange, sourceFingerprint, validateBundle, verifyArchive, verifyJobs, verifyReceipts, imageNames, architectures } from './protocol.mjs'
+import { browserMatrix, browserRanges, selectBrowserRange, sourceFingerprint, validateBundle, verifyArchive, verifyBuildCache, verifyJobs, verifyReceipts, imageNames, architectures } from './protocol.mjs'
 import { pushedReference } from './publication.mjs'
 
 const id = (value) => `sha256:${value.repeat(64)}`
@@ -67,6 +67,17 @@ test('F14 GitHub matrix jobs select the ordered browser cases from the saved pla
     { name: saved.name, ids: ['first', 'other', 'last'] }]) {
     assert.throws(() => selectBrowserRange(ranges, entry), /browser range/)
   }
+})
+
+test('F14 the frontend build cache is bound to its stage, revision, source and architecture', () => {
+  const expected = { stage: 'frontend', revision: 'revision', source: 'source', arch: 'arm64' }
+  const indexSha256 = 'a'.repeat(64)
+  const manifest = { ...expected, indexSha256 }
+  verifyBuildCache(manifest, expected, indexSha256)
+  for (const [field, value] of Object.entries({ stage: 'compiler', revision: 'other', source: 'other', arch: 'amd64' })) {
+    assert.throws(() => verifyBuildCache({ ...manifest, [field]: value }, expected, indexSha256), new RegExp(field))
+  }
+  assert.throws(() => verifyBuildCache(manifest, expected, 'b'.repeat(64)), /index/)
 })
 
 test('F14 CI imports accept the recorded image IDs and refuse another architecture, source or image', () => {

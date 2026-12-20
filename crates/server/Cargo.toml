@@ -17,13 +17,13 @@ path = "src/main.rs"
 test-support = []
 
 [dependencies]
-mrw-time = { git = "https://github.com/mwaeckerlin/lib-rust.git", tag = "v0.1.17" }
+mrw-time = { git = "https://github.com/mwaeckerlin/lib-rust.git", tag = "v0.1.18" }
 catalogue.workspace = true
 i18n.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 axum = { workspace = true, features = ["ws"] }
-live-server = { package = "mrw-web", git = "https://github.com/mwaeckerlin/lib-rust.git", tag = "v0.1.17", features = ["oidc", "recording"] }
+live-server = { package = "mrw-web", git = "https://github.com/mwaeckerlin/lib-rust.git", tag = "v0.1.18", features = ["oidc", "recording"] }
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

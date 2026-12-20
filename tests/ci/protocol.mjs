@@ -60,6 +60,13 @@ export function selectBrowserRange(ranges, entry) {
   throw new Error('the browser range is not in the source plan')
 }
 
+export function verifyBuildCache(manifest, expected, indexSha256) {
+  for (const field of ['stage', 'revision', 'source', 'arch']) {
+    if (manifest[field] !== expected[field]) throw new Error(`the build cache has a different ${field}`)
+  }
+  if (manifest.indexSha256 !== indexSha256) throw new Error('the build cache index differs')
+}
+
 export function validateBundle(manifest, expected, inspected) {
   for (const field of ['revision', 'source', 'arch']) if (manifest[field] !== expected[field]) throw new Error(`the image bundle has a different ${field}`)
   if (!architectures.includes(manifest.arch) || !/^[a-f0-9]{64}$/.test(manifest.archiveSha256 ?? '')) throw new Error('invalid bundle architecture or archive digest')
