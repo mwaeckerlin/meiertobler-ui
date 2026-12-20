@@ -1114,6 +1114,7 @@ test('F7 F30 the heating curve names the limits outside its scale until «Alle G
   const limits = ['Vorlauf Min. normal 55.0', 'Vorlauf Max. 55.0', 'Vorlauf Min. reduziert 52.5']
   await loggedIn(page, 'live')
   await boardDrawn(page)
+  await expect(page.locator('section.overview')).not.toHaveAttribute('data-first-live-round', '', { timeout: 60_000 })
   const curve = card(page, 'chart:curve:1/1')
   const plot = curve.locator('svg.plot')
   const references = plot.locator('line.series.ref')
@@ -1141,13 +1142,16 @@ test('F7 F30 the heating curve names the limits outside its scale until «Alle G
       await expect(row.locator('.series-value')).toHaveText(temperature+' °C')
     }
   }
-  await expect(curve.locator('svg circle.dot').first()).toBeAttached({ timeout: 60_000 })
+  await expect(plot.locator('circle.dot').first()).toBeVisible({ timeout: 60_000 })
   const outside = curve.locator('p.facts[data-facts="outside"]')
-  await openChartMenu(curve)
   await expect(outside).toContainText(german['ui.chart.above'])
   for (const name of limits) await expect(outside).toContainText(new RegExp(`${name.replace(/\./g, '\\.')}\\s°C`))
   await expect(references).toHaveCount(0)
-  await outside.getByRole('button', { name: 'Alle Grenzen zeigen' }).click()
+  await curve.scrollIntoViewIfNeeded()
+  await openChartMenu(curve)
+  const showLimits = outside.getByRole('button', { name: 'Alle Grenzen zeigen', exact: true })
+  await expect(showLimits).toBeVisible()
+  await showLimits.click()
   await expect(curve.locator('p.facts[data-facts="outside"]')).toHaveCount(0)
   await checkLimits()
   expect((await browserView(page))?.layout?.references).toEqual(['chart:curve:1/1'])

@@ -28,7 +28,10 @@ async function stepButton (page: Page, shift: Locator, up: boolean): Promise<Loc
 async function apply (page: Page, unit: string, id: number, steps: number, confirmed: string): Promise<void> {
   const shift = control(page, unit, id)
   const button = await stepButton(page, shift, steps > 0)
-  for (let i = 0; i < Math.abs(steps); i++) await button.click()
+  const count = Math.abs(steps)
+  for (let step = 1; step <= count; step++) {
+    await test.step(`Adjust ${unit}/${id}: step ${step} of ${count}`, async () => button.click())
+  }
   await shift.getByRole('button', { name: 'Übernehmen' }).click()
   await expect(shift.locator('.message.success')).toHaveText(`Gespeichert. Der SmartGuard meldet jetzt: ${confirmed}`)
   await page.keyboard.press('Escape')
@@ -169,8 +172,10 @@ test('F21 F19 the change log names the user who shifted the room temperature', a
   // a value of its own per browser, so the two runs leave different entries
   const [steps, value] = testInfo.project.name === 'firefox' ? [3, '1.5 K'] : [2, '1.0 K']
   await shiftPage(page, 'postgres')
-  await apply(page, '1/1', 5203, steps, `+${value}`)
   const shift = control(page, '1/1', 5203)
+  await expect(shift.locator('.stepper-value'), 'the recorder has observed the reset value').toHaveText('0.0 K', { timeout: 60_000 })
+  await expect(await stepButton(page, shift, true), 'the reset value is available for writing').toBeEnabled()
+  await apply(page, '1/1', 5203, steps, `+${value}`)
   // «Verlauf» beside the heading names the last change in its tip, which hover and focus show
   const history = shift.locator('a[data-action="history"]')
   await expect(history.locator('.tip')).toContainText(`von ${username()}`)

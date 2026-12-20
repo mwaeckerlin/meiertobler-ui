@@ -1,3 +1,7 @@
+- 2026-12-20 **1.0.66**
+    - Wait for the heating curve's measured limits before opening its menu in the browser check.
+    - Wait for the reset temperature adjustment in the recorded change-log check.
+
 - 2026-12-20 **1.0.65**
     - Use the shared browser cache for SmartGuard display reads and retain the existing storage keys.
     - Measure the neighbouring chart from its mounted card when checking that opening a table preserves its height.
