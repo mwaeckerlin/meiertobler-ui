@@ -2311,12 +2311,12 @@ pub fn Overview() -> impl IntoView {
             if keys.is_empty() { return true; }
             if saved.card_display(&card.key) == CardDisplay::History {
                 let loaded = !first_live_round.get() || matches!(recorder.get(), Some(Ok(info)) if info.active);
-                if loaded && let Some(available) = data.with(|answer| {
+                if let Some(available) = data.with(|answer| {
                     let readings = answer.as_ref()?.0.as_ref()?;
                     let x = saved.chart_x(&card.key, card.x_series.as_deref());
                     Some(x.as_deref().is_none_or(|key| readings.has_values(key))
                         && keys.iter().any(|key| readings.has_values(key)))
-                }) {
+                }) && (available || loaded) {
                     return available;
                 }
             }

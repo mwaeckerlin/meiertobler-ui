@@ -518,16 +518,15 @@ test('F7 F30 the text in the bars of the state timeline reaches 4.5:1 in the lig
 
 test('F7 the table of the state timeline has a header row in every language', async ({ page }) => {
   test.setTimeout(180_000)
-  await loggedIn(page, 'live')
-  await expect(timeline(page).locator('.timeline-rows .bar').first()).toBeAttached({ timeout: 60_000 })
-  await openChartTable(timeline(page))
-  const header = timeline(page).locator('.chart-options .table table thead th')
+  const figure = await timelineBaseline(page)
+  await openChartTable(figure)
+  const header = figure.locator('.chart-options .table table thead th')
   await expect(header).toHaveText(['Zustand', 'Wert', 'Von', 'Bis'])
-  await expect(timeline(page).locator('.chart-options .table table tbody tr').first().locator('th, td')).toHaveCount(4)
+  await expect(figure.locator('.chart-options .table table tbody tr').first().locator('th, td')).toHaveCount(4)
   for (const [code, words] of [['en', ['State', 'Value', 'From', 'To']], ['fr', ['État', 'Valeur', 'De', 'À']], ['it', ['Stato', 'Valore', 'Da', 'A']]] as const) {
     await page.keyboard.press('Escape')
     await chooseLanguage(page, code)
-    await openChartTable(timeline(page))
+    await openChartTable(figure)
     await expect(header).toHaveText([...words])
   }
 })

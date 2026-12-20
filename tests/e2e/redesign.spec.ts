@@ -2114,6 +2114,10 @@ test('F32 the 1720px dashboard keeps legacy small tiles and their loading labels
     })
     // Keep a confirmed browser reading available while the pump request is held on the dashboard.
     await expect(page.locator('tr[data-datapoint="2053"] .reading')).toHaveText('Aktiviert')
+    await expect.poll(async () => {
+      const response = await page.request.get(base('postgres') + '/api/units/controller/datapoints/1115?renew=false')
+      return { status: response.status(), source: response.headers()['x-smartguard-source'], body: await response.json() }
+    }, { timeout: 60_000 }).toMatchObject({ status: 200, source: 'live', body: { reading: { state: 'value' } } })
     const save = await page.request.post(base('postgres') + '/api/view', {
       headers: { 'x-csrf-token': await csrf(page, base('postgres')) }, data: { level: 'standard', layout }
     })

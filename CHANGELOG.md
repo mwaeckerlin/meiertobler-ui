@@ -1,3 +1,7 @@
+- 2026-12-20 **1.0.64**
+    - Keep a chart visible as soon as its measurements can be displayed, including during the initial live update.
+    - Verify the first timeline table after a complete live round and confirm the server's outdoor reading before delaying the pump response in the dashboard layout check.
+
 - 2026-12-20 **1.0.63**
     - Keep socket-covered readings off HTTP polling when the browser already has a newer confirmed sample.
     - Use each measurement's server observation time to reconcile HTTP and WebSocket updates.
