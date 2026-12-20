@@ -1,3 +1,8 @@
+- 2026-12-20 **1.0.65**
+    - Use the shared browser cache for SmartGuard display reads and retain the existing storage keys.
+    - Measure the neighbouring chart from its mounted card when checking that opening a table preserves its height.
+    - Retry starting the test stack once when an image pull reports an authentication error.
+
 - 2026-12-20 **1.0.64**
     - Keep a chart visible as soon as its measurements can be displayed, including during the initial live update.
     - Verify the first timeline table after a complete live round and confirm the server's outdoor reading before delaying the pump response in the dashboard layout check.

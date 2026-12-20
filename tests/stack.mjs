@@ -335,8 +335,9 @@ export async function removeLeftover () {
 async function startWithRegistryRetry (state, args) {
   const result = await compose(state, args, { quiet: true })
   const registryFailure = /(?:registry|\/manifests\/)[^\n]*(?:HTTP status: (?:429|50[234])\b|TLS handshake timeout|i\/o timeout)/i
-  if (result.code === 0 || !registryFailure.test(result.output)) return result
-  console.warn(`container registry temporarily refused the test stack: ${failure(result)}`)
+  const pullAuthenticationFailure = /\bPulling\b/.test(result.output) && /unauthorized: authentication required/i.test(result.output)
+  if (result.code === 0 || !(registryFailure.test(result.output) || pullAuthenticationFailure)) return result
+  console.warn(`container registry refused the test stack, retrying once: ${failure(result)}`)
   await new Promise(resolve => setTimeout(resolve, 2_000))
   return compose(state, args, { quiet: true })
 }

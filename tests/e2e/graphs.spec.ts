@@ -393,7 +393,9 @@ test('F7 F30 the legend follows its chart; menu, data table and persistent switc
   const legend = figure.locator('.chart-ends'), target = '1007/1/1008'
   const row = figure.locator(`.series-row[data-series="${target}"]`)
   const line = plot.locator(`path[data-series="${target}"]`)
-  const neighbour = card(page, 'chart:circuit:1/1').locator('figure')
+  const neighbour = card(page, 'chart:circuit:1/1')
+  // The card survives a history refresh, which can replace its figure between Playwright calls.
+  const neighbourHeight = () => neighbour.evaluate(slot => slot.querySelector('figure')?.getBoundingClientRect().height ?? 0)
   const name = await row.locator('.series-name').textContent()
   await expect(legend).toBeVisible()
   await expect(neighbour.locator('svg.plot path.series').first()).toHaveAttribute('d', /^M/)
@@ -401,7 +403,7 @@ test('F7 F30 the legend follows its chart; menu, data table and persistent switc
   await expect(plot.locator('g.end-label, text.ref-label')).toHaveCount(0)
   let height = 0
   await expect.poll(async () => {
-    height = await neighbour.evaluate(el => el.getBoundingClientRect().height)
+    height = await neighbourHeight()
     return height
   }).toBeGreaterThan(0)
   await menu.focus()
@@ -416,7 +418,7 @@ test('F7 F30 the legend follows its chart; menu, data table and persistent switc
   await expect(legend.locator(`li[data-series="${target}"]`)).toHaveCount(0)
   await openChartTable(figure)
   await expect(figure.getByRole('columnheader', { name: name!, exact: true })).toBeVisible()
-  expect(await neighbour.evaluate(el => el.getBoundingClientRect().height)).toBeCloseTo(height, 0)
+  expect(await neighbourHeight()).toBeCloseTo(height, 0)
   await page.keyboard.press('Escape')
   await expect(menu).toBeFocused()
   for (const width of [1720, 1024, 768, 390, 320, 1720]) {
