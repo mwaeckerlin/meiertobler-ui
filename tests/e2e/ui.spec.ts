@@ -466,7 +466,7 @@ test('F3 a negative value reads with the minus sign of the language in the table
     await expect(input).toHaveValue('−3.5')
   } finally {
     release()
-    await page.unroute(reading)
+    await page.unrouteAll({ behavior: 'wait' })
   }
   await expect(row.locator('.range')).toHaveText(`${minus}5.0 K … 5.0 K`)
   const write = async (typed: string, sent: number): Promise<void> => {

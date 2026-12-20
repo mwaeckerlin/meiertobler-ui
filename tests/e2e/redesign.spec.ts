@@ -1821,7 +1821,6 @@ for (const width of [1280, 320]) {
         const name = chart.locator('.chart-ends [data-edit-label="1/1/5222"]')
         await expect(name).toContainText(/Auslegungs\u00ad?temperatur/)
         await expect(name).toBeVisible()
-        await name.scrollIntoViewIfNeeded()
         await expect.poll(() => name.evaluate(el => {
           const lines = Array.from(el.getClientRects()).filter(rect => rect.width > 0 && rect.height > 0)
           return new Set(lines.map(rect => Math.round(rect.top))).size
@@ -1873,6 +1872,18 @@ for (const width of [1280, 320]) {
       const scrollBefore = await pageOffset()
       await page.mouse.wheel(0, scrollBefore > 180 ? -180 : 180)
       await expect.poll(pageOffset).not.toBe(scrollBefore)
+      await main.evaluate(el => new Promise<void>(resolve => {
+        let previous = el.scrollTop
+        let unchanged = 0
+        const settle = () => {
+          const current = el.scrollTop
+          unchanged = current === previous ? unchanged + 1 : 0
+          previous = current
+          if (unchanged === 4) resolve()
+          else requestAnimationFrame(settle)
+        }
+        requestAnimationFrame(settle)
+      }))
       await page.mouse.up()
       await expect(table.getByRole('columnheader')).toHaveCount(0)
       const point = await moveToTable()
@@ -1887,9 +1898,13 @@ for (const width of [1280, 320]) {
       resume()
       await nextReading
       await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
-      const after = (await summary.boundingBox())!
-      expect(Math.abs(after.y - pressed.y), `Pressed table control moved from ${pressed.y} to ${after.y}`).toBeLessThan(1)
-      expect(await summary.evaluate((el, point) => el.contains(document.elementFromPoint(point.x, point.y)), point)).toBe(true)
+      const after = await summary.evaluate((el, { x, y }) => {
+        const target = document.elementFromPoint(x, y)
+        return { rect: el.getBoundingClientRect().toJSON(), hit: el.contains(target),
+          hitElement: target ? `${target.tagName} ${target.getAttribute('class') ?? ''}` : null }
+      }, point)
+      expect(Math.abs(after.rect.y - pressed.y), `Pressed table control moved from ${pressed.y} to ${after.rect.y}`).toBeLessThan(1)
+      expect(after.hit, `The pressed point still hits Table: ${JSON.stringify({ point, ...after })}`).toBe(true)
       await page.mouse.up()
       await expect(table.getByRole('columnheader')).toHaveCount(9)
       const csvButton = chart.locator('[data-chart-download]')
@@ -1934,6 +1949,7 @@ for (const width of [1280, 320]) {
       resume()
       releaseNextSetpoint()
       await page.mouse.up()
+      await page.unrouteAll({ behavior: 'wait' })
     }
   })
 }
@@ -2010,12 +2026,6 @@ test('F32 the 1720px dashboard keeps legacy small tiles and their loading labels
     await hold
     await route.continue()
   })
-  await loggedIn(page, 'postgres')
-  await page.goto(base('postgres') + '/system')
-  await expect(page.locator('[data-field="serialNumber"]')).toBeVisible()
-  await expect.poll(() => observedDatapoint(page, 'postgres', 'controller', 1106), { timeout: 60_000 }).toMatchObject({
-    status: 200, body: { reading: { state: 'value' } }
-  })
   const cards = ['outdoor', 'hot_water', 'cost', 'pump:1007/1', ...circuits, 'grid']
   const layout = {
     chosen: true, version: 2, size: Object.fromEntries(cards.map(key => [key, 'small'])),
@@ -2025,10 +2035,6 @@ test('F32 the 1720px dashboard keeps legacy small tiles and their loading labels
     },
     unit_names: { '1007/1': 'Panasonic Aquarea Wärmepumpe' }
   }
-  const save = await page.request.post(base('postgres') + '/api/view', {
-    headers: { 'x-csrf-token': await csrf(page, base('postgres')) }, data: { level: 'standard', layout }
-  })
-  expect(save.ok()).toBe(true)
   const measure = async (phase: string) => {
     const tiles = await page.locator('.plot-grid > .slot').evaluateAll(slots => slots.map(slot => {
       const title = slot.querySelector('h3')
@@ -2077,6 +2083,16 @@ test('F32 the 1720px dashboard keeps legacy small tiles and their loading labels
     }
   }
   try {
+    await loggedIn(page, 'postgres')
+    await page.goto(base('postgres') + '/system')
+    await expect(page.locator('[data-field="serialNumber"]')).toBeVisible()
+    await expect.poll(() => observedDatapoint(page, 'postgres', 'controller', 2053), { timeout: 60_000 }).toMatchObject({
+      status: 200, body: { reading: { state: 'value', value: true } }
+    })
+    const save = await page.request.post(base('postgres') + '/api/view', {
+      headers: { 'x-csrf-token': await csrf(page, base('postgres')) }, data: { level: 'standard', layout }
+    })
+    expect(save.ok()).toBe(true)
     await page.goto(base('postgres'))
     const gridLock = card(page, 'grid').locator('.metric-pair[data-series="controller/2053"] > dd')
     await expect(gridLock).toHaveText(/^Aktiviert(?:\s|$)/, { useInnerText: true })
@@ -2086,7 +2102,10 @@ test('F32 the 1720px dashboard keeps legacy small tiles and their loading labels
     await expect(pump.getByRole('img', { name: 'wird gelesen …' }).first()).toHaveText('…')
     await expect(pump).not.toContainText('wird gelesen')
     await measure('loading')
-  } finally { resume() }
+  } finally {
+    resume()
+    await page.unrouteAll({ behavior: 'wait' })
+  }
   await expect(card(page, 'pump:1007/1').locator('.card-body > .card')).toHaveAttribute('data-state', 'ok')
   await expect(card(page, 'circuit:1/1').locator('.card-body > .card')).not.toHaveAttribute('data-state', 'loading')
   await measure('loaded')

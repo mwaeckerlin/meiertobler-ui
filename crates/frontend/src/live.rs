@@ -55,12 +55,20 @@ pub(crate) fn supplies(unit: Unit, id: u32) -> bool {
     })))
 }
 
+/// For a streamed datapoint, prefer a newer confirmed reading from the shared snapshot.
 pub(crate) fn reading(unit: Unit, id: u32) -> Option<Reading> {
     let key = Series::new(unit, id).key();
     LATEST.with(|latest| latest.with(|update| {
         let update = update.as_ref()?;
-        if crate::state::last_known(unit, id).is_some_and(|(_, at)| at > update.at as f64) { return None; }
-        update.readings.get(&key).cloned()
+        let reading = update.readings.get(&key)?;
+        // Keep the caller's refresh cadence while consulting the shared snapshot.
+        untrack(|| {
+            if let Some((answer, _)) = crate::state::last_known(unit, id).filter(|(_, at)| *at > update.at as f64) {
+                return (crate::state::cached_at(unit, id).is_none() && crate::state::read_failure(unit, id).is_none())
+                    .then_some(answer.reading);
+            }
+            Some(reading.clone())
+        })
     }))
 }
 

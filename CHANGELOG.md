@@ -1,3 +1,7 @@
+- 2026-12-20 **1.0.61**
+    - Show newer confirmed readings when the browser receives an older recorder round.
+    - Keep browser test pauses scoped to the request being tested.
+
 - 2026-12-20 **1.0.60**
     - Use the same reported reading for the pool temperature display and its editor.
 

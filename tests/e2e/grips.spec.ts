@@ -224,33 +224,43 @@ test('F28 arriving chart histories preserve the hovered last row until a long dr
       const paintDrag = () => page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
       const viewport = () => page.locator('.app-main').evaluate(el => {
         const { top, right, bottom, left, width, height } = el.getBoundingClientRect()
-        const bounds = (selector: string) => el.querySelector(selector)?.getBoundingClientRect().toJSON()
+        const bounds = (element: Element | null) => element?.getBoundingClientRect().toJSON()
+        const history = el.querySelector<HTMLElement>('.board-group[data-card-group="history"]')!
+        const target = history.querySelector<HTMLElement>('[data-card="chart:timeline"]')!
+        const gridStyle = getComputedStyle(history)
+        const targetStyle = getComputedStyle(target)
         return {
           scrollTop: el.scrollTop,
           scrollHeight: el.scrollHeight,
           clientHeight: el.clientHeight,
           rect: { top, right, bottom, left, width, height },
           overflowAnchor: getComputedStyle(el).getPropertyValue('overflow-anchor'),
-          toolbar: bounds('.overview .page-head'),
-          valuesGroup: bounds('.board-group[data-card-group="values"]'),
-          historyGroup: bounds('.board-group[data-card-group="history"]'),
+          toolbar: el.querySelector('.overview .page-head')!.getBoundingClientRect().height,
+          valuesGroup: bounds(el.querySelector('.board-group[data-card-group="values"]')),
+          historyGroup: bounds(history),
+          historyScrollTop: history.scrollTop,
+          historyRows: gridStyle.gridTemplateRows,
+          heldRows: history.style.getPropertyValue('--board-drag-rows'),
+          rowGap: gridStyle.rowGap,
+          target: target.getBoundingClientRect().y,
+          targetOffset: target.offsetTop,
+          targetTranslate: targetStyle.translate,
+          targetTransform: targetStyle.transform,
+          previous: bounds(target.previousElementSibling),
         }
       })
       // The pointer has left the scroll edge. Let the drag's animation frame settle.
       await paintDrag()
-      const at = (await last.boundingBox())!
-      const headerHeight = (await toolbar.boundingBox())!.height
       const before = await viewport()
       await expect(source.locator('path.series[d*="L"]')).toHaveCount(0)
       release()
       await expect(source.locator('path.series[d*="L"]').first()).toBeAttached()
       await paintDrag()
-      const updated = (await last.boundingBox())!
       const after = await viewport()
-      const geometry = JSON.stringify({ before, after, targetBefore: at, targetAfter: updated })
+      const geometry = JSON.stringify({ before, after })
       expect(after.scrollTop, geometry).toBe(before.scrollTop)
-      expect(Math.abs(at.y - updated.y), geometry).toBeLessThan(2)
-      expect(Math.abs(headerHeight - (await toolbar.boundingBox())!.height)).toBeLessThan(2)
+      expect(Math.abs(before.target - after.target), geometry).toBeLessThan(2)
+      expect(Math.abs(before.toolbar - after.toolbar), geometry).toBeLessThan(2)
       expect(await page.evaluate(({x,y}) => document.elementFromPoint(x,y)?.closest('[data-card]')?.getAttribute('data-card'), {x,y})).toBe('chart:timeline')
       await expect(last).toHaveAttribute('data-drop-target','after')
     } finally { await page.mouse.up() }

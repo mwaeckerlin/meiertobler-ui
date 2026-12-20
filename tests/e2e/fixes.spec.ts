@@ -232,26 +232,41 @@ test('F27 a failed re-read of a fault input turns the status to «Störmeldungen
 })
 
 test('F27 a fresh recorder reading clears a fault input warning', async ({ page }) => {
-  let forward = false
+  let recoveringSince: number | undefined
   let recoveredInput = false
+  let releaseReads!: () => void
+  const readsReleased = new Promise<void>(resolve => { releaseReads = resolve })
   await page.routeWebSocket('**/api/live', browser => {
     const server = browser.connectToServer()
     server.onMessage(message => {
-      if (!forward) return
-      if (typeof message === 'string' && JSON.parse(message).readings?.['controller/1004']) recoveredInput = true
+      if (recoveringSince === undefined) return
+      if (typeof message === 'string') {
+        const update = JSON.parse(message)
+        if (update.at > recoveringSince && update.readings?.['controller/1004']) recoveredInput = true
+      }
       browser.send(message)
     })
   })
-  await page.route(url => url.pathname === faultyInput, route => route.fulfill(inputFailure))
+  await page.route(url => url.pathname === faultyInput, async route => {
+    if (recoveringSince === undefined) return route.fulfill(inputFailure)
+    await readsReleased
+    await route.continue()
+  })
   await loggedIn(page, 'postgres')
   const status = page.locator('header.top button.status')
   await expect(status.locator('.text')).toHaveText('Störmeldungen nicht lesbar', { timeout: 60_000 })
   await expect(status).toHaveAttribute('data-state', 'warning')
 
-  forward = true
-  await expect.poll(() => recoveredInput, { timeout: 60_000 }).toBe(true)
-  await expect(status.locator('.text')).toHaveText('Keine Störung', { timeout: 60_000 })
-  await expect(status).toHaveAttribute('data-state', 'ok')
+  try {
+    // Keep HTTP reads pending so the recorder alone can confirm recovery.
+    recoveringSince = Date.now() / 1000
+    await expect.poll(() => recoveredInput, { timeout: 60_000 }).toBe(true)
+    await expect(status.locator('.text')).toHaveText('Keine Störung', { timeout: 60_000 })
+    await expect(status).toHaveAttribute('data-state', 'ok')
+  } finally {
+    releaseReads()
+    await page.unrouteAll({ behavior: 'wait' })
+  }
 })
 
 test('F4 F27 a unit row follows newer recorder observations after its direct read failed', async ({ page }) => {

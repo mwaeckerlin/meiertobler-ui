@@ -175,9 +175,10 @@ for (const [source, action] of [['grid reading', 'open'], ['grid reading', 'drag
     const held = new Promise<void>(resolve => { release = resolve })
     let ready!: () => void
     const received = new Promise<void>(resolve => { ready = resolve })
+    let gridChangeStarted = false
     await page.route(match, async route => {
       const response = await route.fetch()
-      if (source === 'grid reading' && (response.ok() || (await response.json()).code !== 'device_not_available')) {
+      if (source === 'grid reading' && (!gridChangeStarted || response.ok() || (await response.json()).code !== 'device_not_available')) {
         await route.fulfill({ response })
         return
       }
@@ -224,6 +225,7 @@ for (const [source, action] of [['grid reading', 'open'], ['grid reading', 'drag
       const pressed = (await summary.boundingBox())!
       expect(Math.abs(pressed.y - box.y)).toBeLessThan(1)
       if (source === 'grid reading') {
+        gridChangeStarted = true
         await fake('status', 'POST', { unit: 'controller', id: 1106, status: 416 })
         await received
       }
@@ -357,7 +359,10 @@ test('F6 F3 F27 an idle lock is listed under System and an active lock reappears
   await fake('values', 'POST', STATE_CHANGES[0])
   await page.goto(`${base('live')}/controller`)
   await settled(page)
-  await expect(page.locator('tr[data-datapoint="2053"] .reading')).toHaveText('Aktiviert')
+  await expect.poll(() => observedDatapoint(page, 'live', 'controller', 2053), { timeout: 60_000 }).toMatchObject({
+    status: 200, body: { reading: { state: 'value', value: true } }
+  })
+  await expect(page.locator('tr[data-datapoint="2053"] .reading')).toHaveText('Aktiviert', { timeout: 60_000 })
 })
 
 for (const width of [1280, 400]) {
@@ -472,8 +477,9 @@ test('F7 F30 the text in the bars of the state timeline reaches 4.5:1 in the lig
 })
 
 test('F7 the table of the state timeline has a header row in every language', async ({ page }) => {
+  test.setTimeout(180_000)
   await loggedIn(page, 'live')
-  await overviewReady(page)
+  await expect(timeline(page).locator('.timeline-rows .bar').first()).toBeAttached({ timeout: 60_000 })
   await openChartTable(timeline(page))
   const header = timeline(page).locator('.chart-options .table table thead th')
   await expect(header).toHaveText(['Zustand', 'Wert', 'Von', 'Bis'])

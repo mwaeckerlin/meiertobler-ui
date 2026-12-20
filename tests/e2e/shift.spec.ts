@@ -187,8 +187,9 @@ test('F21 F19 the change log names the user who shifted the room temperature', a
 test('F21 the page works at 400 px and in both themes', async ({ page }) => {
   await page.setViewportSize({ width: 400, height: 900 })
   await shiftPage(page, 'live')
-  await apply(page, '1/1', 5203, 1, '+0.5 K')
   const shift = control(page, '1/1', 5203)
+  await expect(shift.locator('.stepper-value')).toHaveText('0.0 K', { timeout: 60_000 })
+  await apply(page, '1/1', 5203, 1, '+0.5 K')
   for (const button of [await stepButton(page, shift, false), await stepButton(page, shift, true), shift.getByRole('button', { name: 'Übernehmen' })]) {
     const box = await button.boundingBox()
     expect(box).not.toBeNull()
