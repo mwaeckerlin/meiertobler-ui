@@ -188,6 +188,9 @@ fn PoolTemperature(unit: Unit) -> impl IntoView {
         load(previous.is_none());
     });
     crate::pages::on_connection_restored(move || load(false));
+    let reading = Signal::derive(move || current.with(|answer| {
+        answer.as_ref().and_then(|answer| answer.as_ref().ok()).map(|answer| answer.reading.clone())
+    }));
     let title = Signal::derive(move || datapoint_label(unit, dp));
     let heading = format!("shift-{}", unit.key().replace('/', "-"));
     let header = move || view! {
@@ -205,10 +208,9 @@ fn PoolTemperature(unit: Unit) -> impl IntoView {
                 <Adjustment heading=header() attr:data-datapoint=dp.id>
                     <ui_kit::adjustments::EditableValue editing=editing label=Signal::derive(|| t("row.edit_tip"))
                         blocked=Signal::derive(move || engaged.get() || crate::state::offline_target().is_some() || crate::state::cached_at(unit, dp.id).is_some())
-                        value=ViewFn::from(move || (move || current.with(|answer| answer.as_ref().and_then(|r| r.as_ref().ok())
-                            .map(|a| reading_text(dp, &a.reading).0))).into_any()) />
+                        value=ViewFn::from(move || (move || reading.get().map(|value| reading_text(dp, &value).0)).into_any()) />
                     <Show when=move || editing.get()>
-                        <crate::widgets::Editor unit=unit dp=dp current=current written=written engaged=engaged />
+                        <crate::widgets::Editor unit=unit dp=dp current=current reading=reading written=written engaged=engaged />
                     </Show>
                 </Adjustment>
             </AdjustmentPanel>

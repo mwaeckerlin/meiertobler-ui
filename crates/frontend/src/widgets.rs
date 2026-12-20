@@ -132,8 +132,8 @@ fn same_value(a: &Value, b: &Value) -> bool {
 pub fn Editor(
     unit: Unit,
     dp: &'static Datapoint,
+    current: RwSignal<Option<Result<DatapointAnswer, Failure>>>,
     reading: Signal<Option<Reading>>,
-    on_readback: Callback<()>,
     written: RwSignal<u32>,
     #[prop(optional)] engaged: Option<RwSignal<bool>>,
 ) -> impl IntoView {
@@ -177,7 +177,7 @@ pub fn Editor(
             let result = write(unit, dp.id, value.clone()).await;
             if let Ok(answer) = &result {
                 if answer.reading.is_some() {
-                    let _ = on_readback.try_run(());
+                    if let Some((answer, _)) = last_known(unit, dp.id) { let _ = current.try_set(Some(Ok(answer))); }
                     let still_submitted = draft.try_get_untracked().zip(checked.try_get_untracked())
                         .is_some_and(|(draft, checked)| same_value(&draft_value(dp, &draft, checked), &value));
                     if still_submitted { let _ = dirty.try_set(false); }
@@ -539,9 +539,6 @@ pub fn DatapointRow(
     let reading = Signal::derive(move || observation.with(|(answer, _)| {
         answer.as_ref().and_then(|answer| answer.as_ref().ok()).cloned()
     }));
-    let on_readback = Callback::new(move |()| {
-        if let Some((answer, _)) = last_known(unit, dp.id) { let _ = current.try_set(Some(Ok(answer))); }
-    });
     let value = move || {
         let (answer, live) = observation.get();
         if offline_target().is_some() {
@@ -611,7 +608,7 @@ pub fn DatapointRow(
                         value=ViewFn::from(move || view! { {value} })
                         history=ViewFn::from(move || view! { <crate::changes::LastChange unit=unit datapoint=dp.id latest=latest /> })
                         edit_value=Callback::new(move |engaged| view! {
-                            <Editor unit=unit dp=dp reading=reading on_readback=on_readback written=written engaged=engaged />
+                            <Editor unit=unit dp=dp current=current reading=reading written=written engaged=engaged />
                         }.into_any())
                     />
                 </ui_kit::system::DatapointRow>

@@ -1,3 +1,6 @@
+- 2026-12-20 **1.0.60**
+    - Use the same reported reading for the pool temperature display and its editor.
+
 - 2026-12-20 **1.0.59**
     - Translate the response sent while the server collects its first SmartGuard readings.
     - Update the fault status and hot-water controls as new readings arrive.
