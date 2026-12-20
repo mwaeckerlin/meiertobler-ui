@@ -6,10 +6,15 @@ test.beforeEach(async () => { await reset() })
 
 const timeline = (page: Page) => card(page, 'chart:timeline')
 
-async function timelineTableNames (figure: Locator): Promise<string[]> {
+async function timelineTableNames (figure: Locator, minimum: number): Promise<string[]> {
   await openChartTable(figure)
-  const names = await figure.locator('.chart-options .table tbody th[scope="row"] > .name').allTextContents()
-  return [...new Set(names)]
+  const headers = figure.locator('.chart-options .table tbody th[scope="row"] > .name')
+  let names: string[] = []
+  await expect.poll(async () => {
+    names = [...new Set(await headers.allTextContents())]
+    return names.length
+  }, { timeout: 60_000 }).toBeGreaterThanOrEqual(minimum)
+  return names
 }
 
 /** The overview after its first round: the status is known, every card has answered, the state timeline is drawn. */
@@ -31,26 +36,39 @@ const STATE_CHANGES: Array<{ unit: string, id: number, value: unknown }> = [
   ...['1/1', '1/2'].flatMap((unit) => [{ unit, id: 5003, value: 1 }, { unit, id: 5004, value: 2 }, { unit, id: 5009, value: 2 }])
 ]
 
-/** Opens the timeline with a complete baseline and then changes each state on the device. */
-async function changeStates (page: Page): Promise<void> {
-  let hasBaseline = false
-  await page.routeWebSocket('**/api/live', browser => {
-    const server = browser.connectToServer()
-    server.onMessage(message => {
-      if (!hasBaseline && typeof message === 'string') {
-        const readings = JSON.parse(message).readings
-        hasBaseline = STATE_CHANGES.every(({ unit, id, value }) => {
-          const reading = readings?.[`${unit}/${id}`]
-          return reading?.state === 'value' && reading.value !== value
-        })
-      }
-      if (hasBaseline) browser.send(message)
+/** Wait for a complete baseline sampled after the dashboard has opened. */
+async function timelineBaseline (page: Page): Promise<Locator> {
+  let baseline = 0
+  page.on('websocket', socket => {
+    if (!socket.url().endsWith('/api/live')) return
+    socket.on('framereceived', ({ payload }) => {
+      if (typeof payload !== 'string') return
+      const { at, readings } = JSON.parse(payload)
+      if (STATE_CHANGES.every(({ unit, id, value }) => {
+        const reading = readings?.[`${unit}/${id}`]
+        return reading?.state === 'value' && reading.value !== value
+      })) baseline = at
     })
   })
   await loggedIn(page, 'live')
-  await expect.poll(() => hasBaseline, { timeout: 60_000 }).toBe(true)
   await overviewReady(page)
+  const opened = await page.evaluate(() => Math.floor(Date.now() / 1000))
+  await expect.poll(() => baseline, { timeout: 60_000 }).toBeGreaterThanOrEqual(opened)
   const figure = timeline(page)
+  for (const { unit, id } of STATE_CHANGES.slice(2)) {
+    await expect(figure.locator(`.timeline-row[data-series="${unit}/${id}"] .bar`).first()).toBeAttached()
+  }
+  return figure
+}
+
+async function changeStates (page: Page): Promise<number> {
+  const statePaths = new Set(STATE_CHANGES.map(({ unit, id }) => `/api/units/${unit}/datapoints/${id}`))
+  // Measure a complete socket round without mixing its time with individual HTTP reads.
+  await page.route(url => statePaths.has(url.pathname), route => route.fulfill({
+    status: 503, json: { code: 'device_data_pending', message: 'Waiting for the server observation' },
+  }))
+  const figure = await timelineBaseline(page)
+  const before = await page.evaluate(() => Date.now() / 1000)
   for (const change of STATE_CHANGES) await fake('values', 'POST', change)
   await expect(async () => {
     for (const { unit, id } of STATE_CHANGES) {
@@ -58,6 +76,7 @@ async function changeStates (page: Page): Promise<void> {
       expect(new Set(segments).size, `${unit}/${id} records both states`).toBeGreaterThanOrEqual(2)
     }
   }).toPass({ timeout: 60_000 })
+  return before
 }
 
 
@@ -383,17 +402,15 @@ test('F6 F3 F27 an idle lock is listed under System and an active lock reappears
 
 for (const width of [1280, 400]) {
   test(`F7 F30 the state timeline shows the name of every row in full at ${width} px`, async ({ page }) => {
+    test.setTimeout(180_000)
     await page.setViewportSize({ width, height: 900 })
-    await loggedIn(page, 'live')
-    await overviewReady(page)
-    const figure = timeline(page)
+    const figure = await timelineBaseline(page)
     await fake('values', 'POST', STATE_CHANGES[0])
     await fake('values', 'POST', STATE_CHANGES[1])
     for (const { unit, id } of STATE_CHANGES.slice(0, 2)) {
       await expect(figure.locator(`.timeline-row[data-series="${unit}/${id}"] .bar`).first()).toBeVisible({ timeout: 60_000 })
     }
-    const names = await timelineTableNames(figure)
-    expect(names.length).toBeGreaterThanOrEqual(8)
+    const names = await timelineTableNames(figure, 8)
     await page.keyboard.press('Escape')
     await expect(async () => {
       const problems = await figure.evaluate((chart, all) => {
@@ -420,18 +437,27 @@ for (const width of [1280, 400]) {
 test('F7 F30 each bar of the state timeline starts at the time of its first value, and the time axis names the times', async ({ page }) => {
   test.setTimeout(180_000)
   // the rows that changed are drawn: eight states change after their first value
-  await changeStates(page)
+  const before = await changeStates(page)
   const figure = timeline(page)
-  // every state was read in the same round, so every row starts at the same place
-  const bars = await figure.locator('.timeline-rows .bar').evaluateAll((els) => els.map((e) => {
-    const r = e.getBoundingClientRect()
-    return { top: Math.round(r.top), left: r.left }
-  }))
-  const starts = new Map<number, number>()
-  for (const bar of bars) starts.set(bar.top, Math.min(starts.get(bar.top) ?? Infinity, bar.left))
-  const lefts = [...starts.values()]
-  expect(lefts.length).toBeGreaterThanOrEqual(8)
-  expect(Math.max(...lefts) - Math.min(...lefts), `bars start between ${Math.min(...lefts)} and ${Math.max(...lefts)}`).toBeLessThanOrEqual(1.5)
+  const starts = await figure.locator('figure.timeline').evaluate(chart => {
+    const from = Number(chart.getAttribute('data-from'))
+    const to = Number(chart.getAttribute('data-to'))
+    return [...chart.querySelectorAll('.timeline-row[data-series]')].flatMap(row => {
+      const first = row.querySelector('.bar')
+      if (!first) return []
+      const track = first.parentElement!.getBoundingClientRect()
+      const at = Number(first.getAttribute('data-from'))
+      const fraction = Math.min(1, Math.max(0, (at - from) / (to - from)))
+      return [{ key: row.getAttribute('data-series'), at, actual: first.getBoundingClientRect().left, expected: track.left + fraction * track.width }]
+    })
+  })
+  expect(starts.length).toBeGreaterThanOrEqual(8)
+  for (const start of starts) expect(Math.abs(start.actual - start.expected), `${start.key} begins at its first reading`).toBeLessThanOrEqual(1.5)
+  const stateKeys = new Set(STATE_CHANGES.map(({ unit, id }) => `${unit}/${id}`))
+  const sameRound = starts.filter(({ key }) => key && stateKeys.has(key))
+  expect(sameRound).toHaveLength(stateKeys.size)
+  expect(new Set(sameRound.map(({ at }) => at)).size).toBe(1)
+  for (const start of sameRound) expect(start.at, `${start.key} has a baseline before the change`).toBeLessThanOrEqual(before)
   // the axis names the times: distinct, in order, side by side
   const readTicks = () => figure.locator('svg text.tick:visible, .timeline-tick:visible').evaluateAll((els) => els
     .map((e) => ({ text: (e.textContent ?? '').trim(), box: e.getBoundingClientRect() }))
@@ -507,11 +533,9 @@ test('F7 the table of the state timeline has a header row in every language', as
 })
 
 test('F30 the state timeline draws both constant and changing states in their own rows', async ({ page }) => {
-  await loggedIn(page, 'live')
-  await overviewReady(page)
-  const figure = timeline(page)
-  const all = await timelineTableNames(figure)
-  expect(all.length).toBeGreaterThanOrEqual(7)
+  test.setTimeout(180_000)
+  const figure = await timelineBaseline(page)
+  const all = await timelineTableNames(figure, 7)
   const lockName = 'SmartGuard 2.0 · EVU-Sperre Status'
   expect(all).not.toContain(lockName)
   expect(all).not.toContain('SmartGuard 2.0 · Smart Grid Status')
@@ -552,7 +576,7 @@ test('F30 the state timeline draws both constant and changing states in their ow
   await expect(definition).toBeVisible()
   await expect(definition).toHaveText('EVU = Energieversorgungsunternehmen')
   await expect(figure.locator('.timeline-row[data-row]:not([data-series="controller/2053"]) > .timeline-label')).toHaveText(all)
-  const names = await timelineTableNames(figure)
+  const names = await timelineTableNames(figure, all.length + 1)
   expect(names).toContain(lockName)
   expect(names.filter(name => name !== lockName), 'the table keeps every existing row').toEqual(all)
 })

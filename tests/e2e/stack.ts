@@ -45,11 +45,15 @@ async function chartScope (chart: Locator): Promise<Locator> {
 export async function openChartMenu (chart: Locator): Promise<void> {
   const scope = await chartScope(chart)
   const trigger = scope.locator('button[data-chart-menu]')
-  if (await scope.locator('.chart-options .table').isVisible()) {
+  const table = scope.locator('.chart-options .table')
+  if (await table.isVisible()) {
     await scope.page().keyboard.press('Escape')
     await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    await expect(table).toBeHidden()
   }
-  if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click()
+  await expect(trigger).toBeVisible()
+  if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.press('Space')
+  await expect(trigger).toHaveAttribute('aria-expanded', 'true')
   await expect(scope.locator('.chart-config')).toBeVisible()
 }
 

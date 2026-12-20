@@ -920,7 +920,7 @@ test('F29 beginners see outdoor, each active circuit flow and hot water as curre
   expect(await topLevel(page)).toEqual(['Übersicht', 'Temperaturanpassung', 'Energiekosten'])
   await expect(navigation(page).locator('li.group')).toHaveCount(0)
   await boardDrawn(page, BEGINNER.length)
-  expect(await keysOf(page)).toEqual(BEGINNER)
+  await expect.poll(() => keysOf(page), { timeout: 60_000 }).toEqual(BEGINNER)
   for (const unit of ['1/1', '1/2']) {
     const tile = card(page, `circuit:${unit}`)
     const flow = tile.locator(`.metric-pair[data-series="${unit}/1001"]`)
@@ -942,7 +942,7 @@ test('F29 beginners see outdoor, each active circuit flow and hot water as curre
   await expect(page.locator('header.top .account-button')).toHaveText('installer')
   expect(await topLevel(page)).toEqual(standardPages)
   await boardDrawn(page, STANDARD.length)
-  expect(await boardRows(page)).toEqual(withoutCost(STANDARD))
+  await expect.poll(() => boardRows(page), { timeout: 60_000 }).toEqual(withoutCost(STANDARD))
   await expect(page.locator('p.level-more')).toHaveCount(0)
   await expect(card(page, 'circuit:1/1').locator('p.actions a.button')).toHaveCount(0)
   // «Profi» keeps the chosen charts compact until their controls are requested.
@@ -1989,7 +1989,8 @@ test('F30 «Datenreihen» lists every series with its name and last value; a swi
   const rows = chart.locator('label.series-row')
   expect(await rows.evaluateAll((labels) => labels.map((l) => l.getAttribute('data-series')))).toEqual(['controller/1115', '1007/1/1008', '1007/1/1009'])
   await expect(rows.locator('.series-name').first()).toHaveText('Aussentemperatur IST')
-  for (const value of await rows.locator('.series-value').allTextContents()) expect(value).toMatch(/^[−-]?\d+\.\d\s°C$/)
+  const temperature = /^[−-]?\d+\.\d\s°C$/
+  await expect(rows.locator('.series-value')).toHaveText([temperature, temperature, temperature])
   const names = await rows.locator('.series-name').allTextContents()
   await openChartTable(chart)
   await expect(chart.locator('.chart-options .table thead th')).toHaveText(['Zeit', ...names])

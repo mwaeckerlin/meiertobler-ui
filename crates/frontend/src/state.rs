@@ -560,11 +560,12 @@ fn remember_valid(key: &str, answer: &DatapointAnswer, at: f64) {
 }
 
 /// A recorder observation also becomes the cached reading for the next start.
-pub(crate) fn remember_round(at: i64, readings: &BTreeMap<String, Reading>, unavailable: &BTreeSet<String>) {
+pub(crate) fn remember_round(at: i64, readings: &BTreeMap<String, Reading>, observed_at: &BTreeMap<String, String>, unavailable: &BTreeSet<String>) {
     let at = at as f64;
     KNOWN.with(|known| {
         let mut known = known.borrow_mut();
         for (key, reading) in readings {
+            let at = observed_at.get(key).and_then(|time| parse_observed_at(time)).unwrap_or(at);
             if !remember_available(key, at) { continue; }
             let Some(series) = catalogue::graphs::Series::parse(key) else { continue };
             let path = format!("{}/datapoints/{}", unit_path(series.unit), series.id);
@@ -849,6 +850,6 @@ pub async fn write(unit: Unit, id: u32, value: Value) -> Result<WriteAnswer, Fai
     result
 }
 
-fn parse_observed_at(value: &str) -> Option<f64> {
+pub(crate) fn parse_observed_at(value: &str) -> Option<f64> {
     value.parse::<f64>().ok().filter(|at| at.is_finite() && *at > 0.0)
 }

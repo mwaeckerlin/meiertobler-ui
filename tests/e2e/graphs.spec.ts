@@ -300,7 +300,7 @@ async function commonCharts (page: Page): Promise<void> {
   // Let the browser action resolve and hit-test the current drawing again after an update.
   await expect(async () => {
     await page.mouse.move(0, 0)
-    await svg.locator('.plot-ground').hover({ timeout: 5_000 })
+    await svg.hover({ timeout: 5_000 })
     await expect(readout).toBeVisible({ timeout: 2_000 })
   }).toPass({ timeout: 30_000 })
   // the overview draws its charts anew in place with every new reading, which changes the path of

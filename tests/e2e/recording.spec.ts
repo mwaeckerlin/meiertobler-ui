@@ -88,14 +88,14 @@ test('F8 a failed history answer is no observation of zero samples', () => {
 
 test('F8 a recorder update reaches the overview and the controller table without a new device read', async ({ page }) => {
   await reset()
-  const frames: number[] = []
+  const frames: { round: number, at: string, value: number }[] = []
   page.on('websocket', socket => {
     if (!socket.url().endsWith('/api/live')) return
     socket.on('framereceived', ({ payload }) => {
       if (typeof payload !== 'string') return
       const data = JSON.parse(payload)
       const value = data.readings?.[SERIES]?.value
-      if (typeof value === 'number') frames.push(value)
+      if (typeof value === 'number') frames.push({ round: data.at, at: data.observed_at?.[SERIES], value })
     })
   })
   await loggedIn(page, 'postgres')
@@ -135,11 +135,19 @@ test('F8 a recorder update reaches the overview and the controller table without
       return body.series?.[SERIES]?.some((point: { v: number }) => point.v === 17.1) ?? false
     })
     await fake('values', 'POST', { unit: 'controller', id: 1115, value: 17.1 })
-    await expect.poll(() => frames).toContain(17.1)
+    await expect.poll(() => frames.find(frame => frame.value === 17.1)).toBeDefined()
+    const observed = frames.find(frame => frame.value === 17.1)!
+    expect(Number(observed.at)).toBeGreaterThanOrEqual(observed.round)
     await expect(value).toContainText('17.1')
     await expect(card).toContainText('17.1')
     await history
     expect(reads.map(requests => requests.length)).toEqual(previousReads)
+    const cached = await page.request.get(`${root}/api/units/controller/datapoints/1115?renew=false`)
+    expect(cached.ok()).toBe(true)
+    expect((await cached.json()).reading.value).toBe(17.1)
+    const at = cached.headers()['x-smartguard-observed-at']
+    expect(at).toBeTruthy()
+    await expect.poll(() => frames.some(frame => frame.at === at)).toBe(true)
   } finally {
     await controller.close()
     await reset()

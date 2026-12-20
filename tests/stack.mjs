@@ -332,6 +332,15 @@ export async function removeLeftover () {
   if (state && state.run !== runId) await removeStack(state)
 }
 
+async function startWithRegistryRetry (state, args) {
+  const result = await compose(state, args, { quiet: true })
+  const registryFailure = /(?:registry|\/manifests\/)[^\n]*(?:HTTP status: (?:429|50[234])\b|TLS handshake timeout|i\/o timeout)/i
+  if (result.code === 0 || !registryFailure.test(result.output)) return result
+  console.warn(`container registry temporarily refused the test stack: ${failure(result)}`)
+  await new Promise(resolve => setTimeout(resolve, 2_000))
+  return compose(state, args, { quiet: true })
+}
+
 // Phase 1: the fake and the databases; the fake's certificate gives the pin of the app variants.
 export async function upBase ({ identity = true } = {}) {
   await removeLeftover()
@@ -350,11 +359,11 @@ export async function upBase ({ identity = true } = {}) {
   if (existing.length) throw new Error(`project ${state.project} already holds ${named(existing)}; they stay`)
   // recorded before anything is created, so the cleanup finds what a failed start left
   writeJson(stateFile, state)
-  const up = await compose(state, ['up', '-d', '--wait', 'fake', 'postgres', 'mariadb', 'mysql'])
+  const up = await startWithRegistryRetry(state, ['up', '-d', '--wait', 'fake', 'postgres', 'mariadb', 'mysql'])
   if (up.code !== 0) throw new Error(`the base stack does not start: ${failure(up)}`)
   // Authentik needs a minute or two; it starts now and is waited for in upApps
   if (identity) {
-    const started = await compose(state, ['--profile', 'oidc', 'up', '-d', 'identity-database', 'authentik', 'authentik-worker'])
+    const started = await startWithRegistryRetry(state, ['--profile', 'oidc', 'up', '-d', 'identity-database', 'authentik', 'authentik-worker'])
     if (started.code !== 0) throw new Error(`Authentik does not start: ${failure(started)}`)
   }
   const trust = await waitFor('fake trust', async () => {

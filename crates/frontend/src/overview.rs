@@ -2015,7 +2015,6 @@ pub fn Overview() -> impl IntoView {
     };
 
     let pushed_round = StoredValue::new(None::<i64>);
-    let pushed_series = StoredValue::new(BTreeSet::<String>::new());
     let plotted = StoredValue::new(BTreeMap::<String, f64>::new());
     let plot_live = move |samples: &mut (Points, Gaps), key: String, round: f64, observed: f64, reading: &Reading| {
         // Keep a common chart time for a round while checking each reading's actual observation time.
@@ -2028,25 +2027,24 @@ pub fn Overview() -> impl IntoView {
     };
     let queued_round = RwSignal::new(None::<i64>);
     Effect::new(move |_| {
-        let (Some(Ok(info)), Some((at, readings))) = (recorder.get(), crate::live::readings()) else { return };
+        let (Some(Ok(info)), Some(update)) = (recorder.get(), crate::live::readings()) else { return };
+        let at = update.at;
         if pushed_round.get_value().is_some_and(|previous| previous >= at) { return; }
         let first = pushed_round.get_value().is_none();
         pushed_round.set_value(Some(at));
-        let readings: Vec<_> = readings.into_iter().filter(|(key, _)| {
-            Series::parse(key).is_none_or(|series| crate::state::last_known(series.unit, series.id)
-                .is_none_or(|(_, timestamp)| timestamp <= at as f64))
+        let readings: Vec<_> = update.readings.iter().filter_map(|(key, reading)| {
+            update.newest(key, reading).map(|(reading, observed)| (key, reading, observed))
         }).collect();
-        pushed_series.set_value(readings.iter().map(|(key, _)| key.clone()).collect());
         if !info.active && at >= opened.floor() as i64 {
             let round = now_seconds();
             ui_kit::charts::preserve_chart_focus();
             live.update(|samples| {
-                for (key, reading) in &readings {
-                    plot_live(samples, key.clone(), round, at as f64, reading);
+                for (key, reading, observed) in &readings {
+                    plot_live(samples, (*key).clone(), round, *observed, reading);
                 }
             });
         }
-        latest.update(|current| current.extend(readings.into_iter().map(|(key, reading)| (key, Ok(reading)))));
+        latest.update(|current| current.extend(readings.into_iter().map(|(key, reading, _)| (key.clone(), Ok(reading)))));
         if info.active {
             queued_round.set(Some(at));
             if !first { refresh_inactive(); }
@@ -2106,25 +2104,25 @@ pub fn Overview() -> impl IntoView {
                     if started.try_get_untracked() != Some(true) {
                         return;
                     }
-                    if streaming() && pushed_series.with_value(|keys| keys.contains(&s.key())) {
+                    let key = s.key();
+                    let previous_push = crate::live::observation_time(&key);
+                    if streaming() && previous_push.is_some() {
                         continue;
                     }
-                    let previous_push = pushed_round.get_value();
                     let result = crate::state::read_datapoint_observation(s.unit, s.id, true).await;
                     if started.try_get_untracked() != Some(true) { return; }
-                    let covered = pushed_series.with_value(|keys| keys.contains(&s.key()));
-                    let newest_push = pushed_round.get_value().filter(|_| covered);
+                    let newest_push = crate::live::observation_time(&key);
                     let fresh = match &result {
-                        Ok((_, observed, _)) => newest_push.is_none_or(|at| *observed > at as f64),
-                        Err(_) => newest_push == previous_push || !covered,
+                        Ok((_, observed, _)) => newest_push.is_none_or(|at| *observed > at),
+                        Err(_) => newest_push == previous_push,
                     };
                     if fresh {
                         if !info.active && let Ok((answer, observed, None)) = &result {
                             ui_kit::charts::preserve_chart_focus();
                             let chart_time = if newest_push.is_some() && newest_push != previous_push { now_seconds() } else { round };
-                            let _ = live.try_update(|samples| plot_live(samples, s.key(), chart_time, *observed, &answer.reading));
+                            let _ = live.try_update(|samples| plot_live(samples, key.clone(), chart_time, *observed, &answer.reading));
                         }
-                        let _ = latest.try_update(|m| { m.insert(s.key(), result.map(|(answer, _, _)| answer.reading)); });
+                        let _ = latest.try_update(|m| { m.insert(key, result.map(|(answer, _, _)| answer.reading)); });
                     }
                 }
                 if !info.active && round_number == 1 { let _ = first_live_round.try_set(false); }

@@ -20,6 +20,9 @@ pub(crate) struct Update {
     pub at: i64,
     pub refresh: bool,
     pub readings: BTreeMap<String, Reading>,
+    /// The same decimal observation times as in the HTTP response headers.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub observed_at: BTreeMap<String, String>,
     pub unavailable: BTreeSet<String>,
 }
 

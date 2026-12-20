@@ -1,3 +1,8 @@
+- 2026-12-20 **1.0.63**
+    - Keep socket-covered readings off HTTP polling when the browser already has a newer confirmed sample.
+    - Use each measurement's server observation time to reconcile HTTP and WebSocket updates.
+    - Retry a temporary container registry failure when starting the browser test stack.
+
 - 2026-12-20 **1.0.62**
     - Preserve the marked drop position when the dashboard reflows during a drag.
     - Update the live dashboard and charts from server observations without requiring a history database.

@@ -9,14 +9,34 @@ use ui_kit::live::Connection;
 const PROTOCOL: &str = "smartguard-live";
 const MINIMUM_ROUND_TIMEOUT_SECONDS: f64 = 30.0;
 
-#[derive(Deserialize)]
-struct LiveUpdate {
-    at: i64,
-    readings: BTreeMap<String, Reading>,
+#[derive(Clone, Deserialize)]
+pub(crate) struct LiveUpdate {
+    pub at: i64,
+    pub readings: BTreeMap<String, Reading>,
+    #[serde(default)]
+    observed_at: BTreeMap<String, String>,
     #[serde(default)]
     unavailable: BTreeSet<String>,
     #[serde(default)]
     refresh: bool,
+}
+
+impl LiveUpdate {
+    fn time_of(&self, key: &str) -> f64 {
+        self.observed_at.get(key).and_then(|time| crate::state::parse_observed_at(time)).unwrap_or(self.at as f64)
+    }
+
+    pub fn newest(&self, key: &str, reading: &Reading) -> Option<(Reading, f64)> {
+        let observed = self.time_of(key);
+        untrack(|| {
+            if let Some(series) = Series::parse(key)
+                && let Some((answer, at)) = crate::state::last_known(series.unit, series.id).filter(|(_, at)| *at > observed) {
+                return (crate::state::cached_at(series.unit, series.id).is_none()
+                    && crate::state::read_failure(series.unit, series.id).is_none()).then_some((answer.reading, at));
+            }
+            Some((reading.clone(), observed))
+        })
+    }
 }
 
 thread_local! {
@@ -44,8 +64,15 @@ pub(crate) fn updates() -> Memo<(Option<i64>, Option<u64>)> {
     })
 }
 
-pub(crate) fn readings() -> Option<(i64, BTreeMap<String, Reading>)> {
-    LATEST.with(|latest| latest.with(|update| update.as_ref().map(|update| (update.at, update.readings.clone()))))
+pub(crate) fn readings() -> Option<LiveUpdate> {
+    LATEST.with(|latest| latest.get())
+}
+
+pub(crate) fn observation_time(key: &str) -> Option<f64> {
+    LATEST.with(|latest| latest.with_untracked(|update| {
+        let update = update.as_ref()?;
+        update.readings.contains_key(key).then(|| update.time_of(key))
+    }))
 }
 
 pub(crate) fn supplies(unit: Unit, id: u32) -> bool {
@@ -60,15 +87,7 @@ pub(crate) fn reading(unit: Unit, id: u32) -> Option<Reading> {
     let key = Series::new(unit, id).key();
     LATEST.with(|latest| latest.with(|update| {
         let update = update.as_ref()?;
-        let reading = update.readings.get(&key)?;
-        // Keep the caller's refresh cadence while consulting the shared snapshot.
-        untrack(|| {
-            if let Some((answer, _)) = crate::state::last_known(unit, id).filter(|(_, at)| *at > update.at as f64) {
-                return (crate::state::cached_at(unit, id).is_none() && crate::state::read_failure(unit, id).is_none())
-                    .then_some(answer.reading);
-            }
-            Some(reading.clone())
-        })
+        update.newest(&key, update.readings.get(&key)?).map(|(reading, _)| reading)
     }))
 }
 
@@ -89,7 +108,7 @@ pub(crate) fn connect(token: String) {
         if update.readings.is_empty() && update.unavailable.is_empty() { return; }
         LATEST.with(|latest| {
             if latest.with_untracked(|previous| previous.as_ref().is_some_and(|previous| previous.at >= update.at)) { return; }
-            crate::state::remember_round(update.at, &update.readings, &update.unavailable);
+            crate::state::remember_round(update.at, &update.readings, &update.observed_at, &update.unavailable);
             latest.set(Some(update));
         });
     }));

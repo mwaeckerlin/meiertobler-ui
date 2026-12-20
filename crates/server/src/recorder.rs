@@ -1282,21 +1282,23 @@ async fn collect_samples(state: &AppState, credentials: &Credentials, serial: u6
     let mut samples = Vec::with_capacity(series.len());
     let mut observed = BTreeMap::new();
     let mut live = BTreeMap::new();
+    let mut observed_at = BTreeMap::new();
     let mut unavailable = BTreeSet::new();
     for s in series {
         let Some(dp) = catalogue.find(s.unit, s.id) else { continue };
-        let result = state.device.get_value(credentials, &s.unit.datapoint_path(serial, s.id)).await;
+        let result = state.device.get_observed_value(credentials, &s.unit.datapoint_path(serial, s.id)).await;
         if let Err(error) = state.device.check_observation(credentials, serial, result.as_ref().err()).await {
             if record { state.monitor.round_failed(&error); }
             return Err(RecorderError::Device { error });
         }
         let observation = match result {
-            Ok(raw) => {
+            Ok((raw, at)) => {
                 let reading = interpret(dp, &raw);
                 if record && matches!(reading, catalogue::Reading::Invalid { .. }) {
                     state.monitor.invalid_answer();
                 }
                 let observation = Observation::of(&reading);
+                observed_at.insert(s.key(), at.to_string());
                 live.insert(s.key(), reading);
                 observation
             }
@@ -1321,7 +1323,7 @@ async fn collect_samples(state: &AppState, credentials: &Credentials, serial: u6
         }
         state.monitor.written(t);
     }
-    state.live.publish(credentials.scope(), crate::live::Update { serial, at: t, refresh: true, readings: live, unavailable });
+    state.live.publish(credentials.scope(), crate::live::Update { serial, at: t, refresh: true, readings: live, observed_at, unavailable });
     Ok(samples.len())
 }
 
@@ -1373,7 +1375,7 @@ async fn refresh_device(state: &AppState, credentials: &Credentials) -> Result<D
         return Err(error);
     }
     state.live.publish(credentials.scope(), crate::live::Update {
-        serial, at: unix_now(), refresh: true, readings: BTreeMap::new(), unavailable: BTreeSet::new(),
+        serial, at: unix_now(), refresh: true, readings: BTreeMap::new(), observed_at: BTreeMap::new(), unavailable: BTreeSet::new(),
     });
     Ok(discovery)
 }
