@@ -22,15 +22,15 @@ mod userview;
 mod widgets;
 
 use crate::format::{unit_href, unit_name};
-use crate::state::{Failure, SessionInfo, base, get, load_units, post, session, set_auth_mode, set_login_reason, set_session, t, units, url};
+use crate::state::{Failure, SessionInfo, base, get, load_units, post, session, set_session, t, units, url};
 use leptos::prelude::*;
-use leptos::task::spawn_local;
 use leptos_router::components::{Route, Router, Routes};
 use leptos_router::hooks::use_location;
 use leptos_router::path;
 use serde_json::json;
 use ui_kit::header::{Header, NavEntry, NavLink, device_account_links, navigation_route};
 use ui_kit::icons::Icon;
+use ui_kit::session::{AuthMode, AuthModeSource};
 use ui_kit::view::{Level, level};
 
 #[component]
@@ -100,45 +100,17 @@ fn App() -> impl IntoView {
     let online = window_event_listener(leptos::ev::online, |_| state::check_connection());
     let offline = window_event_listener(leptos::ev::offline, |_| state::check_connection());
     on_cleanup(move || { online.remove(); offline.remove(); });
-    spawn_local(async move {
-        let browser = auth::browser();
-        let landing = browser.landing();
-        let result: Result<SessionInfo, Failure> = get("/api/session").await;
-        match result {
-            Ok(info) => {
-                let mode = match info.auth_mode.clone() {
-                    Some(mode) => Some(mode),
-                    None => get::<ui_kit::session::AuthMode>("/api/auth").await.ok().map(|auth| auth.mode),
-                };
-                if let Some(mode) = mode {
-                    let oidc = mode == "oidc";
-                    set_auth_mode(mode);
-                    if oidc && browser.signed_in(landing.completed) { return; }
-                }
-                set_login_reason(None);
-                set_session(Some(info));
-                load_units(false);
-            }
-            Err(Failure::Api { status: 401, body }) if state::SESSION_ENDED.contains(&body.code.as_str()) => {
-                match get::<ui_kit::session::AuthMode>("/api/auth").await {
-                    Err(failure) => startup_failure.set(Some(failure)),
-                    Ok(auth) => {
-                        let oidc = auth.mode == "oidc";
-                        set_auth_mode(auth.mode);
-                        if oidc && body.code == "device_login_refused" {
-                            startup_failure.set(Some(Failure::Api { status: 401, body }));
-                        } else if oidc {
-                            if browser.continue_sign_in(landing) { return; }
-                        } else {
-                            set_login_reason(Some(body.code));
-                        }
-                    }
-                }
-            }
-            Err(failure) => startup_failure.set(Some(failure)),
-        }
-        checked.set(true);
-    });
+    ui_kit::session::open_session(
+        Some((checked, startup_failure)),
+        AuthModeSource::Session {
+            reported_mode: |info: &SessionInfo| info.auth_mode.clone(),
+            local_login_refusal: "device_login_refused",
+        },
+        auth::browser(),
+        || get::<AuthMode>("/api/auth"),
+        || get::<SessionInfo>("/api/session"),
+        |info| { set_session(Some(info)); load_units(false); },
+    );
     // with each session: the view of the user and the reads of the status of the header; the tasks
     // of an earlier session stop on their own (`state::is_current`)
     ui_kit::session::watch_session(

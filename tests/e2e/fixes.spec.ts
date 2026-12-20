@@ -194,37 +194,39 @@ const faultyInput = '/api/units/controller/datapoints/1004'
 const inputFailure = { status: 503, json: { code: 'device_unreachable', message: 'the SmartGuard does not answer', params: {} } }
 
 test('F27 a failed re-read of a fault input turns the status to «Störmeldungen nicht lesbar» while the other reads answer, until that input answers again', async ({ page }) => {
-  let failing = false
-  await page.route(url => url.pathname === faultyInput, async (route) => {
-    if (failing && route.request().method() === 'GET') {
-      await route.fulfill(inputFailure)
-    } else {
-      await route.continue()
-    }
+  let partialRounds = 0
+  page.on('websocket', socket => {
+    if (!socket.url().endsWith('/api/live')) return
+    socket.on('framereceived', ({ payload }) => {
+      if (typeof payload !== 'string') return
+      const readings = JSON.parse(payload).readings
+      if (readings?.['controller/1005'] && !readings['controller/1004']) partialRounds++
+    })
   })
   await loggedIn(page, 'live')
   await overviewReady(page)
   const status = page.locator('header.top button.status')
   await expect(status.locator('.text')).toHaveText('Keine Störung')
-  // the fault input 1004 answered «no fault»; its next read fails
-  failing = true
-  await expect(status.locator('.text')).toHaveText('Störmeldungen nicht lesbar', { timeout: 30_000 })
-  await expect(status).toHaveAttribute('data-state', 'warning')
-  // the other datapoints answer meanwhile, and the status stays a warning over three rounds
-  for (let round = 0; round < 6; round++) {
-    await page.waitForTimeout(1_500)
-    expect(await status.getAttribute('data-state'), `round ${round}`).toBe('warning')
+  const input = { unit: 'controller', id: 1004 }
+  await fake('status', 'POST', { ...input, status: 503 })
+  try {
+    await expect(status.locator('.text')).toHaveText('Störmeldungen nicht lesbar', { timeout: 30_000 })
+    await expect(status).toHaveAttribute('data-state', 'warning')
+    const firstWarning = partialRounds
+    for (let round = 1; round <= 3; round++) {
+      await expect.poll(() => partialRounds, { timeout: 30_000 }).toBeGreaterThanOrEqual(firstWarning + round)
+      await expect(status).toHaveAttribute('data-state', 'warning')
+    }
+    await status.click()
+    const panel = page.locator('.popover:not([hidden]) .status-panel')
+    const faults = panel.locator('section').nth(0).locator('p.dot')
+    await expect(faults).toHaveText(/^Die Störmeldungen konnten nicht gelesen werden: .+/)
+    await expect(faults).toHaveAttribute('data-state', 'warning')
+    await expect(panel).not.toContainText('Keine Störung')
+    await page.keyboard.press('Escape')
+  } finally {
+    await fake('status', 'POST', input)
   }
-  await expect(status.locator('.text')).toHaveText('Störmeldungen nicht lesbar')
-  await status.click()
-  const panel = page.locator('.popover:not([hidden]) .status-panel')
-  const faults = panel.locator('section').nth(0).locator('p.dot')
-  await expect(faults).toHaveText(/^Die Störmeldungen konnten nicht gelesen werden: .+/)
-  await expect(faults).toHaveAttribute('data-state', 'warning')
-  await expect(panel).not.toContainText('Keine Störung')
-  await page.keyboard.press('Escape')
-  // the input answers again
-  failing = false
   await expect(status.locator('.text')).toHaveText('Keine Störung', { timeout: 30_000 })
   await expect(status).toHaveAttribute('data-state', 'ok')
 })

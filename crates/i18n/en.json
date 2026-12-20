@@ -508,6 +508,7 @@
  "error.details": "Technical details",
  "error.device_forbidden": "The SmartGuard refuses access to this value.",
  "error.device_login_refused": "The SmartGuard no longer accepts this session’s credentials. Log in again.",
+ "error.device_data_pending": "The server is collecting the first SmartGuard readings.",
  "error.device_not_available": "The SmartGuard does not provide this datapoint on this installation (status 416).",
  "error.device_not_found": "The SmartGuard does not offer this value on this installation.",
  "error.device_not_implemented": "The SmartGuard does not implement this request.",

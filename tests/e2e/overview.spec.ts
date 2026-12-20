@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
-import { base, card, cardRows, chooseLanguage, chooseLevel, csrf, fake, loggedIn, observedDatapoint, openChartTable, openEditor, overviewReady as cardsReady, reset, resetView, settled, useHttpReadings } from './stack'
+import { base, card, cardRows, chooseLanguage, chooseLevel, csrf, fake, loggedIn, observedDatapoint, openChartTable, openEditor, overviewReady as cardsReady, reset, resetView, settled, uncachedSession, useHttpReadings } from './stack'
 import { clippedFindings, contrastFindings, smallestText, tickProblems } from './audit'
 
 test.beforeEach(async () => { await reset() })
@@ -86,24 +86,26 @@ test('the overview arrows request the previous history window and the date menu 
   await expect(controls.getByRole('button', { name: '7 Tage' })).toHaveAttribute('aria-pressed', 'true')
 })
 
-async function prepareCircuitChart (page: Page): Promise<Locator> {
+async function prepareCircuitChart (page: Page): Promise<void> {
   await loggedIn(page, 'postgres')
   const chart = card(page, 'chart:circuit:1/1')
   // A fresh database needs a recorded circuit reading before its chart can be opened.
   await expect(chart.locator('svg.plot')).toBeVisible({ timeout: 90_000 })
   await page.goto(`${base('postgres')}/system`)
-  return chart
 }
 
-test('F28 F30 the first daily energy report preserves a press on the chart menu at phone width', async ({ page }) => {
+test('F28 F30 the first daily energy report preserves a press on the chart menu at phone width', async ({ page: initial }) => {
   test.setTimeout(180_000)
-  await page.setViewportSize({ width: 390, height: 844 })
-  const list = await prepareCircuitChart(page)
-  const saved = await page.request.post(`${base('postgres')}/api/view`, {
-    headers: { 'x-csrf-token': await csrf(page, base('postgres')) },
+  await initial.setViewportSize({ width: 390, height: 844 })
+  await prepareCircuitChart(initial)
+  const saved = await initial.request.post(`${base('postgres')}/api/view`, {
+    headers: { 'x-csrf-token': await csrf(initial, base('postgres')) },
     data: { level: 'standard', layout: { chosen: true, added: ['chart:energy_day'] } }
   })
   expect(saved.ok()).toBe(true)
+  const uncached = await uncachedSession(initial)
+  const page = await uncached.newPage()
+  const list = card(page, 'chart:circuit:1/1')
 
   const isOverviewReport = (url: URL) => url.pathname === '/api/energy/report' && url.searchParams.get('step') === 'hour'
   let release!: () => void
@@ -149,18 +151,24 @@ test('F28 F30 the first daily energy report preserves a press on the chart menu 
     release()
     await page.unrouteAll({ behavior: 'wait' })
     await page.mouse.up()
-    await resetView(page, 'postgres')
+    await uncached.close()
+    await resetView(initial, 'postgres')
   }
 })
 
 for (const [source, action] of [['grid reading', 'open'], ['grid reading', 'drag away'], ['cost report', 'open'], ['fault', 'open']] as const) {
-  test(`F30 a ${source} during a chart press at 430 pixels lets the user ${action}`, async ({ page }) => {
-    await page.setViewportSize({ width: 430, height: 932 })
+  test(`F30 a ${source} during a chart press at 430 pixels lets the user ${action}`, async ({ page: initial }) => {
+    await initial.setViewportSize({ width: 430, height: 932 })
+    if (source === 'cost report') {
+      test.setTimeout(180_000)
+      await prepareCircuitChart(initial)
+    }
+    const uncached = source === 'cost report' ? await uncachedSession(initial) : null
+    const page = uncached ? await uncached.newPage() : initial
     await page.emulateMedia({ colorScheme: 'dark' })
     if (source !== 'cost report') await useHttpReadings(page)
     if (source === 'grid reading') await fake('status', 'POST', { unit: 'controller', id: 1106 })
-    if (source === 'cost report') test.setTimeout(180_000)
-    const series = source === 'cost report' ? await prepareCircuitChart(page) : card(page, 'chart:circuit:1/1')
+    const series = card(page, 'chart:circuit:1/1')
     const hourly = (url: URL) => url.pathname === '/api/energy/report' && url.searchParams.has('until')
     const match = (url: URL) => source === 'cost report' ? hourly(url) : url.pathname === `/api/units/controller/datapoints/${source === 'fault' ? 1004 : 1106}`
     let release!: () => void
@@ -193,7 +201,12 @@ for (const [source, action] of [['grid reading', 'open'], ['grid reading', 'drag
       const operatingMode = grid.locator('.metric-pair').filter({ has: page.getByText('Betriebsart von SmartGuard', { exact: true }) })
       const costs = card(page, 'cost').locator('.card-body > .card')
       const alarm = page.locator('.overview .alarm')
-      if (source === 'grid reading') await expect(operatingMode.locator('dd')).toHaveText('Automatikbetrieb')
+      if (source === 'grid reading') {
+        await expect.poll(() => observedDatapoint(page, 'postgres', 'controller', 1106), { timeout: 60_000 }).toMatchObject({
+          status: 200, body: { reading: { state: 'value' } }
+        })
+        await expect(operatingMode.locator('dd')).toHaveText('Automatikbetrieb')
+      }
       if (source === 'cost report') await expect(costs).toHaveCount(0)
       if (source === 'fault') {
         await expect(page.locator('header.top .status[data-state="ok"]')).toBeVisible({ timeout: 60_000 })
@@ -246,6 +259,7 @@ for (const [source, action] of [['grid reading', 'open'], ['grid reading', 'drag
       release()
       await page.unrouteAll({ behavior: 'wait' })
       await page.mouse.up()
+      await uncached?.close()
     }
   })
 }

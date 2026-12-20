@@ -119,7 +119,12 @@ test('F21 a shift the device refuses is reported, and the value of the device st
   await fake('faults', 'POST', { kind: 'refuse', path: '/1/1/datapoints/5203', method: 'POST' })
   await shiftPage(page, 'live')
   const shift = control(page, '1/1', 5203)
+  await expect.poll(() => observedDatapoint(page, 'live', '1/1', 5203)).toMatchObject({
+    status: 200, body: { reading: { value: 0 } }
+  })
+  await expect(shift.locator('.stepper-value')).toHaveText('0.0 K')
   await (await stepButton(page, shift, true)).click()
+  await expect(shift.locator('.stepper-value')).toHaveText('+0.5 K')
   await shift.getByRole('button', { name: 'Übernehmen' }).click()
   const alert = shift.getByRole('alert')
   await expect(alert).toContainText('Der SmartGuard hat den Wert abgelehnt (Status 400)')

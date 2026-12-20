@@ -508,6 +508,7 @@
  "error.details": "Technische Angaben",
  "error.device_forbidden": "Der SmartGuard verweigert den Zugriff auf diesen Wert.",
  "error.device_login_refused": "Der SmartGuard akzeptiert die Zugangsdaten dieser Sitzung nicht mehr. Melden Sie sich erneut an.",
+ "error.device_data_pending": "Der Server liest die ersten Messwerte des SmartGuard.",
  "error.device_not_available": "Der SmartGuard stellt diesen Datenpunkt auf dieser Anlage nicht bereit (Status 416).",
  "error.device_not_found": "Der SmartGuard bietet diesen Wert auf dieser Anlage nicht an.",
  "error.device_not_implemented": "Der SmartGuard unterstützt diese Abfrage nicht.",

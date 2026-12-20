@@ -461,10 +461,20 @@ async fn writes_are_validated_sent_and_read_back() {
     assert_eq!(body["change_log_unavailable"], true, "a successful device write without a database has no durable audit entry");
     assert_eq!(body["change_log_failed"], false, "the database was not configured");
     assert_eq!(body["reading"]["value"], 4);
+    let observed_at = body["observed_at"].as_str().expect("server time of the write read-back");
+    let cached = client.read(path).await;
+    assert_eq!(cached.status(), StatusCode::OK);
+    assert_eq!(cached.headers()["x-smartguard-observed-at"], observed_at);
+    let cached: Value = serde_json::from_slice(&cached.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(cached["reading"]["value"], 4);
     let post = fake.requests().into_iter().find(|r| r.method == "POST").expect("one POST");
     assert_eq!(post.path, "/api/v1/1001/42424242/1/1/datapoints/5004");
     assert_eq!(serde_json::from_str::<Value>(post.body.as_deref().unwrap()).unwrap(), json!({ "value": 4 }));
     assert_eq!(fake.value(Unit::sub(1, 1), 5004), Some(json!(4)));
+    let (status, next, _) = client.call("POST", path, Some(json!({ "value": 4 })), true).await;
+    assert_eq!(status, StatusCode::OK);
+    let next_at = next["observed_at"].as_str().unwrap().parse::<f64>().unwrap();
+    assert!(next_at > observed_at.parse::<f64>().unwrap(), "successive read-backs have distinct observation times");
 
     for (path, value) in [
         ("/api/units/1/1/datapoints/5201", json!(21.5)),
@@ -638,7 +648,7 @@ async fn device_reads_keep_original_observations_during_an_outage_and_resume_aft
         let response = client.read(path).await;
         assert_eq!(response.status(), StatusCode::OK, "{path}");
         assert_eq!(response.headers()["x-smartguard-source"], "live");
-        let at = response.headers()["x-smartguard-observed-at"].to_str().unwrap().parse::<i64>().unwrap();
+        let at = response.headers()["x-smartguard-observed-at"].to_str().unwrap().parse::<f64>().unwrap();
         let value: Value = serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
         saved.push((at, value));
     }
@@ -651,7 +661,7 @@ async fn device_reads_keep_original_observations_during_an_outage_and_resume_aft
         let response = client.read(path).await;
         assert_eq!(response.status(), StatusCode::OK, "{path}");
         assert_eq!(response.headers()["x-smartguard-source"], "cache", "{path}");
-        assert_eq!(response.headers()["x-smartguard-observed-at"].to_str().unwrap().parse::<i64>().unwrap(), live_at, "{path}");
+        assert_eq!(response.headers()["x-smartguard-observed-at"].to_str().unwrap().parse::<f64>().unwrap(), live_at, "{path}");
         assert_eq!(serde_json::from_slice::<Value>(&response.into_body().collect().await.unwrap().to_bytes()).unwrap(), value, "{path}");
     }
     let from_recorder = client.read("/api/units/controller/datapoints/2053").await;

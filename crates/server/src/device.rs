@@ -7,7 +7,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
@@ -31,8 +31,15 @@ impl Credentials {
 #[derive(Clone)]
 pub(crate) struct Observed {
     pub value: Value,
-    pub at: i64,
+    pub at: f64,
     pub failure: Option<DeviceError>,
+}
+
+impl Observed {
+    pub(crate) fn new(value: Value) -> Self {
+        let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+        Self { value, at, failure: None }
+    }
 }
 
 #[derive(Default)]
@@ -501,7 +508,7 @@ impl Device {
                 return Err(error);
             }
         };
-        let observation = Observed { value, at: crate::recorder::unix_now(), failure: None };
+        let observation = Observed::new(value);
         {
             let mut snapshot = self.snapshot.lock().expect("device snapshot lock");
             if path == crate::app::IDENTITY_PATH {
@@ -597,11 +604,16 @@ impl Device {
 
     /// Reads the `value` of a datapoint answer.
     pub async fn get_value(&self, credentials: &Credentials, path: &str) -> Result<Value, DeviceError> {
-        let answer = self.get(credentials, path).await?;
-        answer
+        self.get_observed_value(credentials, path).await.map(|(value, _)| value)
+    }
+
+    pub(crate) async fn get_observed_value(&self, credentials: &Credentials, path: &str) -> Result<(Value, f64), DeviceError> {
+        let observation = self.read_and_observe(credentials, path, |_| ()).await?;
+        observation.value
             .get("value")
             .cloned()
-            .ok_or_else(|| DeviceError::InvalidResponse { detail: format!("the answer has no field «value»: {answer}") })
+            .map(|value| (value, observation.at))
+            .ok_or_else(|| DeviceError::InvalidResponse { detail: format!("the answer has no field «value»: {}", observation.value) })
     }
 
     /// Writes `{"value": …}` to a datapoint; any 2xx status counts as accepted.

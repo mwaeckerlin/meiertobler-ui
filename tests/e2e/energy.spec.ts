@@ -1,6 +1,6 @@
 import { test, expect, type Locator, type Page, type TestInfo } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { base, csrf, detachedHelp, fake, loggedIn, openChartMenu, openChartTable, openPage, postgresSql, reset, resetView, settingField, storeEnergySettings as store, username } from './stack'
+import { base, csrf, detachedHelp, fake, loggedIn, observedDatapoint, openChartMenu, openChartTable, openPage, postgresSql, reset, resetView, settingField, storeEnergySettings as store, username } from './stack'
 import { helpParts } from './help'
 // @ts-expect-error the stack module is plain JavaScript
 import { compose, stackState, waitFor } from '../stack.mjs'
@@ -1441,8 +1441,9 @@ test('F24 invalid simulation fields block sending the last valid room setpoint',
 })
 
 test('F24 hot water uses the reported setpoint and the entered cold water temperature', async ({ page }) => {
-  await fake('panel', 'POST', { unit: '1007/1', id: 51131, value: 52 })
+  await fake('panel', 'POST', { unit: '1007/1', id: 51131, value: 53 })
   await loggedIn(page, 'postgres')
+  await expect.poll(() => observedDatapoint(page, 'postgres', '1007/1', 51131)).toMatchObject({ status: 200, body: { reading: { value: 53 } } })
   const writes: { path: string, body: unknown }[] = []
   page.on('request', r => { if (r.method() === 'POST' && r.url().includes('/datapoints/')) writes.push({ path: new URL(r.url()).pathname, body: r.postDataJSON() }) })
   let sources = ['1007/1']
@@ -1460,7 +1461,8 @@ test('F24 hot water uses the reported setpoint and the entered cold water temper
   await expect(target).toHaveValue('52')
   await expect(cold).toHaveValue('')
   const send = group.getByRole('button', { name: 'Senden' })
-  await expect(send).toBeVisible()
+  await expect(send).toBeEnabled()
+  await fake('panel', 'POST', { unit: '1007/1', id: 51131, value: 52 })
   await expect(send).toBeDisabled()
   await target.fill('49')
   await expect(send).toBeEnabled()

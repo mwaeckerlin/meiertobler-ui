@@ -151,8 +151,8 @@ async function save (page: Page, id: number, typed: string): Promise<void> {
   await expect(row.locator('.popover:not([hidden]) .message')).toBeVisible()
 }
 
-/** Every later read of the datapoint runs into the timeout of the service. */
-const failReads = (id: number): Promise<unknown> => fake('faults', 'POST', { kind: 'slow', path: `/datapoints/${id}`, method: 'GET' })
+/** Every later device read of the datapoint on the first circuit times out. */
+const failReads = (id: number): Promise<unknown> => fake('faults', 'POST', { kind: 'slow', path: `/1/1/datapoints/${id}`, method: 'GET' })
 
 test('F5 F10 a confirmed write is the value that a failed refresh keeps showing', async ({ page }) => {
   await open(page, '/unit/1/1')
@@ -162,9 +162,16 @@ test('F5 F10 a confirmed write is the value that a failed refresh keeps showing'
   await expect(row.locator('.message.success')).toHaveText('Gespeichert. Der SmartGuard meldet jetzt: 21.5 °C')
   await page.keyboard.press('Escape')
   await failReads(5201)
-  await expect(row.locator('.reading[data-state="stale"]')).toHaveText('21.5 °C', { timeout: 60_000 })
+  const retained = row.locator('.reading[data-state="stale"]')
+  await expect(retained).toHaveText('21.5 °C', { timeout: 60_000 })
   await row.locator('button[data-reading-diagnostic="error"]').click()
   await expect(page.getByRole('group', { name: 'Technische Angaben' })).toContainText('nicht innerhalb von 3 Sekunden geantwortet')
+  const timestamp = row.locator('time[datetime]')
+  const observedAt = await timestamp.getAttribute('datetime')
+  expect(observedAt).toBeTruthy()
+  await page.reload()
+  await expect(retained).toHaveText('21.5 °C')
+  await expect(timestamp).toHaveAttribute('datetime', observedAt!)
 })
 
 test('F5 F10 a read-back that differs is the device answer that a failed refresh keeps showing', async ({ page }) => {

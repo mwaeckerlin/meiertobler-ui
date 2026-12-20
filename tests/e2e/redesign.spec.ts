@@ -1,8 +1,8 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import {
-  accountMenu, base, browserView, card, cardMenu, cardRows, chooseLanguage, chooseLevel, closeAccountMenu, csrf, entryOf, fake, login, loggedIn, navigation,
-  openChartMenu, openChartTable, overviewReady, reset, resetView, saveDashboardWithoutCost, settled, useHttpReadings, writeLevels, type Level, type Variant
+  accountMenu, base, browserView, card, cardMenu, cardRows, chooseLanguage, chooseLevel, closeAccountMenu, csrf, entryOf, fake, login, loggedIn, navigation, observedDatapoint,
+  openChartMenu, openChartTable, overviewReady, reset, resetView, saveDashboardWithoutCost, settled, uncachedSession, useHttpReadings, writeLevels, type Level, type Variant
 } from './stack'
 import { helpBlocks, helpParts } from './help'
 
@@ -170,6 +170,9 @@ test('F27 a fault the SmartGuard reports turns the status red, names it in the p
   await expect(banner.locator('p')).toHaveText('Aktive Störung: Sammelstörung Prio 1 (Eingang)')
   // a second fault, an alarm of the heat pump with its number
   await fake('values', 'POST', { unit: '1007/1', id: 1168, value: 5 })
+  await expect.poll(() => observedDatapoint(page, 'live', '1007/1', 1168), { timeout: 60_000 }).toMatchObject({
+    status: 200, body: { reading: { value: 5 } }
+  })
   await expect(status.locator('.text')).toHaveText('Störungen: 2', { timeout: 30_000 })
   await expect(banner.locator('p')).toHaveText('Aktive Störung: Sammelstörung Prio 1 (Eingang); Panasonic: Alarm 5')
   await status.click()
@@ -341,6 +344,9 @@ test('F28 F32 readings and charts keep their own persistent order within each gr
   const reading = '1/1/1002'
   const unavailable = 'value:' + reading
   await fake('values', 'POST', { unit: '1/1', id: 1002, value: 32 })
+  await expect.poll(() => observedDatapoint(page, 'postgres', '1/1', 1002)).toMatchObject({
+    status: 200, body: { reading: { value: 32 } }
+  })
   await expect.poll(async () => {
     const inventory = await (await page.request.get(base('postgres') + '/api/units/inactive')).json()
     return Object.hasOwn(inventory, reading)
@@ -353,36 +359,40 @@ test('F28 F32 readings and charts keep their own persistent order within each gr
   })).ok()).toBe(true)
 
   const suppliesHistory = (url: URL) => url.pathname === '/api/history' && (url.searchParams.get('series') ?? '').split(',').includes(reading)
-  await page.route(suppliesHistory, async route => {
-    const response = await route.fetch()
-    const json = await response.json()
-    json.series[reading] = []
-    await route.fulfill({ response, json })
-  })
   let start!: () => void, release!: () => void
   const waiting = new Promise<void>(done => { start = done })
   const held = new Promise<void>(done => { release = done })
-  await page.route(url => url.pathname === '/api/units/1/1/datapoints/1002', async route => {
-    const response = await route.fetch()
-    expect((await response.json()).reading.value).toBe(32)
-    start()
-    await held
-    await route.fulfill({ response })
-  })
+  const uncached = await uncachedSession(page)
   try {
-    const history = page.waitForResponse(response => suppliesHistory(new URL(response.url())))
-    await page.reload()
+    await useHttpReadings(uncached)
+    await uncached.route(suppliesHistory, async route => {
+      const response = await route.fetch()
+      const json = await response.json()
+      json.series[reading] = []
+      await route.fulfill({ response, json })
+    })
+    await uncached.route(url => url.pathname === '/api/units/1/1/datapoints/1002', async route => {
+      const response = await route.fetch()
+      expect((await response.json()).reading.value).toBe(32)
+      start()
+      await held
+      await route.fulfill({ response })
+    })
+    const reopened = await uncached.newPage()
+    const history = reopened.waitForResponse(response => suppliesHistory(new URL(response.url())))
+    await reopened.goto(base('postgres'))
     expect((await (await history).json()).series[reading]).toEqual([])
     await waiting
-    await expect(card(page, unavailable)).toHaveCount(0)
-    await expect.poll(async () => (await boardRows(page))[0].cards).toEqual(original)
-    await card(page, original[0]).locator('[data-chart-grip]').press('ArrowRight')
+    await expect(card(reopened, unavailable)).toHaveCount(0)
+    await expect.poll(async () => (await boardRows(reopened))[0]?.cards).toEqual(original)
+    await card(reopened, original[0]).locator('[data-chart-grip]').press('ArrowRight')
     const moved = [original[1], unavailable, original[0], ...original.slice(2)]
     await expect.poll(storedLayout).toMatchObject({ hidden: ['cost'], added: [unavailable], order: { dashboard: moved } })
-    await expect.poll(async () => (await boardRows(page))[0].cards).toEqual(moved.filter(key => key !== unavailable))
+    await expect.poll(async () => (await boardRows(reopened))[0]?.cards).toEqual(moved.filter(key => key !== unavailable))
   } finally {
     release()
-    await page.unrouteAll({ behavior: 'wait' })
+    await uncached.unrouteAll({ behavior: 'wait' })
+    await uncached.close()
   }
 })
 
@@ -2003,6 +2013,9 @@ test('F32 the 1720px dashboard keeps legacy small tiles and their loading labels
   await loggedIn(page, 'postgres')
   await page.goto(base('postgres') + '/system')
   await expect(page.locator('[data-field="serialNumber"]')).toBeVisible()
+  await expect.poll(() => observedDatapoint(page, 'postgres', 'controller', 1106), { timeout: 60_000 }).toMatchObject({
+    status: 200, body: { reading: { state: 'value' } }
+  })
   const cards = ['outdoor', 'hot_water', 'cost', 'pump:1007/1', ...circuits, 'grid']
   const layout = {
     chosen: true, version: 2, size: Object.fromEntries(cards.map(key => [key, 'small'])),

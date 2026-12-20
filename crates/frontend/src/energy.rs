@@ -489,15 +489,30 @@ fn HotWaterSimulation(
     let target_name = move || command.map(|(unit, dp)| crate::format::datapoint_label(unit, dp))
         .unwrap_or_else(|| t("energy.hot_water_target"));
     let command_value = RwSignal::new(None::<f64>);
+    let command_fresh = move || command.is_some_and(|(unit, dp)| {
+        crate::state::cached_at(unit, dp.id).is_none() && crate::state::read_failure(unit, dp.id).is_none()
+    });
     let sending = move || writes.with(|state| state.sending);
     if let Some((unit, dp)) = command {
-        spawn_local(async move {
-            if let Ok(answer) = crate::state::read(unit, dp.id).await
-                && crate::state::read_failure(unit, dp.id).is_none() && command_value.try_get_untracked().is_some() {
-                let value = answer.reading.number().filter(|v| catalogue::validate(dp, &serde_json::json!(v)).is_ok());
-                writes.try_update(|state| state.baseline(unit, dp.id, value));
-                let _ = command_value.try_set(value);
-            }
+        let updates = crate::live::updates();
+        let observed = ui_kit::live::watch(move || { let _ = updates.get(); }, move |initial| async move {
+            if !initial && let Some(reading) = crate::live::reading(unit, dp.id) { return Ok(reading); }
+            crate::state::read_datapoint(unit, dp.id, initial).await.map(|answer| answer.reading)
+        });
+        Effect::new(move |_| {
+            let value = match observed.get() {
+                Some(Ok(reading)) if untrack(command_fresh) => {
+                    reading.number().filter(|v| catalogue::validate(dp, &serde_json::json!(v)).is_ok())
+                }
+                Some(Err(failure)) if crate::format::is_refused(&failure) => None,
+                _ => return,
+            };
+            writes.maybe_update(|state| {
+                let previous = state.confirmed.len();
+                state.baseline(unit, dp.id, value);
+                state.confirmed.len() != previous
+            });
+            if command_value.get_untracked() != value { command_value.set(value); }
         });
     }
     let target_value = move || target.get().parse::<f64>().ok().filter(|value| (minimum..=maximum).contains(value));
@@ -534,7 +549,7 @@ fn HotWaterSimulation(
                     let reported = command_value.get();
                     writes.with(|state| state.value(unit, dp.id, reported)).is_some_and(|old| next != old)
                         && catalogue::validate(dp, &serde_json::json!(next)).is_ok()
-                }) && !sending() && crate::state::offline_target().is_none() && crate::state::read_failure(unit, dp.id).is_none()
+                }) && !sending() && crate::state::offline_target().is_none() && command_fresh()
                     && crate::widgets::needed_level(unit, dp).is_some_and(|level| ui_kit::view::level() >= level);
                 let send = move |_| {
                     if !writable() { return; }

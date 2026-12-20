@@ -31,10 +31,12 @@ test('F2 F27 a reopened tab shows cached readings after session validation while
   await fake('values', 'POST', { unit: 'controller', id: 1115, value: 7.5 })
   await loggedIn(page, 'live')
   await page.goto(address)
+  await expect(page.locator('header.top button.status')).toHaveAttribute('data-state', 'ok', { timeout: 60_000 })
   await expect(page.locator('tr[data-datapoint="1115"] .reading')).toHaveText('7.5 °C', { timeout: 60_000 })
   await page.close()
   const reopened = await context.newPage()
   const reading = reopened.locator('tr[data-datapoint="1115"] .reading')
+  const status = reopened.locator('header.top button.status')
 
   let validate!: () => void
   let releaseAuth!: () => void
@@ -42,6 +44,11 @@ test('F2 F27 a reopened tab shows cached readings after session validation while
   const validation = new Promise<void>(resolve => { validate = resolve })
   const auth = new Promise<void>(resolve => { releaseAuth = resolve })
   const snapshot = new Promise<void>(resolve => { refresh = resolve })
+  let forward = false
+  await reopened.routeWebSocket('**/api/live', browser => {
+    const server = browser.connectToServer()
+    server.onMessage(message => { if (forward) browser.send(message) })
+  })
   await reopened.route('**/api/auth', async route => {
     await auth
     await route.continue()
@@ -50,7 +57,7 @@ test('F2 F27 a reopened tab shows cached readings after session validation while
     await validation
     await route.continue()
   })
-  await reopened.route(url => ['/api/units', '/api/view', '/api/units/controller/datapoints/1115'].includes(url.pathname), async route => {
+  await reopened.route(url => ['/api/units', '/api/view'].includes(url.pathname) || /^\/api\/units\/.+\/datapoints\/\d+$/.test(url.pathname), async route => {
     await snapshot
     await route.continue()
   })
@@ -62,13 +69,16 @@ test('F2 F27 a reopened tab shows cached readings after session validation while
     await expect(reopened.locator('header.top')).toBeVisible()
     await expect(reopened.locator('#startup')).toBeHidden()
     await expect(reading).toHaveText('7.5 °C')
+    await expect(status).toHaveAttribute('data-state', 'loading')
     await fake('values', 'POST', { unit: 'controller', id: 1115, value: 8.75 })
   } finally {
     validate()
     releaseAuth()
+    forward = true
     refresh()
   }
   await expect(reading).toHaveText('8.8 °C', { timeout: 60_000 })
+  await expect(status).toHaveAttribute('data-state', 'ok', { timeout: 60_000 })
 })
 
 test('F2 a failed frontend download offers a persistent retry on the same address', async ({ page }) => {

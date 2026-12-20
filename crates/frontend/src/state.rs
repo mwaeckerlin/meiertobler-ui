@@ -209,7 +209,7 @@ async fn receive(request: Result<gloo_net::http::Request, gloo_net::Error>, star
         let headers = response.headers();
         let source = headers.get("x-smartguard-source");
         let cache = source.as_deref() == Some("cache");
-        let observed = headers.get("x-smartguard-observed-at").and_then(|at| at.parse::<f64>().ok()).filter(|at| at.is_finite() && *at > 0.0);
+        let observed = headers.get("x-smartguard-observed-at").as_deref().and_then(parse_observed_at);
         if cache && observed.is_none() {
             return Err(invalid_body("cached reading without observation time".into()));
         }
@@ -706,7 +706,8 @@ pub(crate) async fn read_datapoint(unit: Unit, id: u32, renew: bool) -> Result<D
         Ok((answer, at, failure)) => {
             remember(unit, id, answer.clone(), *at, failure.is_none());
             FAILED.with(|f| {
-                if let Some(failure) = failure.as_ref().filter(|failure| !awaiting_device_snapshot(failure)) {
+                if let Some(failure) = failure {
+                    if awaiting_device_snapshot(failure) { return; }
                     let now = js_sys::Date::now() / 1000.0;
                     f.update(|f| { f.insert(key.clone(), (failure.clone(), now)); });
                 } else if f.with_untracked(|f| f.contains_key(&key)) {
@@ -751,6 +752,7 @@ pub(crate) async fn read_datapoint(unit: Unit, id: u32, renew: bool) -> Result<D
 pub struct WriteAnswer {
     pub written: Value,
     pub reading: Option<Reading>,
+    pub observed_at: Option<String>,
     pub readback_error: Option<ErrorBody>,
     pub confirmed: bool,
     #[serde(default)]
@@ -829,15 +831,20 @@ pub async fn write(unit: Unit, id: u32, value: Value) -> Result<WriteAnswer, Fai
     if !is_current(started) {
         return result;
     }
-    if let Ok(answer) = &result {
-        if let Some(reading) = &answer.reading {
-            let at = js_sys::Date::now() / 1000.0;
+    if let Ok(answer) = &result
+        && let (Some(reading), Some(at)) = (&answer.reading, answer.observed_at.as_deref().and_then(parse_observed_at))
+    {
+        let path = format!("{}/datapoints/{id}", unit_path(unit));
+        if read_cache::last_at(&path).is_none_or(|previous| previous <= at) {
             let known = DatapointAnswer { reading: reading.clone(), raw: Value::Null };
-            let path = format!("{}/datapoints/{id}", unit_path(unit));
             read_cache::served(&path, None);
             read_cache::store(&path, read_cache::Entry { body: serde_json::json!({"reading": reading, "raw": null}).to_string(), observed_at: at });
             remember(unit, id, known, at, true);
         }
     }
     result
+}
+
+fn parse_observed_at(value: &str) -> Option<f64> {
+    value.parse::<f64>().ok().filter(|at| at.is_finite() && *at > 0.0)
 }

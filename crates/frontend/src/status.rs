@@ -1,6 +1,6 @@
 //! The status of the installation for the header of every page: the faults the SmartGuard reports,
-//! the way to the SmartGuard, the recording, and the commands of the electricity grid. The values
-//! come from the reads of the open page; what no page read within the interval is read here.
+//! the way to the SmartGuard, the recording, and the commands of the electricity grid. The status
+//! follows server observations and requests its cached values when an input needs a refresh.
 
 use crate::format::{age_text, date_time, datapoint_label, failure_text, is_refused, now_seconds, number, option_label, time_of_day, unit_name};
 use crate::operating::RecorderLogin;
@@ -197,9 +197,10 @@ pub fn start() {
                     if Catalogue::embedded().find(s.unit, s.id).is_none() {
                         continue;
                     }
-                    let recent = last_known(s.unit, s.id).is_some_and(|(_, at)| now_seconds() - at < fresh);
-                    let streamed = crate::live::is_fresh(fresh) && crate::live::supplies(s.unit, s.id);
-                    if !recent && !streamed && live() {
+                    let recent = last_known(s.unit, s.id).is_some_and(|(_, at)| {
+                        now_seconds() - at < fresh && crate::state::cached_at(s.unit, s.id).is_none()
+                    });
+                    if !recent && live() {
                         let _ = refresh_reading(s.unit, s.id).await;
                     }
                 }
@@ -241,6 +242,7 @@ pub fn start() {
 
 /// The current reading of a datapoint: the reads of the session, followed by every new answer.
 fn reading(unit: Unit, id: u32) -> Option<Reading> {
+    let _ = crate::live::round();
     connection();
     last_known(unit, id).map(|(a, _)| a.reading)
 }
@@ -333,9 +335,8 @@ fn faults(discovery: &Discovery) -> (Vec<String>, bool, Option<Failure>) {
             failure.get_or_insert(f);
             return;
         }
-        // a reading older than three rounds no longer says that a fault input is quiet
-        let fresh = last_known(unit, id).filter(|(_, at)| now_seconds() - at <= 3.0 * interval());
-        match fresh {
+        let confirmed = last_known(unit, id).filter(|_| crate::state::cached_at(unit, id).is_none());
+        match confirmed {
             Some((answer, _)) => match answer.reading.number() {
                 Some(0.0) => {}
                 Some(n) if id == graphs::ALARM => active.push(format!("{name}: {}", tf("alarm.number", &[("number", number(n, 0))]))),
@@ -476,15 +477,16 @@ impl Connection {
     fn now() -> Connection {
         let c = connection();
         let now = now_seconds();
-        match (c.last_answer, &c.failure) {
-            (_, Some((failure, at))) if c.last_answer.is_none_or(|last| *at > last) => Connection {
+        let last_answer = c.last_answer.into_iter().chain(crate::live::round().map(|at| at as f64)).reduce(f64::max);
+        match (last_answer, &c.failure) {
+            (_, Some((failure, at))) if last_answer.is_none_or(|last| *at > last) => Connection {
                 state: "error",
                 text: tf(
                     "status.connection_failed",
                     &[
                         ("reason", failure_text(failure)),
                         ("time", date_time(*at)),
-                        ("last", c.last_answer.map(|last| date_time(last)).unwrap_or_else(|| t("system.recorder_never"))),
+                        ("last", last_answer.map(date_time).unwrap_or_else(|| t("system.recorder_never"))),
                     ],
                 ),
             },

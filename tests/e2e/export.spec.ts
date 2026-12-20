@@ -2,7 +2,7 @@ import { test, expect, request, type Page } from '@playwright/test'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { base, browserViewKey, chooseLanguage, chooseLevel, csrf, fake, loggedIn, openPage, reset, useHttpReadings, writeValue } from './stack'
+import { base, browserViewKey, chooseLanguage, chooseLevel, csrf, fake, loggedIn, observedDatapoint, openPage, posts, reset, useHttpReadings, writeValue } from './stack'
 import { CONFIG_TABLES, LOG_TABLES, SERIES_TABLES, csvRecords, tableRows, unzip } from './archive'
 // @ts-expect-error the stack module is plain JavaScript
 import { compose, stackState, waitFor } from '../stack.mjs'
@@ -354,8 +354,15 @@ for (const variant of ['mariadb', 'postgres'] as const) {
     await reset()
     await loggedIn(page, variant)
     await fake('values', 'POST', { unit: '1007/1', id: 1114, value: 73 })
-    // a device write gives the log a row; the recorder of the variant stores readings every 3 seconds
-    await writeValue(page, '/unit/1/1', 5201, '21', '21.0 °C', base(variant))
+    // The simulator reset does not clear earlier observations of either server or browser.
+    await expect.poll(() => observedDatapoint(page, variant, '1/1', 5201), { timeout: 60_000 })
+      .toMatchObject({ status: 200, body: { raw: 17.5 } })
+    const unit = '/unit/1/1'
+    await page.goto(`${base(variant)}${unit}`)
+    await expect(page.locator('tr[data-datapoint="5201"] .reading[data-state="ok"]')).toHaveText('17.5 °C', { timeout: 60_000 })
+    await writeValue(page, unit, 5201, '21', '21.0 °C', base(variant))
+    const writes = (await posts()).filter((request) => request.path.endsWith('/1/1/datapoints/5201'))
+    expect(writes.map((request) => JSON.parse(request.body ?? 'null')), 'the write that supplies the audit row').toEqual([{ value: 21 }])
     await expect.poll(async () => Number(await sql(variant, 'SELECT COUNT(*) FROM history_raw')), { timeout: 90_000 }).toBeGreaterThan(40)
     await expect.poll(async () => Number(await sql(variant, "SELECT COUNT(*) FROM history_raw WHERE series = '1007/1/1114' AND v = 73")), { timeout: 90_000 }).toBeGreaterThan(0)
     await openPage(page, 'System')

@@ -442,13 +442,32 @@ test('F3 numbers stand right-aligned with their unit in a column of its own', as
 })
 
 test('F3 a negative value reads with the minus sign of the language in the table, the range and the input, and the input takes both minus signs and both decimal marks', async ({ page }) => {
-  await fake('panel', 'POST', { unit: '1/1', id: 5203, value: -2 })
   await openUnit(page, '/unit/1/1')
   const minus = await page.evaluate(() => (-1).toLocaleString('de-CH')[0])
   const row = page.locator('tr[data-datapoint="5203"]')
-  await expect(row.locator('.reading')).toHaveText(`${minus}2.0 K`)
   await openEditor(row)
-  await expect(amountField(row)).toHaveValue(`${minus}2.0`)
+  const input = amountField(row)
+  await expect(input).toHaveValue('0.0')
+  // The simulator's update reaches the row over WebSocket while the individual browser GET waits.
+  const reading = (url: URL) => url.pathname === '/api/units/1/1/datapoints/5203'
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route(reading, async route => {
+    if (route.request().method() === 'GET') await held
+    await route.continue()
+  })
+  try {
+    await fake('panel', 'POST', { unit: '1/1', id: 5203, value: -2 })
+    await expect(row.locator('.reading')).toHaveText(`${minus}2.0 K`, { timeout: 60_000 })
+    await expect(input).toHaveValue(`${minus}2.0`)
+    await input.fill('−3.5')
+    await fake('panel', 'POST', { unit: '1/1', id: 5203, value: -1 })
+    await expect(row.locator('.reading')).toHaveText(`${minus}1.0 K`, { timeout: 60_000 })
+    await expect(input).toHaveValue('−3.5')
+  } finally {
+    release()
+    await page.unroute(reading)
+  }
   await expect(row.locator('.range')).toHaveText(`${minus}5.0 K … 5.0 K`)
   const write = async (typed: string, sent: number): Promise<void> => {
     const count = (await posts()).length

@@ -420,7 +420,7 @@ Projected bars use the consumer's colour with a light fill and a dashed outline.
 
 The server's device cache keeps the outcome of the latest datapoint read by device login, component and ID. The authenticated `GET /api/problems` reports the most recent failures for that session's device login with their code, parameters and time. A successful observation clears its last error. Login refusals end the session. A restart clears the cache. The Errors page fetches the list and translates each cause.
 
-The frontend's `KNOWN` cache separately keeps each successful datapoint answer with its read time. Actual write read-backs also update it, including a value that differs from the request; an unconfirmed requested value does not. A later read failure can show that previous measurement with its cause, read time and an age updated every 30s.
+The frontend's `KNOWN` cache separately keeps each successful datapoint answer with its read time. A write read-back updates it with the timestamp of the server observation, including when the device reports a different value. The next read can compare the two observations using the same clock. A later read failure can show the previous measurement with its cause, read time and an age updated every 30s.
 
 ### 8.7 Monitoring
 

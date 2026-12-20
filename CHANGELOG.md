@@ -1,3 +1,10 @@
+- 2026-12-20 **1.0.59**
+    - Translate the response sent while the server collects its first SmartGuard readings.
+    - Update the fault status and hot-water controls as new readings arrive.
+    - Keep the server observation time when a write is read back.
+    - Use shared session startup and dashboard period navigation from lib-rust.
+    - Update a displayed reading and its unchanged editor from the same live observation.
+
 - 2026-12-20 **1.0.58**
     - Open signed-in pages with the last data available in the browser and apply the server's observations as they arrive.
     - Refresh SmartGuard readings and configuration in the server, including installations without a history database.

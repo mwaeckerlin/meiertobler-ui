@@ -381,9 +381,7 @@ async fn unit_state(state: &AppState, credentials: &Credentials, serial: u64, un
 pub async fn discover(state: &AppState, credentials: &Credentials, serial: u64) -> Result<Discovery, DeviceError> {
     let generation = state.device.discovery_generation();
     let discovery = discover_with(state, credentials, serial, DiscoveryUse::Recorder).await?;
-    state.device.remember_discovery(credentials, serial, generation, Observed {
-        value: json!(&discovery), at: unix_now(), failure: None,
-    });
+    state.device.remember_discovery(credentials, serial, generation, Observed::new(json!(&discovery)));
     Ok(discovery)
 }
 
@@ -635,7 +633,7 @@ type DeviceReply<T> = (HeaderMap, Json<T>);
 fn device_reply<T>(observation: &Observed, body: T) -> DeviceReply<T> {
     let mut headers = HeaderMap::new();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert("x-smartguard-observed-at", HeaderValue::from(observation.at));
+    headers.insert("x-smartguard-observed-at", HeaderValue::from_str(&observation.at.to_string()).expect("numeric observation time"));
     headers.insert("x-smartguard-source", HeaderValue::from_static(if observation.failure.is_some() { "cache" } else { "live" }));
     if let Some(error) = &observation.failure {
         if let Some(code) = error.transport_code() {
@@ -745,7 +743,7 @@ async fn inactive_datapoints(State(state): State<Shared>, headers: HeaderMap, Qu
             let zero_means_inactive = (key.unit == Unit::Controller && matches!(key.id, 2053 | 2703))
                 || (key.unit.kind() == catalogue::UnitKind::Circuit && key.id == 5804);
             if reading.unconnected_sensor() || (zero_means_inactive && reading.number() == Some(0.0)) {
-                inactive.insert(key.key(), observed.at);
+                inactive.insert(key.key(), observed.at as i64);
             }
         }
     }
@@ -778,6 +776,7 @@ struct WriteAnswer {
     id: u32,
     written: Value,
     reading: Option<Reading>,
+    observed_at: Option<String>,
     readback_error: Option<ErrorBody>,
     confirmed: bool,
     /// The database failed to record either the preceding observation or the write.
@@ -836,9 +835,9 @@ async fn write_datapoint(state: Shared, headers: HeaderMap, unit: Unit, id: u32,
         }
     })?;
     tracing::info!(unit = %unit.key(), id, %value, "datapoint written");
-    let (reading, readback_error) = match state.device.get_value(&active.credentials, &path).await {
-        Ok(raw) => (Some(interpret(dp, &raw)), None),
-        Err(e) => (None, Some(ErrorBody::from(in_session(&state, &active, e)))),
+    let (reading, observed_at, readback_error) = match state.device.get_observed_value(&active.credentials, &path).await {
+        Ok((raw, at)) => (Some(interpret(dp, &raw)), Some(at.to_string()), None),
+        Err(e) => (None, None, Some(ErrorBody::from(in_session(&state, &active, e)))),
     };
     let confirmed = reading.as_ref().is_some_and(|r| same_value(&value, r));
     if let Some(store) = &state.store {
@@ -859,6 +858,7 @@ async fn write_datapoint(state: Shared, headers: HeaderMap, unit: Unit, id: u32,
         id,
         written: value,
         reading,
+        observed_at,
         readback_error,
         confirmed,
         change_log_failed,

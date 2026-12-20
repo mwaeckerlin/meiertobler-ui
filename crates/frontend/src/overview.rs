@@ -205,8 +205,7 @@ fn recorded_extrema(answer: &HistoryAnswer, from: f64, to: f64) -> Bounds {
     }
     bounds
 }
-use crate::period::Span;
-use ui_kit::period::history_interval;
+use ui_kit::period::{HistoryBounds, HistoryPeriod, history_period_control};
 
 fn key(unit: Unit, id: u32) -> String {
     Series::new(unit, id).key()
@@ -932,19 +931,6 @@ mod power_tests {
         for key in ["controller/1106", "1/1/5201", "1/1/5224", "1/1/5252", "1/1/5804", "1007/1/1131", "1007/1/1154"] {
             assert!(!measurement_extrema(Series::parse(key).unwrap()), "{key}");
         }
-    }
-
-    #[test]
-    fn selected_calendar_dates_include_the_whole_zurich_day_and_exclude_the_next_midnight() {
-        for (date, duration) in [("2026-03-29", 23 * 3600), ("2026-10-25", 25 * 3600)] {
-            let day = zurich::parse_date(date).unwrap();
-            let start = zurich::midnight(day);
-            let end = start + duration;
-            assert_eq!(history_interval(Span::Range, (day, day), None, end + 900), (start, end));
-            assert_eq!(history_interval(Span::Day, (0, 0), Some(end - 1), end + 900), (start, end));
-            assert_eq!(history_interval(Span::Week, (0, 0), Some(end - 1), end + 900), (zurich::midnight(day - 6), end));
-        }
-        assert_eq!(history_interval(Span::Day, (0, 0), None, 1_000_000), (1_000_001 - zurich::DAY, 1_000_001));
     }
 
     #[test]
@@ -1882,14 +1868,8 @@ pub fn Overview() -> impl IntoView {
     let report_readings = Memo::new(move |_| cost.with(|r| r.as_ref().and_then(|v| v.as_ref().ok())
         .map(|v| v.readings.clone()).unwrap_or_default()));
     let report_keys = Memo::new(move |_| report_readings.with(|r| [false, true].map(|money| r.keys(money))));
-    let range = RwSignal::new(zurich::DAY as f64);
-    let selected_span = RwSignal::new(Span::Day);
-    // The upper bound is frozen while browsing past intervals. Keep the initial
-    // live boundary so stepping forward returns to live mode even minutes later.
-    let past = RwSignal::new(None::<(i64, i64)>);
     let current_day = RwSignal::new(zurich::local_day(now_seconds() as i64));
-    let today = current_day.get_untracked();
-    let custom = RwSignal::new((today - 6, today));
+    let period = RwSignal::new(HistoryPeriod::new(current_day.get_untracked(), HistoryBounds::UnboundedCustomRange));
     let adding = RwSignal::new(false);
     // Previously saved links to the editor now open the card picker.
     let hash = leptos_router::hooks::use_location().hash;
@@ -1947,11 +1927,10 @@ pub fn Overview() -> impl IntoView {
     let cost_busy = RwSignal::new(false);
     let extrema_request = StoredValue::new(0u64);
     let displayed_window = StoredValue::new(None::<(f64, f64)>);
-    let selected_interval = move || history_interval(selected_span.get_untracked(), custom.get_untracked(),
-        past.get_untracked().map(|(end, _)| end), now_seconds() as i64);
+    let selected_interval = move || period.get_untracked().interval(now_seconds() as i64);
     let fetch_history = move |series: Vec<String>, (start, end): (i64, i64)| {
         let span = (end - start) as f64;
-        let rolling = past.get_untracked().is_none();
+        let rolling = period.get_untracked().is_rolling();
         let today = zurich::local_day(now_seconds() as i64);
         if current_day.get_untracked() != today { current_day.set(today); }
         let Some(id) = generation.try_get_untracked().map(|g| g + 1) else { return };
@@ -1990,7 +1969,7 @@ pub fn Overview() -> impl IntoView {
         cost_busy.set(true);
         let step = if end - start <= 25 * 3600 { "hour" } else { "day" };
         let path = format!("/api/energy/report?since={start}&until={end}&step={step}");
-        let key = if past.get_untracked().is_none() {
+        let key = if period.get_untracked().is_rolling() {
             format!("/api/energy/report?duration={}&step={step}", end - start)
         } else { path.clone() };
         if cost.with_untracked(Option::is_none)
@@ -2124,8 +2103,8 @@ pub fn Overview() -> impl IntoView {
         ui_kit::charts::forget_pointers();
     });
 
-    let choose = move |span: f64, window: Option<(i64, i64)>| {
-        if span != range.get_untracked() || window != past.get_untracked() {
+    let choose = move |previous: HistoryPeriod, next: HistoryPeriod| {
+        if previous != next {
             extrema_request.update_value(|id| *id = id.wrapping_add(1));
             daily.set(Bounds::new());
             pending_report.set_value(None);
@@ -2134,20 +2113,12 @@ pub fn Overview() -> impl IntoView {
             displayed_window.set_value(None);
             history.set(None);
         }
-        range.set(span);
-        past.set(window);
         let interval = selected_interval();
         if matches!(recorder.get_untracked(), Some(Ok(info)) if info.active) && let Some(Ok(discovery)) = units() {
             let keys = recorded_series(Catalogue::embedded(), &discovery.enabled()).iter().map(Series::key).collect();
             fetch_history(keys, interval);
         }
         fetch_costs(interval);
-    };
-
-    let choose_custom = move |from: i64, to: i64| {
-        custom.set((from, to));
-        let end = zurich::midnight(to + 1);
-        choose((end - zurich::midnight(from)) as f64, Some((end, now_seconds() as i64)));
     };
 
     // the points of the charts and where they come from
@@ -2182,7 +2153,7 @@ pub fn Overview() -> impl IntoView {
                 })
                 .collect();
             let source = if answer.resolution == "raw" { String::new() } else { t("overview.source_aggregate") };
-            let (span, end) = displayed_window.get_value().unwrap_or((range.get(), now));
+            let (span, end) = displayed_window.get_value().unwrap_or((period.get().duration() as f64, now));
             report_readings.with(|r| {
                 let keys: BTreeSet<_> = r.intervals.iter().flat_map(|(_, row)| row.keys()).collect();
                 for key in keys {
@@ -2199,7 +2170,7 @@ pub fn Overview() -> impl IntoView {
                 report: report.get(), report_keys: report_keys.get() };
             Some((Some(latest.with_untracked(|values| data.with_derived(values))), source))
         } else {
-            let from = opened.max(now - range.get());
+            let from = opened.max(now - period.get().duration() as f64);
             let (mut points, mut gaps) = live.get();
             for readings in points.values_mut() { readings.retain(|p| p.0 >= from); }
             for breaks in gaps.values_mut() { breaks.retain(|at| *at >= from); }
@@ -2373,10 +2344,7 @@ pub fn Overview() -> impl IntoView {
     });
     Effect::new(move |_| {
         let keys = daily_keys.get();
-        range.track();
-        past.track();
-        selected_span.track();
-        custom.track();
+        period.track();
         let Some(Ok(info)) = recorder.get() else { return };
         let id = extrema_request.get_value().wrapping_add(1);
         extrema_request.set_value(id);
@@ -2468,55 +2436,9 @@ pub fn Overview() -> impl IntoView {
             on_pointer_down=pointer_down on_key_down=Callback::new(move |event| chart_interaction.key_down(event))>
             <BoardHeading title=Signal::derive(|| t("overview.title")) adding
                 add_disabled=Signal::derive(move || !matches!(units(), Some(Ok(_)))) anchor=toolbar
-                period=ViewFn::from(move || (move || active().then(|| crate::period::period_control(
-                    selected_span,
-                    move |span| {
-                        let previous = selected_span.get_untracked();
-                        selected_span.set(span);
-                        if let Some(days) = span.days() {
-                            let window = if previous == Span::Range {
-                                let last = custom.get_untracked().1;
-                                (last < current_day.get_untracked()).then(|| (zurich::midnight(last + 1) - 1, now_seconds() as i64))
-                            } else { past.get_untracked() };
-                            choose((days * zurich::DAY) as f64, window);
-                        } else {
-                            let (from, to) = custom.get_untracked();
-                            choose_custom(from, to);
-                        }
-                    },
-                    move || if selected_span.get() == Span::Range { custom.get().1 } else {
-                        past.get().map_or_else(|| current_day.get(), |(end, _)| zurich::local_day(end))
-                    },
-                    move |direction| {
-                        if selected_span.get_untracked() == Span::Range {
-                            let (from, to) = custom.get_untracked();
-                            let offset = direction * (to - from + 1);
-                            return choose_custom(from + offset, to + offset);
-                        }
-                        let span = range.get_untracked();
-                        let now = now_seconds() as i64;
-                        let (end, live) = past.get_untracked().unwrap_or((now, now));
-                        let next = ui_kit::period::shift_preset_end(end, direction, span as i64 / zurich::DAY);
-                        choose(span, (next < live).then_some((next, live)));
-                    },
-                    move || if selected_span.get_untracked() == Span::Range {
-                        let (from, to) = custom.get_untracked();
-                        let today = current_day.get_untracked();
-                        choose_custom(today - (to - from), today);
-                    } else { choose(range.get_untracked(), None) },
-                    move |day| {
-                        let today = current_day.get_untracked();
-                        let day = day.min(today);
-                        if selected_span.get_untracked() == Span::Range {
-                            let (from, to) = custom.get_untracked();
-                            return choose_custom(day - (to - from), day);
-                        }
-                        let end = zurich::midnight(day + 1) - 1;
-                        choose(range.get_untracked(), (day != today).then(|| (end, now_seconds() as i64)));
-                    },
-                    move || selected_span.get() != Span::Range && past.get().is_none(),
-                    custom, choose_custom,
-                ))).into_any())
+                 period=ViewFn::from(move || (move || active().then(|| history_period_control(
+                     period, current_day.into(), || now_seconds() as i64, choose,
+                 ))).into_any())
                 source=ViewFn::from(move || (move || source().map(|label| view! {
                     <ui_kit::pages::OverviewSource active=active()>{label}</ui_kit::pages::OverviewSource>
                 })).into_any())

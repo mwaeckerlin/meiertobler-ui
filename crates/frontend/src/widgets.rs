@@ -132,7 +132,8 @@ fn same_value(a: &Value, b: &Value) -> bool {
 pub fn Editor(
     unit: Unit,
     dp: &'static Datapoint,
-    current: RwSignal<Option<Result<DatapointAnswer, Failure>>>,
+    reading: Signal<Option<Reading>>,
+    on_readback: Callback<()>,
     written: RwSignal<u32>,
     #[prop(optional)] engaged: Option<RwSignal<bool>>,
 ) -> impl IntoView {
@@ -152,23 +153,15 @@ pub fn Editor(
     Effect::new(move |_| {
         // the text of the input follows the language until the user types
         crate::state::lang();
-        if dirty.get_untracked() {
-            return;
-        }
-        if let Some(Ok(answer)) = current.get() {
-            if let Reading::Value { value, .. } = &answer.reading {
-                draft.set(draft_text(dp, value));
-                checked.set(value.as_bool().unwrap_or(false));
-            }
+        if !dirty.get() && let Some(Reading::Value { value, .. }) = reading.get() {
+            draft.set(draft_text(dp, &value));
+            checked.set(value.as_bool().unwrap_or(false));
         }
     });
 
     // unknown while the device has not answered: Save stays usable, the write reads back
-    let unchanged = Signal::derive(move || match current.get() {
-        Some(Ok(answer)) => match &answer.reading {
-            Reading::Value { value, .. } => same_value(&draft_value(dp, &draft.get(), checked.get()), value),
-            _ => false,
-        },
+    let unchanged = Signal::derive(move || match reading.get() {
+        Some(Reading::Value { value, .. }) => same_value(&draft_value(dp, &draft.get(), checked.get()), &value),
         _ => false,
     });
 
@@ -181,12 +174,14 @@ pub fn Editor(
         if offline_target().is_some() || cached_at(unit, dp.id).is_some() { return }
         let Some(value) = flow.begin() else { return };
         spawn_local(async move {
-            let result = write(unit, dp.id, value).await;
+            let result = write(unit, dp.id, value.clone()).await;
             if let Ok(answer) = &result {
-                if let Some(reading) = &answer.reading {
-                    let _ = current.try_set(Some(Ok(DatapointAnswer { reading: reading.clone(), raw: Value::Null })));
+                if answer.reading.is_some() {
+                    let _ = on_readback.try_run(());
+                    let still_submitted = draft.try_get_untracked().zip(checked.try_get_untracked())
+                        .is_some_and(|(draft, checked)| same_value(&draft_value(dp, &draft, checked), &value));
+                    if still_submitted { let _ = dirty.try_set(false); }
                 }
-                let _ = dirty.try_set(false);
                 // the last change that «Verlauf» names is read again
                 let _ = written.try_update(|n| *n += 1);
             }
@@ -206,8 +201,8 @@ pub fn Editor(
         _ => view! { <NumberField id=control_id.clone() label=label draft=draft unit=crate::format::unit_label(dp.unit.as_deref()) on_edit=edited /> }.into_any(),
     };
 
-    let from_text = move || match current.get() {
-        Some(Ok(answer)) => reading_text(dp, &answer.reading).0,
+    let from_text = move || match reading.get() {
+        Some(reading) => reading_text(dp, &reading).0,
         _ => t("value.unknown"),
     };
 
@@ -524,20 +519,31 @@ pub fn DatapointRow(
         requested
     });
     let expert = move || level() == Level::Expert;
-    let live_reading = Memo::new(move |_| {
-        if offline_target().is_some() { return None; }
+    let observation = Memo::new(move |_| {
+        let direct = current.get().map(|answer| answer.map(|answer| answer.reading));
+        if offline_target().is_some() { return (direct, false); }
         let failed_at = read_failed_at.get();
         let round = crate::live::round();
         if failed_at.is_none_or(|failed_at| round.is_some_and(|at| at as f64 > failed_at))
             && let Some(reading) = crate::live::reading(unit, dp.id)
         {
-            return Some(reading);
+            return (Some(Ok(reading)), true);
         }
-        let failed_at = failed_at?;
-        last_known(unit, dp.id).filter(|(_, at)| *at > failed_at).map(|(answer, _)| answer.reading)
+        if let Some(failed_at) = failed_at
+            && let Some((answer, _)) = last_known(unit, dp.id).filter(|(_, at)| *at > failed_at)
+        {
+            return (Some(Ok(answer.reading)), true);
+        }
+        (direct, false)
+    });
+    let reading = Signal::derive(move || observation.with(|(answer, _)| {
+        answer.as_ref().and_then(|answer| answer.as_ref().ok()).cloned()
+    }));
+    let on_readback = Callback::new(move |()| {
+        if let Some((answer, _)) = last_known(unit, dp.id) { let _ = current.try_set(Some(Ok(answer))); }
     });
     let value = move || {
-        let direct = current.get();
+        let (answer, live) = observation.get();
         if offline_target().is_some() {
             let _ = crate::live::round();
             return match crate::state::last_valid(unit, dp.id) {
@@ -545,28 +551,26 @@ pub fn DatapointRow(
                 None => view! { <UnavailableReading text=t("value.no_reading") /> }.into_any(),
             };
         }
-        if let Some(reading) = live_reading.get() { return device_reading(unit, dp, &reading); }
-        match direct {
+        match answer {
             None => view! { <LoadingReading text=t("value.loading") /> }.into_any(),
             Some(Err(ref failure)) if crate::state::awaiting_device_snapshot(failure) => view! { <LoadingReading text=t("value.loading") /> }.into_any(),
-        Some(Ok(answer)) => {
-            if cached_at(unit, dp.id).is_some() && let Some((last, at)) = crate::state::last_valid(unit, dp.id) {
-                let problem = read_failure(unit, dp.id).map(|(failure, _)| ReadingProblem::failure(&failure));
-                return stale_reading(dp, last, at, problem);
+            Some(Ok(reading)) => {
+                if !live && cached_at(unit, dp.id).is_some() && let Some((last, at)) = crate::state::last_valid(unit, dp.id) {
+                    let problem = read_failure(unit, dp.id).map(|(failure, _)| ReadingProblem::failure(&failure));
+                    return stale_reading(dp, last, at, problem);
+                }
+                device_reading(unit, dp, &reading)
             }
-            device_reading(unit, dp, &answer.reading)
-        }
-        // a read that fails while an earlier one of this datapoint succeeded keeps that value, with its age
-        Some(Err(failure)) => match crate::state::last_valid(unit, dp.id) {
-            Some((answer, at)) => stale_reading(dp, answer, at, Some(ReadingProblem::failure(&failure))),
-            None => ReadingProblem::failure(&failure).render(),
-        },
+            Some(Err(failure)) => match crate::state::last_valid(unit, dp.id) {
+                Some((answer, at)) => stale_reading(dp, answer, at, Some(ReadingProblem::failure(&failure))),
+                None => ReadingProblem::failure(&failure).render(),
+            },
         }
     };
     let needed = Memo::new(move |_| unit_setting_level(unit, dp));
     let offered = Memo::new(move |_| {
-        let answer = current.get();
-        live_reading.with(Option::is_some) || (!unsupported(unit, dp.id)
+        let (answer, live) = observation.get();
+        live || (!unsupported(unit, dp.id)
             && !matches!(answer, Some(Err(failure)) if failure.code() == "device_not_available"))
     });
     // whether the current level changes the datapoint; the editor stands while the user keeps it open
@@ -576,11 +580,10 @@ pub fn DatapointRow(
     let anchor = format!("#dp-{}", dp.id);
     let supported = Memo::new(move |_| {
         crate::live::round();
-        let direct = current.get();
-        let live = live_reading.get();
-        let reading = live.as_ref().or_else(|| direct.as_ref().and_then(|answer| answer.as_ref().ok()).map(|answer| &answer.reading));
+        let (answer, _) = observation.get();
+        let reading = answer.as_ref().and_then(|answer| answer.as_ref().ok());
         if crate::status::uninstalled_datapoint(unit, dp.id, reading) { return false; }
-        if live.is_none() && let Some(Err(failure)) = &direct { return failure.code() != "device_not_available"; }
+        if let Some(Err(failure)) = &answer { return failure.code() != "device_not_available"; }
         expert() || hash.get() == anchor || !crate::status::inactive_datapoint(unit, dp.id)
     });
     let change_level = Signal::derive(move || needed.get().filter(|_| offered.get()));
@@ -608,7 +611,7 @@ pub fn DatapointRow(
                         value=ViewFn::from(move || view! { {value} })
                         history=ViewFn::from(move || view! { <crate::changes::LastChange unit=unit datapoint=dp.id latest=latest /> })
                         edit_value=Callback::new(move |engaged| view! {
-                            <Editor unit=unit dp=dp current=current written=written engaged=engaged />
+                            <Editor unit=unit dp=dp reading=reading on_readback=on_readback written=written engaged=engaged />
                         }.into_any())
                     />
                 </ui_kit::system::DatapointRow>

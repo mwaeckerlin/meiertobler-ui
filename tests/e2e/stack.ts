@@ -188,6 +188,14 @@ export async function useHttpReadings (target: Page | BrowserContext): Promise<v
   await target.routeWebSocket('**/api/live', socket => socket.close())
 }
 
+/** Opens the same session with empty browser storage. */
+export async function uncachedSession (page: Page): Promise<BrowserContext> {
+  return page.context().browser()!.newContext({
+    locale: 'de-CH', viewport: page.viewportSize(),
+    storageState: { cookies: await page.context().cookies(), origins: [] }
+  })
+}
+
 /** The tab or menu entry of a page; a narrow window opens its menu first. */
 export async function openMenu (page: Page): Promise<void> {
   const button = page.locator('header.top .menu-button')
@@ -372,19 +380,22 @@ export async function settled (page: Page): Promise<void> {
 
 /**
  * Writes a value through the editor of a datapoint and waits for the confirmed read-back. Where the
- * device holds the value already, Save offers no write, and the shown value is the one asked for.
+ * latest confirmed reading already matches the target, Save offers no write.
  */
 export async function writeValue (page: Page, unitPath: string, datapoint: number, value: string, shown: string, prefix: string): Promise<void> {
   await page.goto(`${prefix}${unitPath}`)
   await settled(page)
   const row = page.locator(`tr[data-datapoint="${datapoint}"]`)
+  const reading = row.locator('.reading[data-state="ok"]')
+  await expect(reading).toBeVisible({ timeout: 60_000 })
   await openEditor(row)
   await amountField(row).fill(value)
   const save = row.getByRole('button', { name: 'Speichern' })
-  if (await save.isDisabled()) {
-    await expect(row.locator('.reading')).toHaveText(shown)
+  if ((await reading.innerText()).replace(/\s+/g, ' ').trim() === shown) {
+    await expect(save).toBeDisabled()
     return
   }
+  await expect(save).toBeEnabled()
   await save.click()
   await row.getByRole('button', { name: 'Bestätigen' }).click()
   await expect(row.locator('.message.success')).toHaveText(`Gespeichert. Der SmartGuard meldet jetzt: ${shown}`)
