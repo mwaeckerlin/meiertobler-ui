@@ -296,26 +296,13 @@ async function commonCharts (page: Page): Promise<void> {
   await expect(chart(page, 'Aussen und Wärmepumpe').locator('.chart-ends')).toBeVisible()
   // the crosshair names every line at the hovered time
   const svg = chart(page, 'Aussen und Wärmepumpe').locator('svg[role="img"]')
-  const drawing = chart(page, 'Aussen und Wärmepumpe').getByRole('slider')
   const readout = chart(page, 'Aussen und Wärmepumpe').locator('[data-chart-readout]')
-  // Recheck the hit point if the live drawing was replaced or moved by the sticky toolbar.
-  await expect.poll(async () => {
-    if (!await drawing.isVisible()) return false
-    const point = await drawing.evaluate(area => {
-      area.scrollIntoView({ block: 'center' })
-      const plot = area.querySelector('svg.plot')
-      const ground = plot?.querySelector('.plot-ground')?.getBoundingClientRect()
-      if (!ground?.width || !ground.height) return null
-      const x = ground.left + ground.width * 0.9
-      const y = ground.top + ground.height / 2
-      return plot?.contains(document.elementFromPoint(x, y)) ? { x, y } : null
-    })
-    if (!point) return false
-    // Leaving the plot between attempts lets a newly mounted plot receive pointer entry.
+  // Let the browser action resolve and hit-test the current drawing again after an update.
+  await expect(async () => {
     await page.mouse.move(0, 0)
-    await page.mouse.move(point.x, point.y)
-    return readout.isVisible()
-  }, { timeout: 15_000 }).toBe(true)
+    await svg.locator('.plot-ground').hover({ timeout: 5_000 })
+    await expect(readout).toBeVisible({ timeout: 2_000 })
+  }).toPass({ timeout: 30_000 })
   // the overview draws its charts anew in place with every new reading, which changes the path of
   // the line; the crosshair stays while the pointer stays
   const line = svg.locator('path.series').first()

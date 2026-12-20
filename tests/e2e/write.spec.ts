@@ -80,6 +80,7 @@ test('F5 F29 Save waits while the field holds the value of the device, for a num
   await expect(save).toBeDisabled()
   const option = page.locator('tr[data-datapoint="5004"]')
   await openEditor(option)
+  await expect(option.locator('select option:checked')).toHaveText('Automatikbetrieb')
   await expect(option.getByRole('button', { name: 'Speichern' })).toBeDisabled()
   await option.locator('select').selectOption({ label: 'Reduziert' })
   await expect(option.getByRole('button', { name: 'Speichern' })).toBeEnabled()
@@ -88,8 +89,12 @@ test('F5 F29 Save waits while the field holds the value of the device, for a num
   await page.goto(`${base('live')}/unit/2/1`)
   await settled(page)
   const toggle = page.locator('tr[data-datapoint="3106"]')
+  await expect.poll(() => observedDatapoint(page, 'live', '2/1', 3106), { timeout: 60_000 }).toMatchObject({
+    status: 200, body: { reading: { state: 'value', value: false } }
+  })
   await openEditor(toggle)
   await expect(toggle.getByRole('button', { name: 'Speichern' })).toBeDisabled()
+  await expect(toggle.getByRole('switch')).not.toBeChecked()
   await toggle.getByRole('switch').check()
   await expect(toggle.getByRole('button', { name: 'Speichern' })).toBeEnabled()
   await toggle.getByRole('switch').uncheck()

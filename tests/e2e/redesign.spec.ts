@@ -1640,6 +1640,7 @@ test('F30 the chart menu names limits far outside the measured values until «Al
 
 test('F30 the room setpoints are off until switched on, named in the chart menu, and the switch survives a reload', async ({ page }) => {
   test.setTimeout(360_000)
+  await useHttpReadings(page)
   const start = Math.floor(Date.now() / 60_000) * 60_000
   await page.clock.setFixedTime(new Date(start))
   for (const id of [5201, 5202]) await fake('panel', 'POST', { unit: '1/1', id, value: 17.5 })
@@ -1746,7 +1747,17 @@ test('F30 the chart table uses the viewport, downloads its rows and restores foc
 })
 
 test('F30 a live reading keeps the focused table button ready for the next key at 320 CSS pixels', async ({ page }) => {
+  test.setTimeout(180_000)
   await page.setViewportSize({ width: 320, height: 900 })
+  let streamedFlow: number | undefined
+  page.on('websocket', socket => {
+    if (!socket.url().endsWith('/api/live')) return
+    socket.on('framereceived', ({ payload }) => {
+      if (typeof payload !== 'string') return
+      const reading = JSON.parse(payload).readings?.['1/1/1001']
+      if (reading?.state === 'value') streamedFlow = reading.value
+    })
+  })
   await fake('values', 'POST', { unit: '1/1', id: 1001, value: 30 })
   await loggedIn(page, 'live')
   await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
@@ -1777,6 +1788,7 @@ test('F30 a live reading keeps the focused table button ready for the next key a
     return { focusedAtUpdate }
   }, flowSelector)
   await fake('values', 'POST', { unit: '1/1', id: 1001, value: 31 })
+  await expect.poll(() => streamedFlow, { timeout: 60_000 }).toBe(31)
   await expect(flow).toHaveText(/^31\.0\s°C$/, { timeout: 30_000 })
   expect(await witness.evaluate(state => state.focusedAtUpdate)).toBe(true)
   await witness.dispose()
@@ -1985,7 +1997,13 @@ test('F30 «Datenreihen» lists every series with its name and last value; a swi
   for (const input of await rows.locator('input[role="switch"]').all()) await expect(input).toBeChecked()
   await expect(chart.locator('.chart-ends li[data-series]')).toHaveCount(3)
   // Switching off a line removes its legend entry. The data table retains it.
-  await inSeries(chart, async (list) => { await list.locator('label.series-row[data-series="1007/1/1008"] input[role="switch"]').uncheck() })
+  const switchFor = (list: Locator) => list.locator('label.series-row[data-series="1007/1/1008"]').getByRole('switch')
+  await inSeries(chart, async list => {
+    const toggle = switchFor(list)
+    await expect(toggle).toBeChecked()
+    await toggle.click()
+    await expect(toggle).not.toBeChecked()
+  })
   await expect(chart.locator('path.series[data-series="1007/1/1008"]')).toHaveCount(0)
   await expect(chart.locator('path.series[data-series]')).toHaveCount(2)
   await expect(chart.locator('.chart-ends li[data-series]')).toHaveCount(2)
@@ -1997,10 +2015,15 @@ test('F30 «Datenreihen» lists every series with its name and last value; a swi
   await boardDrawn(page, STANDARD.length)
   await expect(chart.locator('path.series[data-series]').first()).toBeAttached({ timeout: 60_000 })
   await openChartMenu(chart)
-  await expect(chart.locator('label.series-row[data-series="1007/1/1008"] input[role="switch"]')).not.toBeChecked()
+  await expect(switchFor(chart)).not.toBeChecked()
   await expect(chart.locator('path.series[data-series="1007/1/1008"]')).toHaveCount(0)
   // on again
-  await inSeries(chart, async (list) => { await list.locator('label.series-row[data-series="1007/1/1008"] input[role="switch"]').check() })
+  await inSeries(chart, async list => {
+    const toggle = switchFor(list)
+    await expect(toggle).not.toBeChecked()
+    await toggle.click()
+    await expect(toggle).toBeChecked()
+  })
   await expect(chart.locator('path.series[data-series="1007/1/1008"]')).toHaveCount(1)
   expect((await browserView(page))?.layout?.series_off ?? {}).toEqual({})
 })
@@ -2084,15 +2107,17 @@ test('F32 the 1720px dashboard keeps legacy small tiles and their loading labels
   }
   try {
     await loggedIn(page, 'postgres')
-    await page.goto(base('postgres') + '/system')
-    await expect(page.locator('[data-field="serialNumber"]')).toBeVisible()
+    await page.goto(base('postgres') + '/controller#dp-2053')
     await expect.poll(() => observedDatapoint(page, 'postgres', 'controller', 2053), { timeout: 60_000 }).toMatchObject({
       status: 200, body: { reading: { state: 'value', value: true } }
     })
+    // Keep a confirmed browser reading available while the pump request is held on the dashboard.
+    await expect(page.locator('tr[data-datapoint="2053"] .reading')).toHaveText('Aktiviert')
     const save = await page.request.post(base('postgres') + '/api/view', {
       headers: { 'x-csrf-token': await csrf(page, base('postgres')) }, data: { level: 'standard', layout }
     })
     expect(save.ok()).toBe(true)
+    await expect.poll(async () => (await storedView(page, 'postgres')).layout?.size).toMatchObject(layout.size)
     await page.goto(base('postgres'))
     const gridLock = card(page, 'grid').locator('.metric-pair[data-series="controller/2053"] > dd')
     await expect(gridLock).toHaveText(/^Aktiviert(?:\s|$)/, { useInnerText: true })

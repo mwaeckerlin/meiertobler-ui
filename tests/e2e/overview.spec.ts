@@ -31,10 +31,26 @@ const STATE_CHANGES: Array<{ unit: string, id: number, value: unknown }> = [
   ...['1/1', '1/2'].flatMap((unit) => [{ unit, id: 5003, value: 1 }, { unit, id: 5004, value: 2 }, { unit, id: 5009, value: 2 }])
 ]
 
-/** Changes every state of `STATE_CHANGES` on the fake once the timeline has its first values, and waits until each has a row of bars. */
+/** Opens the timeline with a complete baseline and then changes each state on the device. */
 async function changeStates (page: Page): Promise<void> {
+  let hasBaseline = false
+  await page.routeWebSocket('**/api/live', browser => {
+    const server = browser.connectToServer()
+    server.onMessage(message => {
+      if (!hasBaseline && typeof message === 'string') {
+        const readings = JSON.parse(message).readings
+        hasBaseline = STATE_CHANGES.every(({ unit, id, value }) => {
+          const reading = readings?.[`${unit}/${id}`]
+          return reading?.state === 'value' && reading.value !== value
+        })
+      }
+      if (hasBaseline) browser.send(message)
+    })
+  })
+  await loggedIn(page, 'live')
+  await expect.poll(() => hasBaseline, { timeout: 60_000 }).toBe(true)
+  await overviewReady(page)
   const figure = timeline(page)
-  await expect(figure.locator('.timeline-rows .bar').first()).toBeAttached({ timeout: 60_000 })
   for (const change of STATE_CHANGES) await fake('values', 'POST', change)
   await expect(async () => {
     for (const { unit, id } of STATE_CHANGES) {
@@ -402,11 +418,10 @@ for (const width of [1280, 400]) {
 }
 
 test('F7 F30 each bar of the state timeline starts at the time of its first value, and the time axis names the times', async ({ page }) => {
-  await loggedIn(page, 'live')
-  await overviewReady(page)
-  const figure = timeline(page)
+  test.setTimeout(180_000)
   // the rows that changed are drawn: eight states change after their first value
   await changeStates(page)
+  const figure = timeline(page)
   // every state was read in the same round, so every row starts at the same place
   const bars = await figure.locator('.timeline-rows .bar').evaluateAll((els) => els.map((e) => {
     const r = e.getBoundingClientRect()
@@ -465,8 +480,7 @@ test('F7 F30 the recorded history starts a few minutes ago, so every bar of the 
 })
 
 test('F7 F30 the text in the bars of the state timeline reaches 4.5:1 in the light and in the dark theme', async ({ page }) => {
-  await loggedIn(page, 'live')
-  await overviewReady(page)
+  test.setTimeout(180_000)
   await changeStates(page)
   for (const scheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: scheme })

@@ -95,17 +95,25 @@ test('F20 users reach Settings from System through the account menu at every lev
   }
 })
 
-/**
- * Waits until the settings round of the recorder has gone round twice, so one round began after a change on the device.
- * SETTINGS_INTERVAL is 4s in the test stack. Where the rounds come late, the total bound is 90 s: the case took 7 to 35 s
- * in the measurements of 2026-12-01 (artifacts/measure-context-*), the bound is 2.6 times the longest.
- */
-async function twoSettingsRounds (page: Page): Promise<void> {
-  const settingsRound = async (): Promise<number> => ((await (await page.request.get(`${base('postgres')}/api/recorder`)).json()).status.last_settings_round ?? 0) as number
-  const first = await settingsRound()
-  await expect(async () => { expect(await settingsRound()).toBeGreaterThan(first) }).toPass({ timeout: 90_000 })
-  const second = await settingsRound()
-  await expect(async () => { expect(await settingsRound()).toBeGreaterThan(second) }).toPass({ timeout: 90_000 })
+/** Changes a simulated panel value after a recorded baseline and waits for its audit entry. */
+async function changeSettingAtPanel (page: Page, unit: string, id: number, value: number): Promise<void> {
+  const root = base('postgres')
+  const settingsRound = async (): Promise<number> => {
+    const response = await page.request.get(`${root}/api/recorder`)
+    return (await response.json()).status.last_settings_round ?? 0
+  }
+  // The current round may have started before the fixture reset.
+  for (let round = 0; round < 2; round++) {
+    const previous = await settingsRound()
+    await expect.poll(settingsRound, { timeout: 60_000 }).toBeGreaterThan(previous)
+  }
+  const changedAt = Math.floor(Date.now() / 1000)
+  await fake('panel', 'POST', { unit, id, value })
+  await expect.poll(async () => {
+    const response = await page.request.get(`${root}/api/changes?scope=device&unit=${unit}&datapoint=${id}&origin=outside`)
+    expect(response.ok()).toBe(true)
+    return (await response.json()).entries.find((entry: { at: number }) => entry.at >= changedAt)
+  }, { timeout: 60_000 }).toMatchObject({ origin: 'outside', new: value })
 }
 
 test('F19 a write through the interface appears in the changes with its user', async ({ page }) => {
@@ -134,12 +142,12 @@ test('F19 a write through the interface appears in the changes with its user', a
 })
 
 test('F19 F33 a change on the device appears as <external> after the next settings round', async ({ page }, testInfo) => {
+  test.setTimeout(240_000)
   await loggedIn(page, 'postgres')
   // a value of its own per browser, so the run of the other browser left no equal stored value
   const value = testInfo.project.name === 'firefox' ? 10.5 : 9.5
   // the panel of the device changes the value, not this interface
-  await fake('panel', 'POST', { unit: '1/1', id: 5202, value })
-  await twoSettingsRounds(page)
+  await changeSettingAtPanel(page, '1/1', 5202, value)
   await page.goto(`${base('postgres')}/changes?unit=1/1&datapoint=5202`)
   const entry = page.locator('table.changes tbody tr').first()
   await expect(entry.locator('.change')).toHaveText(new RegExp(` → ${value.toFixed(1).replace('.', '\\.')} °C$`))
@@ -257,18 +265,18 @@ test('F20 F33 the settings page automatically saves a group of edits, refuses al
 })
 
 test('F19 F33 heating changes show exact values and origins while local settings stay in the audit API', async ({ page }) => {
+  test.setTimeout(240_000)
   await loggedIn(page, 'postgres')
+  const root = base('postgres')
   // a write through the interface, a change on the panel, and a save of a local setting
   await writeValue(page, '/unit/1/1', 5201, '21', '21.0 °C', base('postgres'))
   await writeValue(page, '/unit/1/1', 5201, '22', '22.0 °C', base('postgres'))
   const writeStarted = Math.floor(Date.now() / 1000)
   await writeValue(page, '/unit/1/2', 5201, '23', '23.0 °C', base('postgres'))
-  await fake('panel', 'POST', { unit: '1/1', id: 5202, value: 11.5 })
+  await changeSettingAtPanel(page, '1/1', 5202, 11.5)
   await page.goto(`${base('postgres')}/settings`)
   await field(page, 'HISTORY_MAX_POINTS').locator('input').fill('900')
   await expect(page.locator('form.settings-form > [role="status"]')).toHaveAttribute('data-state', 'saved')
-  await twoSettingsRounds(page)
-  const root = base('postgres')
   const shown = page.waitForResponse(response => {
     const url = new URL(response.url())
     return url.pathname === '/api/changes' && url.searchParams.get('scope') === 'device' && response.ok()

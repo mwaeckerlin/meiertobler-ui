@@ -1,3 +1,11 @@
+- 2026-12-20 **1.0.62**
+    - Preserve the marked drop position when the dashboard reflows during a drag.
+    - Update the live dashboard and charts from server observations without requiring a history database.
+    - Verify that the recorder has observed a baseline before testing changes made at the device panel.
+    - Wait for a live snapshot of every initial state before testing timeline changes.
+    - Verify the restored boolean reading before exercising the switch editor.
+    - Verify the cached controller reading and saved layout before holding an unrelated pump reading in the dashboard geometry check.
+
 - 2026-12-20 **1.0.61**
     - Show newer confirmed readings when the browser receives an older recorder round.
     - Keep browser test pauses scoped to the request being tested.

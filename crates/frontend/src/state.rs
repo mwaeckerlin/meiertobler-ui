@@ -694,12 +694,16 @@ pub(crate) async fn refresh_reading(unit: Unit, id: u32) -> Result<DatapointAnsw
 }
 
 pub(crate) async fn read_datapoint(unit: Unit, id: u32, renew: bool) -> Result<DatapointAnswer, Failure> {
+    read_datapoint_observation(unit, id, renew).await.map(|(answer, _, _)| answer)
+}
+
+pub(crate) async fn read_datapoint_observation(unit: Unit, id: u32, renew: bool) -> Result<(DatapointAnswer, f64, Option<Failure>), Failure> {
     let started = generation();
     let path = format!("{}/datapoints/{id}", unit_path(unit));
     let request_path = if renew { path.clone() } else { format!("{path}?renew=false") };
     let result = get_observed::<DatapointAnswer>(&path, &request_path).await;
     if !is_current(started) {
-        return result.map(|(answer, _, _)| answer);
+        return result;
     }
     let key = known_key(unit, id);
     match &result {
@@ -745,7 +749,7 @@ pub(crate) async fn read_datapoint(unit: Unit, id: u32, renew: bool) -> Result<D
             }));
         }
     }
-    result.map(|(answer, _, _)| answer)
+    result
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
